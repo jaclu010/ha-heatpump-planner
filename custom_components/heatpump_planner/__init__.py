@@ -1,0 +1,75 @@
+"""The Heat Pump Planner integration: plans and writes a heat pump's heating-curve offset."""
+
+from __future__ import annotations
+
+import logging
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
+
+from . import issues
+from .const import CONF_OUTPUT_ENTITY, DOMAIN, PLATFORMS
+from .core.types import Mode
+from .runtime import HeatpumpPlannerConfigEntry, async_build_runtime
+from .services import async_setup_services
+from .storage import HistoryStore, PlannerStore
+from .writer import OutputWriter
+
+_LOGGER = logging.getLogger(__name__)
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the integration's services once."""
+    async_setup_services(hass)
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: HeatpumpPlannerConfigEntry) -> bool:
+    """Load the stores, build the runtime, start listeners and forward the platforms (no network/recorder)."""
+    try:
+        rt = await async_build_runtime(hass, entry)
+    except (KeyError, ValueError) as err:
+        raise ConfigEntryError(f"Invalid planner configuration: {err}") from err
+    entry.runtime_data = rt
+    rt.async_start()
+    rt.coordinator.async_set_updated_data(rt.coordinator.initial_state())
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: HeatpumpPlannerConfigEntry) -> bool:
+    """Unload: no writes, except a release when the entry is being disabled while live."""
+    rt = entry.runtime_data
+    if entry.disabled_by is not None and rt.coordinator.mode == Mode.LIVE:
+        await rt.writer.async_release_if_ours(only_if_ours=False)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        await rt.async_shutdown()
+    return unloaded
+
+
+async def _no_save() -> None:
+    """The store is deleted right after a removal release, so nothing needs persisting."""
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove: release if the last mode was live and the output still holds our write; delete the stores."""
+    store = PlannerStore(hass, entry.entry_id)
+    data = await store.async_load() or {}
+    if data.get("mode") == Mode.LIVE:
+        writer = OutputWriter(hass, entry.entry_id, entry.data[CONF_OUTPUT_ENTITY], entry.options, _no_save)
+        writer.restore(data.get("writer") or {})
+        writer.mode = Mode.LIVE
+        stop = writer.async_start()
+        try:
+            await writer.async_release_if_ours()
+        finally:
+            stop()
+    await store.async_remove()
+    await HistoryStore(hass, entry.entry_id).async_remove()
+    issues.delete_all(hass, entry.entry_id)

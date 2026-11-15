@@ -1,0 +1,282 @@
+"""1R1C house model with compressor capacity and heater share: exact step, neutral u, simulation."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+from .curve import bias_now, lowpass, supply
+from .defaults import PESSIMISTIC
+from .heatpump import dm_step, heat_kw_per_k, heater_kw, heater_risk, hp_kw, u_cap_at
+from .timegrid import align_down, interp_linear, local_parts
+from .types import HOUR_S, SLOT_S, HouseParams, PlanInputs
+
+HEATER_ON_KW = 0.05  # a measured heater power above this counts as on
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SimTrace:
+    """Per-slot simulation results; T is the zone temperature at each slot end."""
+
+    T: np.ndarray
+    ts: np.ndarray
+    p_el: np.ndarray  # total electric kW: compressor·(1−hw) + hot water + heater
+    heater_kw: np.ndarray  # heater electric kW (= heat, COP 1)
+    dm: np.ndarray | None  # degree minutes at slot end; None without DM data
+    u_eff: np.ndarray
+    deficit: np.ndarray
+    rho: np.ndarray  # heater share of the deficit used in each slot
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SlotDrivers:
+    """Per 15-min slot drivers derived from PlanInputs; shared by the DP and `simulate`."""
+
+    start: np.ndarray  # slot starts (epoch s)
+    h: np.ndarray  # step length in hours; slot 0 only covers the rest of the current quarter
+    t_out: np.ndarray
+    ghi: np.ndarray
+    wind: np.ndarray
+    t_adj: float  # NaN when there is no adjacent zone
+    u_cap: np.ndarray  # capacity before the hot-water share
+    t_out_f: np.ndarray  # curve outdoor filter value at each slot start
+    dt_from_now_h: np.ndarray
+    bias: float  # curve bias at now
+
+
+def step_exact(
+    T: np.ndarray,
+    t_out: float,
+    ts: np.ndarray | float,
+    ghi: float,
+    wind: float,
+    t_adj: float,
+    hw: float,
+    u_cap: float,
+    rho: float | np.ndarray,
+    p: HouseParams,
+    h: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Exact step of `h` hours with inputs held; returns (T_next, u_eff mean, deficit mean).
+
+    `T` and `ts` broadcast (e.g. grid (G,) against actions (A, 1)). `u_cap` is the capacity before the
+    hot-water share; NaN `t_adj` drops the adjacent term. The trajectory is monotone, so it crosses the
+    regime boundaries (T = Ts and T = Ts − u_cap) at most twice; each crossing is solved exactly.
+    """
+    T0, tsb = np.broadcast_arrays(np.asarray(T, dtype=float), np.asarray(ts, dtype=float))
+    a1 = p.a + p.w * wind
+    e = p.e if math.isfinite(t_adj) else 0.0
+    k_a = a1 + e
+    r_a = a1 * t_out + (e * t_adj if e else 0.0) + p.c * ghi + p.d
+    bh = p.b * (1.0 - hw)
+    rho_a = np.asarray(rho, dtype=float)
+    cap_heat = p.b * (1.0 - rho_a) * (1.0 - hw) * u_cap if math.isfinite(u_cap) else 0.0
+    t_lo = tsb - u_cap  # below: capacity limited
+    k = (k_a, k_a + bh, k_a + rho_a * bh)  # per regime A, B, C; scalars unless ρ is an array
+    E = [np.exp(-kx * h) for kx in k]
+    F = [(1.0 - ex) / kx for ex, kx in zip(E, k, strict=True)]
+
+    # Fast path: every element in its start regime (cheap: only the regime picks are arrays).
+    in_a = T0 >= tsb
+    in_c = T0 < t_lo
+    fb = (~(in_a | in_c)).astype(float)
+    fc = in_c.astype(float)
+    r_heat = bh * tsb * (fb + rho_a * fc) + cap_heat * fc
+    T1 = T0 * (E[0] + (E[1] - E[0]) * fb + (E[2] - E[0]) * fc)
+    T1 = T1 + (r_a + r_heat) * (F[0] + (F[1] - F[0]) * fb + (F[2] - F[0]) * fc)
+
+    # Elements whose start-regime trajectory left that regime are re-solved piecewise.
+    crossed = ((T1 >= tsb) != in_a) | ((T1 < t_lo) != in_c)
+    if crossed.any():
+        idx = crossed
+
+        def sub(v: float | np.ndarray) -> float | np.ndarray:
+            return np.broadcast_to(v, T0.shape)[idx] if np.ndim(v) else v
+
+        ts_s = tsb[idx]
+        r_s = (r_a, r_a + bh * ts_s, r_a + sub(cap_heat) + sub(rho_a) * bh * ts_s)
+        T1 = np.array(T1, dtype=float)
+        T1[idx] = _piecewise(T0[idx], ts_s, t_lo[idx], h, tuple(sub(kx) for kx in k), r_s)
+
+    def drive(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        du = np.maximum(tsb - x, 0.0)
+        u_eff = (1.0 - hw) * np.minimum(du, u_cap)
+        return u_eff, (1.0 - hw) * du - u_eff
+
+    u0, d0 = drive(T0)
+    u1, d1 = drive(T1)
+    return T1, 0.5 * (u0 + u1), 0.5 * (d0 + d1)
+
+
+def _piecewise(T0: np.ndarray, ts: np.ndarray, t_lo: np.ndarray, h: float, k: tuple, r: tuple) -> np.ndarray:
+    """Exact solution through regime crossings (1-D arrays); the motion is monotone, so ≤ 3 phases."""
+
+    def regimes(x: np.ndarray, down: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        return (x > ts) | (~down & (x == ts)), (x < t_lo) | (down & (x == t_lo))
+
+    def pick(vals: tuple, reg_a: np.ndarray, reg_c: np.ndarray) -> np.ndarray:
+        return np.where(reg_a, vals[0], np.where(reg_c, vals[2], vals[1]))
+
+    reg_a, reg_c = regimes(T0, np.zeros(T0.shape, dtype=bool))
+    down = pick(r, reg_a, reg_c) - pick(k, reg_a, reg_c) * T0 < 0
+    cur = T0.copy()
+    rem = np.full(T0.shape, float(h))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for _ in range(3):
+            reg_a, reg_c = regimes(cur, down)
+            kk = pick(k, reg_a, reg_c)
+            eq = pick(r, reg_a, reg_c) / kk
+            bound = np.where(
+                down,
+                np.where(reg_a, ts, np.where(reg_c, np.nan, t_lo)),
+                np.where(reg_c, t_lo, np.where(reg_a, np.nan, ts)),
+            )
+            ratio = (bound - eq) / (cur - eq)
+            t_hit = np.where((ratio > 0) & (ratio <= 1), -np.log(ratio) / kk, np.inf)
+            hit = t_hit <= rem
+            dt = np.where(hit, t_hit, rem)
+            cur = np.where(hit, bound, eq + (cur - eq) * np.exp(-kk * dt))
+            rem = rem - dt
+            if not hit.any():
+                break
+    return cur
+
+
+def neutral_u(
+    target: float, t_out: float, ghi: float, wind: float, t_adj: float, hw: float, p: HouseParams
+) -> float:
+    """Supply excess Ts − target (K) that holds `target` in steady state (capacity ignored); ≥ 0."""
+    if hw >= 1.0:
+        return 0.0
+    e = p.e if math.isfinite(t_adj) else 0.0
+    gains = (p.a + p.w * wind) * (t_out - target) + (e * (t_adj - target) if e else 0.0) + p.c * ghi + p.d
+    return max(0.0, -gains / p.b) / (1.0 - hw)
+
+
+def drivers(inp: PlanInputs, n_slots: int, t_out_shift: float = 0.0) -> SlotDrivers:
+    """Slot drivers: t_out/wind linear (held beyond the series), hourly GHI held, capacity by hour."""
+    slot0 = align_down(inp.now)
+    start = slot0 + SLOT_S * np.arange(n_slots, dtype=np.int64)
+    h = np.full(n_slots, SLOT_S / HOUR_S)
+    if n_slots:
+        h[0] = (slot0 + SLOT_S - inp.now) / HOUR_S
+    w = inp.weather
+    wt = [w.start + i * HOUR_S for i in range(len(w.t_out))]
+    mid = (start + SLOT_S // 2).tolist()
+    t_out = np.asarray(interp_linear(wt, w.t_out, mid) if wt else [math.nan] * n_slots)
+    t_out = np.where(np.isnan(t_out), inp.t_out_meas if inp.t_out_meas is not None else 0.0, t_out)
+    t_out = t_out + t_out_shift
+    wind = np.asarray(interp_linear(wt, w.wind, mid) if wt else [math.nan] * n_slots)
+    ghi_h = np.asarray(w.ghi, dtype=float)
+    if len(ghi_h):
+        ghi = ghi_h[np.clip((start - w.start) // HOUR_S, 0, len(ghi_h) - 1)]
+    else:
+        ghi = np.zeros(n_slots)
+    hours: dict[int, float] = {}
+    u_cap = np.empty(n_slots)
+    for j, s in enumerate(start.tolist()):
+        key = s // HOUR_S
+        if key not in hours:
+            hours[key] = u_cap_at(inp.model.elec, local_parts(s, inp.tz)[0] // 60)
+        u_cap[j] = hours[key]
+    c = inp.model.curve
+    tf_now = next((v for v in (inp.t_out_f_now, inp.t_out_meas) if v is not None), None)
+    if tf_now is None:
+        tf_now = float(t_out[0]) if n_slots else 0.0
+    tf = lowpass(t_out, h, c.tau_f_h, x0=tf_now)
+    return SlotDrivers(
+        start=start,
+        h=h,
+        t_out=t_out,
+        ghi=np.nan_to_num(ghi),
+        wind=np.nan_to_num(wind),
+        t_adj=math.nan if inp.t_adj_now is None else inp.t_adj_now,
+        u_cap=u_cap,
+        t_out_f=np.concatenate([[tf_now], tf[:-1]]) if n_slots else tf,
+        dt_from_now_h=np.maximum(start - inp.now, 0) / HOUR_S,
+        bias=0.0 if inp.ts_now is None else bias_now(c, inp.ts_now, tf_now, inp.offset_now),
+    )
+
+
+def simulate(
+    t0: float | np.ndarray,
+    offsets_per_slot: np.ndarray,
+    inp: PlanInputs,
+    hw_slot: np.ndarray,
+    pessimistic: bool = False,
+) -> SimTrace:
+    """Exact simulation of a plan from `t0`, with DM proxy and heater.
+
+    `offsets_per_slot` is (n,) or a batch (m, n) of plans; `t0` is a scalar or (m,). `pessimistic`
+    applies a cold case (a×1.3, b×0.7, c×0.5, d−0.03, To−1 K, ucap×0.85); the caller passes t_in − σ as `t0`.
+    With DM data the heater follows its hysteresis and covers the deficit up to its step power, and DM
+    drains only by the unserved deficit; without DM data ρ is the no-DM fallback.
+    """
+    offs = np.asarray(offsets_per_slot, dtype=float)
+    plans = np.atleast_2d(offs)
+    m, n = plans.shape
+    hw = np.broadcast_to(np.asarray(hw_slot, dtype=float), (n,))
+    model = inp.model
+    house, cap_scale, shift = model.house, 1.0, 0.0
+    if pessimistic:
+        house = replace(
+            house,
+            a=house.a * PESSIMISTIC["a"],
+            b=house.b * PESSIMISTIC["b"],
+            c=house.c * PESSIMISTIC["c"],
+            d=house.d + PESSIMISTIC["d"],
+        )
+        cap_scale, shift = PESSIMISTIC["u_cap"], PESSIMISTIC["t_out"]
+    d = drivers(inp, n, shift)
+    uniq, inv = np.unique(plans, return_inverse=True)
+    ts = supply(model.curve, d.t_out_f, uniq, d.bias, d.dt_from_now_h)[np.arange(n), inv.reshape(m, n)]
+
+    ke = heat_kw_per_k(model.elec)
+    dmp = model.dm
+    track_dm = dmp.enabled and inp.dm_now is not None
+    dm = np.full(m, inp.dm_now if track_dm else math.nan)
+    if inp.heater_kw_now is not None:
+        on = np.full(m, inp.heater_kw_now > HEATER_ON_KW)
+    else:
+        on = dm <= dmp.heater_start
+    rho_fb = float(heater_risk(np.nan, dmp))
+    out = {k: np.empty((m, n)) for k in ("T", "p_el", "heater_kw", "dm", "u_eff", "deficit", "rho")}
+    temp = np.broadcast_to(np.asarray(t0, dtype=float), (m,)).copy()
+    for j in range(n):
+        u_cap = d.u_cap[j] * cap_scale
+        ts_j = ts[:, j]
+        if track_dm:
+            hk, on = heater_kw(dm, on, dmp)
+            dl0 = (1.0 - hw[j]) * np.maximum(ts_j - temp - u_cap, 0.0)
+            rho = np.where(on, np.minimum(1.0, hk / np.maximum(ke * dl0, 1e-9)), 0.0)
+        else:
+            rho = np.full(m, rho_fb)
+        temp, u_eff, dl = step_exact(
+            temp, d.t_out[j], ts_j, d.ghi[j], d.wind[j], d.t_adj, hw[j], u_cap, rho, house, d.h[j]
+        )
+        heat = rho * ke * dl
+        if track_dm:
+            dm = dm_step(dm, (1.0 - rho) * dl, hw[j], d.h[j], dmp)
+        out["T"][:, j] = temp
+        out["p_el"][:, j] = hp_kw(u_eff, ts_j, d.t_out[j], hw[j], u_cap, model.elec) + heat
+        out["heater_kw"][:, j] = heat
+        out["dm"][:, j] = dm
+        out["u_eff"][:, j] = u_eff
+        out["deficit"][:, j] = dl
+        out["rho"][:, j] = rho
+
+    def shape(a: np.ndarray) -> np.ndarray:
+        return a if offs.ndim == 2 else a[0]
+
+    return SimTrace(
+        T=shape(out["T"]),
+        ts=shape(ts),
+        p_el=shape(out["p_el"]),
+        heater_kw=shape(out["heater_kw"]),
+        dm=shape(out["dm"]) if track_dm else None,
+        u_eff=shape(out["u_eff"]),
+        deficit=shape(out["deficit"]),
+        rho=shape(out["rho"]),
+    )

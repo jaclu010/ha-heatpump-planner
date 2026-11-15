@@ -1,0 +1,475 @@
+"""Shared dataclasses and enums. Frozen contract: only additive changes.
+
+Conventions: time is UTC epoch seconds (int); °C, kW, kWh; prices are currency/kWh total marginal
+price unless named `spot`; unknown values are NaN in series and None for scalars; series are tuples.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import IntEnum, StrEnum
+from typing import Literal
+
+SLOT_S = 900
+HOUR_S = 3600
+
+
+class Mode(StrEnum):
+    OFF = "off"
+    SHADOW = "shadow"
+    LIVE = "live"
+
+
+class ControlTier(StrEnum):
+    MPC = "mpc"
+    RULE = "rule"
+    HOLD = "hold"
+    RELEASE = "release"
+    IDLE = "idle"
+    OVERRIDE = "override"
+
+
+class Health(StrEnum):
+    OK = "ok"
+    STALE = "stale"
+    MISSING = "missing"
+    IMPLAUSIBLE = "implausible"
+    NOT_CONFIGURED = "not_configured"
+
+
+class TrustLevel(IntEnum):
+    NONE = 0
+    LOW = 1
+    MEDIUM = 2
+    HIGH = 3
+
+
+class Reason(StrEnum):
+    """Exhaustive; translated under entity.sensor.reason.state."""
+
+    HOLD_TARGET = "hold_target"
+    PREHEAT_CHEAP = "preheat_cheap"
+    COAST_EXPENSIVE = "coast_expensive"
+    RECOVER_BELOW_BAND = "recover_below_band"
+    FLOOR_PROTECT = "floor_protect"
+    CEILING_PROTECT = "ceiling_protect"
+    QUIET_NIGHT = "quiet_night"
+    MORNING_RAMP = "morning_ramp"
+    TARIFF_CAP = "tariff_cap"
+    HW_BOOST = "hw_boost"
+    DM_GUARD = "dm_guard"
+    HEATER_AVOID = "heater_avoid"
+    SUPPLY_LIMIT = "supply_limit"
+    RATE_LIMITED = "rate_limited"
+    MIN_INTERVAL = "min_interval"
+    DEADBAND = "deadband"
+    SHADOW = "shadow"
+    MODE_OFF = "mode_off"
+    STARTUP_GRACE = "startup_grace"
+    CONFLICT_LOCKOUT = "conflict_lockout"
+    EXTERNAL_HOLD = "external_hold"
+    OUTPUT_UNAVAILABLE = "output_unavailable"
+    WRITE_BUDGET = "write_budget"
+    PRICES_SHORT = "prices_short"
+    INDOOR_UNKNOWN = "indoor_unknown"
+    INPUTS_DEGRADED = "inputs_degraded"
+    SUMMER_IDLE = "summer_idle"
+    USER_OVERRIDE = "user_override"
+    RELEASE_FALLBACK = "release_fallback"
+    ROBUSTNESS_BUMP = "robustness_bump"
+    SOLVER_FALLBACK = "solver_fallback"
+
+
+@dataclass(frozen=True, slots=True)
+class Reading:
+    value: float | None
+    health: Health
+    age_s: float | None  # now - last_reported (fallback last_changed)
+    entity_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RawPrice:
+    start: int
+    end: int
+    value: float  # already currency/kWh after unit normalisation
+
+
+@dataclass(frozen=True, slots=True)
+class PriceSeries:
+    """15-min grid, contiguous."""
+
+    start: int
+    total: tuple[float, ...]  # full marginal currency/kWh
+    spot: tuple[float, ...]  # NaN when the source gives totals only
+    estimated: tuple[bool, ...]  # True = horizon fill
+    source: tuple[str, ...]  # per slot: "primary" | "fallback" | "estimate"
+    currency: str
+    fetched_at: int
+    known_until: int  # end of last non-estimated slot
+
+
+@dataclass(frozen=True, slots=True)
+class WeatherSeries:
+    """Hourly grid."""
+
+    start: int
+    t_out: tuple[float, ...]  # °C instantaneous at start+i*3600
+    wind: tuple[float, ...]  # m/s instantaneous
+    ghi: tuple[float, ...]  # W/m² mean over [t, t+1h) AFTER alignment
+    cloud: tuple[float, ...]  # %, NaN unknown
+    ghi_estimated: bool
+    source: str
+    fetched_at: int
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderStatus:
+    ok: bool
+    last_success: int | None
+    last_attempt: int | None
+    last_error: str | None
+    next_attempt: int | None
+    horizon_end: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ComfortSchedule:
+    """One entry per 15-min slot."""
+
+    start: int
+    target: tuple[float, ...]
+    lower: tuple[float, ...]
+    upper: tuple[float, ...]
+    floor: tuple[float, ...]
+    quiet: tuple[bool, ...]
+    ramp: tuple[bool, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class HouseParams:
+    """1R1C house model; rates per hour. `e` = adjacent-zone coupling (0 if unused)."""
+
+    a: float
+    b: float
+    c: float
+    d: float
+    w: float
+    e: float
+
+
+@dataclass(frozen=True, slots=True)
+class CurveParams:
+    """Heating curve: calculated supply from offset and filtered outdoor temperature."""
+
+    beta0: float
+    s: float
+    g: float
+    tau_f_h: float
+    ts_min: float
+    ts_max: float
+    bias_tau_h: float  # inf while prior-only
+    prior_only: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ElecParams:
+    """Electric model and compressor capacity."""
+
+    p0: float
+    k_e: float
+    gamma: float
+    gamma_out: float
+    eta: float
+    u_cap_ref: float  # K; math.inf = not capacity limited
+    cap_factor: tuple[float, ...]  # 24 values by local hour (1.0 = reference capacity)
+    p_hw: float  # kW while producing hot water
+    cop_ref: float  # used for Ke = cop_ref*k_e (heat kW per K of u)
+
+
+@dataclass(frozen=True, slots=True)
+class DmParams:
+    """Degree-minute proxy."""
+
+    enabled: bool
+    heater_start: float
+    heater_hyst: float
+    k_cap: float
+    k_hw: float
+    k_rec: float
+    dm_max: float
+    heater_step_kw: float
+    heater_steps: int
+    rho_no_dm: float = 0.5  # heater share of a deficit without DM data (0.2 unless exhaust_air)
+
+
+@dataclass(frozen=True, slots=True)
+class FitMetrics:
+    rows: int
+    valid_hours: float
+    rmse_dz: float
+    bias: float
+    skill: float
+    rel_se_b: float
+    excited_days: int
+    q_indoor: float
+    report_interval_h: float
+    curve_rmse: float
+    curve_residual_shift: float
+    rejected: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ModelFit:
+    house: HouseParams
+    curve: CurveParams
+    elec: ElecParams
+    dm: DmParams
+    hw_profile: tuple[float, ...]  # 24 local-hour natural hot-water time share
+    metrics: FitMetrics | None
+    confidence: float
+    trust: TrustLevel
+    source: Literal["prior", "calibrated", "fit"]
+    fitted_at: int
+
+
+@dataclass(frozen=True, slots=True)
+class SensorEstimate:
+    entity_id: str
+    t: float
+    p: float
+    y_last: float | None
+    ts_last: int | None
+    q: float  # quantisation step (learned)
+    q_r: float  # report threshold (learned)
+
+
+@dataclass(frozen=True, slots=True)
+class EstimatorState:
+    sensors: tuple[SensorEstimate, ...]
+    d: float
+    p_d: float
+    ts: int
+
+
+@dataclass(frozen=True, slots=True)
+class HwBlock:
+    start: int
+    end: int
+    kwh: float
+    planned_at: int
+    locked: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TariffGroup:
+    name: str
+    rate: float
+    # (start_min, end_min, weekday_mask bit0=Mon, month_mask bit0=Jan)
+    windows: tuple[tuple[int, int, int, int], ...]
+    top_n: int
+    distinct_days: bool
+    weight: float
+
+
+@dataclass(frozen=True, slots=True)
+class TariffSpec:
+    interval_min: Literal[15, 60]
+    groups: tuple[TariffGroup, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PeakState:
+    period: str  # "2026-11" local
+    peaks: dict[str, tuple[tuple[int, float], ...]]  # group -> top_n (interval_start, weighted kW), desc
+    prev_period_nth: dict[str, float]  # last period's N-th largest per group
+
+
+@dataclass(frozen=True, slots=True)
+class TariffContext:
+    group_of_slot: tuple[str | None, ...]  # per 15-min planning slot
+    base_kw: tuple[float, ...]  # forecast non-heat-pump load per slot (quantile)
+    free_cap: dict[str, float]
+    rate: dict[str, float]
+    top_n: dict[str, int]
+    weight: dict[str, float]
+    interval_s: int
+
+
+@dataclass(frozen=True, slots=True)
+class PlannerSettings:
+    offset_min: int
+    offset_max: int
+    offset_step: float
+    fallback_offset: int
+    authority: int
+    max_authority: int
+    up_per_block: int
+    down_per_block: int
+    switch_cost: float  # reference kWh (× p_ref)
+    switch_cost_per_step: float  # reference kWh (× p_ref)
+    flex_scale: float  # 2 ** ((50 - flexibility)/25)
+    horizon_h: int
+    fine_zone_h: float
+    fine_block_min: int
+    max_supply_c: float
+    quiet_no_boost: bool
+    robust_check: bool
+    dm_margin: float  # DM units above heater_start the plan keeps
+
+
+@dataclass(frozen=True, slots=True)
+class PlanInputs:
+    """Immutable snapshot handed to the executor."""
+
+    now: int
+    tz: str
+    deadline_s: float
+    t_in: float
+    t_in_sigma: float
+    t_out_meas: float | None
+    ts_now: float | None
+    ts_now_kind: Literal["calculated", "measured", "none"]
+    offset_now: float
+    t_out_f_now: float | None
+    dm_now: float | None
+    heater_kw_now: float | None
+    hw_now: bool
+    t_adj_now: float | None
+    prices: PriceSeries
+    weather: WeatherSeries
+    comfort: ComfortSchedule
+    model: ModelFit
+    settings: PlannerSettings
+    hw_share: tuple[float, ...]  # per slot 0..1 (natural profile; boosts added by planner)
+    hw_blocks: tuple[HwBlock, ...]
+    tariff: TariffContext | None
+    lead_margin: tuple[float, ...]  # per slot K
+    p_ref: float
+    prev_plan_offsets: tuple[tuple[int, int], ...]  # (slot_start, offset) of last plan, for DM reference
+    caps_hint: dict[str, float] | None = (
+        None  # tariff caps to reuse (skip the sweep); None = sweep if binding
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PlannedBlock:
+    start: int
+    end: int
+    offset: int
+    base_offset: int
+    ts: float
+    t_in_end: float
+    t_in_min: float
+    e_kwh: float
+    heater_kwh: float
+    dm_end: float | None
+    price: float
+    price_estimated: bool
+    cost: float
+    target: float
+    lower: float
+    quiet: bool
+    hw: bool
+    reason: Reason
+
+
+@dataclass(frozen=True, slots=True)
+class PlanResult:
+    created: int
+    tier: ControlTier
+    blocks: tuple[PlannedBlock, ...]
+    trajectory: tuple[tuple[int, float], ...]  # (slot_end, T) 15-min
+    requested_offset: int
+    neutral_offset: float
+    authority: int
+    reason: Reason
+    explanation: str
+    explain_vars: dict[str, str | float]
+    expected_cost: float
+    baseline_cost: float
+    comfort_cost: float
+    tariff_cost: float
+    expected_cost_24h: float
+    baseline_cost_24h: float
+    degree_hours_below: float
+    heater_kwh: float
+    min_dm: float | None
+    caps: dict[str, float]
+    solves: int
+    solve_ms: float
+    truncated: bool
+    warnings: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class WriteLimits:
+    min_interval_s: int
+    emergency_interval_s: int
+    up_per_write: int
+    down_per_write: int
+    daily_budget: int
+    startup_grace_s: int
+    external_hold_s: int
+    user_hold_s: int
+
+
+@dataclass(frozen=True, slots=True)
+class GuardInputs:
+    now: int
+    mode: Mode
+    tier: ControlTier
+    requested: int
+    current: float | None
+    output_available: bool
+    entity_min: float
+    entity_max: float
+    entity_step: float
+    settings: PlannerSettings
+    limits: WriteLimits
+    last_write_ts: int | None
+    last_write_value: float | None
+    writes_last_24h: int
+    ready_since: int | None
+    lockout_until: int | None
+    external_hold_until: int | None
+    override_value: int | None
+    base_now: int
+    t_in: float | None
+    t_in_sigma: float
+    floor_now: float
+    dm: float | None
+    heater_start: float | None
+    dm_guard_margin: float
+    heater_on: bool | None
+    ts_pred_for: dict[int, float]  # predicted supply °C per candidate offset
+
+
+@dataclass(frozen=True, slots=True)
+class WriteDecision:
+    write: bool
+    value: int | None
+    target_value: int
+    reason: Reason
+    emergency: bool
+    notes: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionRecord:
+    """Ring buffer entry, 192 entries (48 h)."""
+
+    ts: int
+    mode: Mode
+    tier: ControlTier
+    requested: int
+    written: int | None
+    current: float | None
+    reason: Reason
+    guard_reason: Reason
+    t_in: float | None
+    sigma: float
+    target: float
+    price: float | None
+    health: dict[str, str]
+    explanation: str

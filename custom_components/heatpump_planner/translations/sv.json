@@ -1,0 +1,1382 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Värmepumpsplanerare",
+        "description": "Planerar värmepumpens kurvförskjutning utifrån elpriser, väderprognos och en inlärd modell av ditt hus. Den startar i skuggläge och skriver ingenting förrän du slår över till live.",
+        "data": {
+          "name": "Namn",
+          "output_entity": "Entitet för kurvförskjutning",
+          "pump_type": "Värmepumpstyp"
+        },
+        "data_description": {
+          "output_entity": "Nummerentiteten som planeraren skriver till, t.ex. pumpens värmekurveförskjutning (NIBE 47011). Måste ha min, max och steg.",
+          "pump_type": "Väljer startmodellen. Frånluftspumpar (NIBE F750/F730/F470/S735) har lite reservkapacitet nattetid."
+        }
+      },
+      "sensors": {
+        "title": "Temperaturer",
+        "description": "Beräknad framledningstemperatur (kurvans börvärde) ger bäst modell. Utan framledningsgivare kan förtroendet bli högst MEDEL.",
+        "data": {
+          "indoor_entities": "Inomhustemperaturgivare",
+          "indoor_validity_attribute": "Giltighetsattribut",
+          "outdoor_entity": "Utomhustemperatur",
+          "supply_entity": "Framledningstemperatur",
+          "supply_kind": "Typ av framledningsgivare"
+        },
+        "data_description": {
+          "indoor_entities": "1–4 givare i zonen som den här värmekretsen värmer. Flera givare vägs ihop.",
+          "indoor_validity_attribute": "Valfritt. Ett värde räknas bara när attributet finns och är sant, t.ex. valid.",
+          "outdoor_entity": "Pumpens egen utegivare (t.ex. BT1).",
+          "supply_entity": "Starkt rekommenderat. Beräknad framledning (kurvans börvärde) ger bäst modell."
+        }
+      },
+      "price_nordpool": {
+        "title": "Nord Pool",
+        "description": "Spotpriser för nästa dygn direkt från Nord Pool. Moms, avgifter och skatt läggs till i ett senare steg.",
+        "data": {
+          "nordpool_area": "Elområde",
+          "nordpool_currency": "Valuta",
+          "skip_validation": "Spara utan kontroll"
+        },
+        "data_description": {
+          "nordpool_area": "Föreslaget utifrån din plats; kontrollera mot ditt elavtal.",
+          "skip_validation": "Kontrollen misslyckades. Kryssa i för att spara ändå, t.ex. utan internet."
+        }
+      },
+      "price_ha_nordpool": {
+        "title": "Nord Pool-integrationen",
+        "description": "Spotpriser från Home Assistants Nord Pool-integration.",
+        "data": {
+          "nordpool_entry": "Nord Pool-integration",
+          "nordpool_area": "Elområde",
+          "skip_validation": "Spara utan kontroll"
+        },
+        "data_description": {
+          "nordpool_entry": "Nord Pool-posten som priserna hämtas från.",
+          "nordpool_area": "Föreslaget utifrån din plats; kontrollera mot ditt elavtal.",
+          "skip_validation": "Kontrollen misslyckades. Kryssa i för att spara ändå, t.ex. utan internet."
+        }
+      },
+      "price_entity": {
+        "title": "Prisentitet",
+        "description": "Valfri givare som listar priser i ett attribut, t.ex. från Tibber, Nord Pool (HACS), Energi Data Service eller en mall.",
+        "data": {
+          "price_entity": "Prisentitet",
+          "price_kind": "Pristyp"
+        },
+        "data_description": {
+          "price_entity": "En sensor- eller event-entitet med en prislista i ett attribut.",
+          "price_kind": "Totalt = allt du betalar per kWh. Spot = bara marknadspriset; i nästa steg läggs moms, avgifter och skatt till."
+        }
+      },
+      "price_entity_details": {
+        "title": "Läs prislistan",
+        "description": "Hittat: {detected}. Lämna fälten tomma för att använda det som hittades.",
+        "data": {
+          "price_attribute": "Attribut med listan",
+          "price_start_key": "Nyckel för starttid",
+          "price_end_key": "Nyckel för sluttid",
+          "price_value_key": "Nyckel för pris",
+          "price_unit": "Enhet"
+        },
+        "data_description": {
+          "price_attribute": "Lämna tomt för att hitta det automatiskt.",
+          "price_start_key": "T.ex. start eller startsAt. Tomt = automatiskt.",
+          "price_end_key": "Valfritt; annars används nästa posts start.",
+          "price_value_key": "T.ex. total, value eller price. Tomt = automatiskt.",
+          "price_unit": "Auto läser entitetens enhet; utan enhet tolkas värden över 50 som per MWh."
+        }
+      },
+      "price_fallback": {
+        "title": "Reservpriser",
+        "description": "En valfri andra källa fyller timmar som huvudkällan saknar.",
+        "data": {
+          "fallback_source": "Reservkälla"
+        },
+        "data_description": {
+          "fallback_source": "Används bara för timmar som huvudkällan saknar."
+        }
+      },
+      "fallback_ha_nordpool": {
+        "title": "Reserv: Nord Pool-integrationen",
+        "data": {
+          "fallback_nordpool_entry": "Nord Pool-integration",
+          "fallback_nordpool_area": "Elområde",
+          "skip_validation": "Spara utan kontroll"
+        },
+        "data_description": {
+          "fallback_nordpool_entry": "Nord Pool-posten som priserna hämtas från.",
+          "skip_validation": "Kontrollen misslyckades. Kryssa i för att spara ändå, t.ex. utan internet."
+        }
+      },
+      "fallback_entity": {
+        "title": "Reserv: prisentitet",
+        "data": {
+          "fallback_entity": "Prisentitet",
+          "fallback_kind": "Pristyp"
+        },
+        "data_description": {
+          "fallback_entity": "En sensor- eller event-entitet med en prislista i ett attribut.",
+          "fallback_kind": "Totalt = allt du betalar per kWh. Spot = bara marknadspriset; det räknas om med prismodellen."
+        }
+      },
+      "fallback_entity_details": {
+        "title": "Reserv: läs prislistan",
+        "description": "Hittat: {detected}. Lämna fälten tomma för att använda det som hittades.",
+        "data": {
+          "fallback_attribute": "Attribut med listan",
+          "fallback_start_key": "Nyckel för starttid",
+          "fallback_end_key": "Nyckel för sluttid",
+          "fallback_value_key": "Nyckel för pris",
+          "fallback_unit": "Enhet"
+        },
+        "data_description": {
+          "fallback_attribute": "Lämna tomt för att hitta det automatiskt.",
+          "fallback_start_key": "T.ex. start eller startsAt. Tomt = automatiskt.",
+          "fallback_end_key": "Valfritt; annars används nästa posts start.",
+          "fallback_value_key": "T.ex. total, value eller price. Tomt = automatiskt.",
+          "fallback_unit": "Auto läser entitetens enhet; utan enhet tolkas värden över 50 som per MWh."
+        }
+      },
+      "price_model": {
+        "title": "Prisberäkning",
+        "description": "Räknar om spotpriset till vad du betalar per kWh. Belopp anges per kWh i din valuta.",
+        "data": {
+          "vat_pct": "Moms",
+          "markup_fixed": "Fast påslag per kWh",
+          "markup_pct": "Påslag i procent av spotpriset",
+          "energy_tax": "Energiskatt per kWh",
+          "other_adders": "Övriga avgifter per kWh",
+          "vat_on_negative_spot": "Moms på negativa priser"
+        },
+        "data_description": {
+          "vat_pct": "Läggs på spotpriset och påslaget.",
+          "markup_fixed": "Elhandlarens påslag exklusive moms.",
+          "energy_tax": "Inklusive moms. Sverige 2026: 0,45, sänkt skatt i norra Sverige 0,33.",
+          "other_adders": "Inklusive moms, t.ex. elcertifikat.",
+          "vat_on_negative_spot": "Av om din elhandlare inte lägger moms när spotpriset är negativt."
+        },
+        "sections": {
+          "grid": {
+            "name": "Elnätsavgift",
+            "description": "Överföringsavgift per kWh inklusive moms, dag och natt. Lämna 0 för att inte lägga till något.",
+            "data": {
+              "grid_fee_day": "Överföringsavgift dag",
+              "grid_fee_night": "Överföringsavgift natt",
+              "grid_day_start": "Dagpris börjar",
+              "grid_day_end": "Dagpris slutar",
+              "grid_winter_months": "Vintermånader",
+              "grid_winter_factor": "Vinterfaktor",
+              "grid_fee_entity": "Givare för nätavgift (endast kontroll)",
+              "grid_fee_entity_includes_tax": "Givaren innehåller energiskatt"
+            },
+            "data_description": {
+              "grid_fee_day": "Per kWh inklusive moms. Om elnätsbolagets pris redan innehåller energiskatten ska skatten inte anges två gånger.",
+              "grid_fee_night": "Per kWh inklusive moms.",
+              "grid_winter_months": "Månader då avgifterna multipliceras med vinterfaktorn.",
+              "grid_fee_entity": "Valfri. Jämförs varje timme med avgiften ovan; avviker den i 3 dagar skapas ett reparationsärende.",
+              "grid_fee_entity_includes_tax": "Då jämförs skatt + övriga avgifter + nätavgift med givaren."
+            }
+          }
+        }
+      },
+      "weather_open_meteo": {
+        "title": "Open-Meteo",
+        "description": "Gratis prognos med solinstrålning; inget konto behövs. Väderdata från Open-Meteo.com.",
+        "data": {
+          "om_model": "Vädermodell",
+          "skip_validation": "Spara utan kontroll"
+        },
+        "data_description": {
+          "om_model": "Bästa matchning väljer den bästa modellen för din plats.",
+          "skip_validation": "Kontrollen misslyckades. Kryssa i för att spara ändå, t.ex. utan internet."
+        }
+      },
+      "weather_entity": {
+        "title": "Väderentitet",
+        "description": "Använder en väderentitets timprognos.",
+        "data": {
+          "weather_entity": "Väderentitet",
+          "radiation_source": "Solinstrålning"
+        },
+        "data_description": {
+          "weather_entity": "Måste ha timprognoser.",
+          "radiation_source": "Sol genom fönstren påverkar; Open-Meteo ger bäst värden."
+        }
+      },
+      "comfort": {
+        "title": "Komfort",
+        "description": "Startvärden. Sedan ändrar du dem med planerarens entiteter, utan omladdning.",
+        "data": {
+          "day_target": "Komfortmål",
+          "comfort_min": "Lägsta temperatur",
+          "quiet_enabled": "Tyst natt",
+          "quiet_start": "Tyst natt börjar",
+          "quiet_end_weekday": "Tyst natt slutar (vardagar)",
+          "quiet_end_weekend": "Tyst natt slutar (helger)",
+          "quiet_setback": "Nattsänkning",
+          "quiet_floor": "Nattgolv"
+        },
+        "data_description": {
+          "day_target": "Startvärde; ändras sedan med entiteten för komfortmål.",
+          "comfort_min": "Hårt golv, dag som natt. Planeraren byter det aldrig mot pengar.",
+          "quiet_enabled": "Ingen extra uppvärmning (pumpljud) under natten.",
+          "quiet_start": "Mellan 18:00 och 23:59; annars används 22:00.",
+          "quiet_end_weekday": "Mellan 00:00 och 12:00; annars används 06:00.",
+          "quiet_end_weekend": "Mellan 00:00 och 12:00; annars används 06:00.",
+          "quiet_setback": "Hur mycket lägre målet är under tyst natt.",
+          "quiet_floor": "Nattmålet går aldrig under detta."
+        }
+      },
+      "heat_pump": {
+        "title": "Värmepumpens signaler",
+        "description": "Allt är valfritt. Fler signaler ger en bättre modell; förslagen kommer från utgångens enhet.",
+        "sections": {
+          "power": {
+            "name": "Effekt",
+            "description": "Elektriska effektsignaler.",
+            "data": {
+              "power_entity": "Värmepumpens effekt",
+              "compressor_power_entity": "Kompressoreffekt",
+              "aux_power_entity": "Elpatronens effekt"
+            },
+            "data_description": {
+              "power_entity": "Total eleffekt inklusive elpatron.",
+              "compressor_power_entity": "Bästa underlaget för elmodellen.",
+              "aux_power_entity": "Visar när elpatronen går."
+            }
+          },
+          "state": {
+            "name": "Pumpens läge",
+            "description": "Gradminuter, kompressor och varmvatten.",
+            "data": {
+              "dm_entity": "Gradminuter",
+              "compressor_freq_entity": "Kompressorfrekvens",
+              "max_freq_entity": "Max kompressorfrekvens",
+              "hw_active_entity": "Varmvatten aktivt",
+              "hw_active_states": "Tillstånd som betyder varmvatten",
+              "hw_temp_entity": "Varmvattentemperatur"
+            },
+            "data_description": {
+              "dm_entity": "Hjälper planeraren att hålla sig borta från elpatronens startgräns.",
+              "max_freq_entity": "T.ex. NIBE-register 43123; modellerar den lägre kapaciteten nattetid.",
+              "hw_active_entity": "Entitet som visar när pumpen gör varmvatten.",
+              "hw_active_states": "Skiftlägesokänsligt.",
+              "hw_temp_entity": "T.ex. BT7. Krävs för varmvattenhöjningar."
+            }
+          },
+          "zone": {
+            "name": "Zon och ventilation",
+            "description": "Annat som påverkar inomhustemperaturen.",
+            "data": {
+              "adjacent_entity": "Temperatur i angränsande zon",
+              "ventilation_entity": "Ventilation",
+              "ventilation_ok_min": "Normal ventilation från",
+              "ventilation_ok_max": "Normal ventilation upp till",
+              "ventilation_ok_states": "Normala ventilationslägen",
+              "defrost_entity": "Avfrostning",
+              "defrost_states": "Avfrostningslägen"
+            },
+            "data_description": {
+              "adjacent_entity": "En zon som inte värms av den här kretsen, t.ex. en rumsgivare på en annan våning.",
+              "ventilation_entity": "Fläkthastighet eller läge på en frånluftspump.",
+              "ventilation_ok_states": "För en select eller textgivare.",
+              "defrost_entity": "Luftvärmepumpar: avfrostning räknas bort vid inlärning."
+            }
+          },
+          "prior": {
+            "name": "Startmodell",
+            "description": "Används tills tillräckligt mycket har lärts in.",
+            "data": {
+              "design_heat_kw": "Effektbehov vid dimensionerande temperatur",
+              "offset_gain_hint": "Framledningsändring per steg"
+            },
+            "data_description": {
+              "design_heat_kw": "Används bara utan effektgivare.",
+              "offset_gain_hint": "Cirka 1,5 °C; 1,6 för NIBE."
+            }
+          },
+          "supply": {
+            "name": "Uppmätt framledning",
+            "data": {
+              "supply_measured_entity": "Uppmätt framledning"
+            },
+            "data_description": {
+              "supply_measured_entity": "T.ex. BT61, när givaren ovan är den beräknade."
+            }
+          }
+        }
+      },
+      "pump_checklist": {
+        "title": "Funktioner i pumpen",
+        "description": "Stäng av dessa innan du går live: pumpens egen prisstyrning (NIBE Smart Price Adaption, prisstyrning i myUplink), värmescheman och semestersänkningar, rumsgivarkompensering (NIBE 47394) och alla andra styrningar som skriver förskjutningen (t.ex. nibepis inomhus- eller prisstyrning). Så länge de är på blir planerarens inlärning skev.",
+        "data": {
+          "acknowledged": "Jag har kontrollerat detta"
+        }
+      },
+      "reconfigure": {
+        "title": "Byt utgångsentitet",
+        "description": "Kurvmodellen återställs till startvärden och skrivhistoriken rensas. Husmodellen behålls. En planerare i live-läge släpper först den gamla utgången (reservoffset) och fortsätter i skuggläge; slå på live igen när du är redo.",
+        "data": {
+          "output_entity": "Entitet för kurvförskjutning"
+        },
+        "data_description": {
+          "output_entity": "Nummerentiteten som planeraren skriver till, t.ex. pumpens värmekurveförskjutning (NIBE 47011). Måste ha min, max och steg."
+        }
+      },
+      "price_source": {
+        "title": "Priskälla",
+        "description": "Varifrån ska elpriserna hämtas?",
+        "menu_options": {
+          "price_nordpool": "Nord Pool (inbyggd)",
+          "price_ha_nordpool": "Nord Pool-integrationen",
+          "price_entity": "Prisentitet"
+        }
+      },
+      "weather_source": {
+        "title": "Väderkälla",
+        "description": "Varifrån ska väderprognosen hämtas?",
+        "menu_options": {
+          "weather_open_meteo": "Open-Meteo (rekommenderas)",
+          "weather_entity": "Väderentitet"
+        }
+      }
+    },
+    "error": {
+      "output_not_numeric": "Entiteten måste finnas och ha ett numeriskt (eller okänt) värde.",
+      "output_no_range": "Entiteten saknar attributen min, max och step.",
+      "output_range_small": "Entitetens intervall är mindre än 4 steg.",
+      "indoor_count": "Välj 1 till 4 inomhusgivare.",
+      "indoor_implausible": "Alla inomhusgivare måste visa 5–35 °C (eller okänt).",
+      "indoor_not_recent": "Ingen av inomhusgivarna har rapporterat på 24 timmar. Skicka igen för att använda dem ändå.",
+      "outdoor_implausible": "Utegivaren måste visa −45..45 °C (eller okänt).",
+      "supply_implausible": "Framledningsgivaren måste visa 10..80 °C (eller okänt).",
+      "cannot_connect": "Kunde inte nå tjänsten. Försök igen eller kryssa i 'Spara utan kontroll'.",
+      "no_data": "Källan gav inga priser för i dag. Kontrollera elområdet eller kryssa i 'Spara utan kontroll'.",
+      "price_entity_domain": "Välj en sensor- eller event-entitet.",
+      "price_parse_failed": "Kunde inte läsa minst 4 timmars priser framåt. Hittat: {detected}",
+      "weather_no_hourly": "Väderentiteten har ingen timprognos.",
+      "weather_no_data": "Väderentiteten gav färre än 12 timmar prognos.",
+      "floor_above_band": "Lägsta temperatur måste ligga under komfortbandet (målet minus bandet under).",
+      "quiet_floor_low": "Nattgolvet får inte ligga under lägsta temperatur.",
+      "not_acknowledged": "Bekräfta att du har kontrollerat funktionerna i pumpen."
+    },
+    "abort": {
+      "already_configured": "Den här värmeutgången har redan en planerare.",
+      "already_in_progress": "En planerare för den här utgången håller redan på att läggas till.",
+      "reconfigure_successful": "Utgångsentiteten har bytts."
+    }
+  },
+  "options": {
+    "step": {
+      "price_nordpool": {
+        "title": "Nord Pool",
+        "description": "Spotpriser för nästa dygn direkt från Nord Pool. Moms, avgifter och skatt läggs till i ett senare steg.",
+        "data": {
+          "nordpool_area": "Elområde",
+          "nordpool_currency": "Valuta",
+          "skip_validation": "Spara utan kontroll"
+        },
+        "data_description": {
+          "nordpool_area": "Föreslaget utifrån din plats; kontrollera mot ditt elavtal.",
+          "skip_validation": "Kontrollen misslyckades. Kryssa i för att spara ändå, t.ex. utan internet."
+        }
+      },
+      "price_ha_nordpool": {
+        "title": "Nord Pool-integrationen",
+        "description": "Spotpriser från Home Assistants Nord Pool-integration.",
+        "data": {
+          "nordpool_entry": "Nord Pool-integration",
+          "nordpool_area": "Elområde",
+          "skip_validation": "Spara utan kontroll"
+        },
+        "data_description": {
+          "nordpool_entry": "Nord Pool-posten som priserna hämtas från.",
+          "nordpool_area": "Föreslaget utifrån din plats; kontrollera mot ditt elavtal.",
+          "skip_validation": "Kontrollen misslyckades. Kryssa i för att spara ändå, t.ex. utan internet."
+        }
+      },
+      "price_entity": {
+        "title": "Prisentitet",
+        "description": "Valfri givare som listar priser i ett attribut, t.ex. från Tibber, Nord Pool (HACS), Energi Data Service eller en mall.",
+        "data": {
+          "price_entity": "Prisentitet",
+          "price_kind": "Pristyp"
+        },
+        "data_description": {
+          "price_entity": "En sensor- eller event-entitet med en prislista i ett attribut.",
+          "price_kind": "Totalt = allt du betalar per kWh. Spot = bara marknadspriset; i nästa steg läggs moms, avgifter och skatt till."
+        }
+      },
+      "price_entity_details": {
+        "title": "Läs prislistan",
+        "description": "Hittat: {detected}. Lämna fälten tomma för att använda det som hittades.",
+        "data": {
+          "price_attribute": "Attribut med listan",
+          "price_start_key": "Nyckel för starttid",
+          "price_end_key": "Nyckel för sluttid",
+          "price_value_key": "Nyckel för pris",
+          "price_unit": "Enhet"
+        },
+        "data_description": {
+          "price_attribute": "Lämna tomt för att hitta det automatiskt.",
+          "price_start_key": "T.ex. start eller startsAt. Tomt = automatiskt.",
+          "price_end_key": "Valfritt; annars används nästa posts start.",
+          "price_value_key": "T.ex. total, value eller price. Tomt = automatiskt.",
+          "price_unit": "Auto läser entitetens enhet; utan enhet tolkas värden över 50 som per MWh."
+        }
+      },
+      "price_fallback": {
+        "title": "Reservpriser",
+        "description": "En valfri andra källa fyller timmar som huvudkällan saknar.",
+        "data": {
+          "fallback_source": "Reservkälla"
+        },
+        "data_description": {
+          "fallback_source": "Används bara för timmar som huvudkällan saknar."
+        }
+      },
+      "fallback_ha_nordpool": {
+        "title": "Reserv: Nord Pool-integrationen",
+        "data": {
+          "fallback_nordpool_entry": "Nord Pool-integration",
+          "fallback_nordpool_area": "Elområde",
+          "skip_validation": "Spara utan kontroll"
+        },
+        "data_description": {
+          "fallback_nordpool_entry": "Nord Pool-posten som priserna hämtas från.",
+          "skip_validation": "Kontrollen misslyckades. Kryssa i för att spara ändå, t.ex. utan internet."
+        }
+      },
+      "fallback_entity": {
+        "title": "Reserv: prisentitet",
+        "data": {
+          "fallback_entity": "Prisentitet",
+          "fallback_kind": "Pristyp"
+        },
+        "data_description": {
+          "fallback_entity": "En sensor- eller event-entitet med en prislista i ett attribut.",
+          "fallback_kind": "Totalt = allt du betalar per kWh. Spot = bara marknadspriset; det räknas om med prismodellen."
+        }
+      },
+      "fallback_entity_details": {
+        "title": "Reserv: läs prislistan",
+        "description": "Hittat: {detected}. Lämna fälten tomma för att använda det som hittades.",
+        "data": {
+          "fallback_attribute": "Attribut med listan",
+          "fallback_start_key": "Nyckel för starttid",
+          "fallback_end_key": "Nyckel för sluttid",
+          "fallback_value_key": "Nyckel för pris",
+          "fallback_unit": "Enhet"
+        },
+        "data_description": {
+          "fallback_attribute": "Lämna tomt för att hitta det automatiskt.",
+          "fallback_start_key": "T.ex. start eller startsAt. Tomt = automatiskt.",
+          "fallback_end_key": "Valfritt; annars används nästa posts start.",
+          "fallback_value_key": "T.ex. total, value eller price. Tomt = automatiskt.",
+          "fallback_unit": "Auto läser entitetens enhet; utan enhet tolkas värden över 50 som per MWh."
+        }
+      },
+      "price_model": {
+        "title": "Prisberäkning",
+        "description": "Räknar om spotpriset till vad du betalar per kWh. Belopp anges per kWh i din valuta.",
+        "data": {
+          "vat_pct": "Moms",
+          "markup_fixed": "Fast påslag per kWh",
+          "markup_pct": "Påslag i procent av spotpriset",
+          "energy_tax": "Energiskatt per kWh",
+          "other_adders": "Övriga avgifter per kWh",
+          "vat_on_negative_spot": "Moms på negativa priser"
+        },
+        "data_description": {
+          "vat_pct": "Läggs på spotpriset och påslaget.",
+          "markup_fixed": "Elhandlarens påslag exklusive moms.",
+          "energy_tax": "Inklusive moms. Sverige 2026: 0,45, sänkt skatt i norra Sverige 0,33.",
+          "other_adders": "Inklusive moms, t.ex. elcertifikat.",
+          "vat_on_negative_spot": "Av om din elhandlare inte lägger moms när spotpriset är negativt."
+        },
+        "sections": {
+          "grid": {
+            "name": "Elnätsavgift",
+            "description": "Överföringsavgift per kWh inklusive moms, dag och natt. Lämna 0 för att inte lägga till något.",
+            "data": {
+              "grid_fee_day": "Överföringsavgift dag",
+              "grid_fee_night": "Överföringsavgift natt",
+              "grid_day_start": "Dagpris börjar",
+              "grid_day_end": "Dagpris slutar",
+              "grid_winter_months": "Vintermånader",
+              "grid_winter_factor": "Vinterfaktor",
+              "grid_fee_entity": "Givare för nätavgift (endast kontroll)",
+              "grid_fee_entity_includes_tax": "Givaren innehåller energiskatt"
+            },
+            "data_description": {
+              "grid_fee_day": "Per kWh inklusive moms. Om elnätsbolagets pris redan innehåller energiskatten ska skatten inte anges två gånger.",
+              "grid_fee_night": "Per kWh inklusive moms.",
+              "grid_winter_months": "Månader då avgifterna multipliceras med vinterfaktorn.",
+              "grid_fee_entity": "Valfri. Jämförs varje timme med avgiften ovan; avviker den i 3 dagar skapas ett reparationsärende.",
+              "grid_fee_entity_includes_tax": "Då jämförs skatt + övriga avgifter + nätavgift med givaren."
+            }
+          }
+        }
+      },
+      "heat_pump": {
+        "title": "Värmepumpens signaler",
+        "description": "Allt är valfritt. Fler signaler ger en bättre modell; förslagen kommer från utgångens enhet.",
+        "sections": {
+          "power": {
+            "name": "Effekt",
+            "description": "Elektriska effektsignaler.",
+            "data": {
+              "power_entity": "Värmepumpens effekt",
+              "compressor_power_entity": "Kompressoreffekt",
+              "aux_power_entity": "Elpatronens effekt"
+            },
+            "data_description": {
+              "power_entity": "Total eleffekt inklusive elpatron.",
+              "compressor_power_entity": "Bästa underlaget för elmodellen.",
+              "aux_power_entity": "Visar när elpatronen går."
+            }
+          },
+          "state": {
+            "name": "Pumpens läge",
+            "description": "Gradminuter, kompressor och varmvatten.",
+            "data": {
+              "dm_entity": "Gradminuter",
+              "compressor_freq_entity": "Kompressorfrekvens",
+              "max_freq_entity": "Max kompressorfrekvens",
+              "hw_active_entity": "Varmvatten aktivt",
+              "hw_active_states": "Tillstånd som betyder varmvatten",
+              "hw_temp_entity": "Varmvattentemperatur"
+            },
+            "data_description": {
+              "dm_entity": "Hjälper planeraren att hålla sig borta från elpatronens startgräns.",
+              "max_freq_entity": "T.ex. NIBE-register 43123; modellerar den lägre kapaciteten nattetid.",
+              "hw_active_entity": "Entitet som visar när pumpen gör varmvatten.",
+              "hw_active_states": "Skiftlägesokänsligt.",
+              "hw_temp_entity": "T.ex. BT7. Krävs för varmvattenhöjningar."
+            }
+          },
+          "zone": {
+            "name": "Zon och ventilation",
+            "description": "Annat som påverkar inomhustemperaturen.",
+            "data": {
+              "adjacent_entity": "Temperatur i angränsande zon",
+              "ventilation_entity": "Ventilation",
+              "ventilation_ok_min": "Normal ventilation från",
+              "ventilation_ok_max": "Normal ventilation upp till",
+              "ventilation_ok_states": "Normala ventilationslägen",
+              "defrost_entity": "Avfrostning",
+              "defrost_states": "Avfrostningslägen"
+            },
+            "data_description": {
+              "adjacent_entity": "En zon som inte värms av den här kretsen, t.ex. en rumsgivare på en annan våning.",
+              "ventilation_entity": "Fläkthastighet eller läge på en frånluftspump.",
+              "ventilation_ok_states": "För en select eller textgivare.",
+              "defrost_entity": "Luftvärmepumpar: avfrostning räknas bort vid inlärning."
+            }
+          },
+          "prior": {
+            "name": "Startmodell",
+            "description": "Används tills tillräckligt mycket har lärts in.",
+            "data": {
+              "design_heat_kw": "Effektbehov vid dimensionerande temperatur",
+              "offset_gain_hint": "Framledningsändring per steg"
+            },
+            "data_description": {
+              "design_heat_kw": "Används bara utan effektgivare.",
+              "offset_gain_hint": "Cirka 1,5 °C; 1,6 för NIBE."
+            }
+          },
+          "supply": {
+            "name": "Uppmätt framledning",
+            "data": {
+              "supply_measured_entity": "Uppmätt framledning"
+            },
+            "data_description": {
+              "supply_measured_entity": "T.ex. BT61, när givaren ovan är den beräknade."
+            }
+          }
+        }
+      },
+      "sensors": {
+        "title": "Temperaturer",
+        "description": "Beräknad framledningstemperatur (kurvans börvärde) ger bäst modell. Utan framledningsgivare kan förtroendet bli högst MEDEL.",
+        "data": {
+          "indoor_entities": "Inomhustemperaturgivare",
+          "indoor_validity_attribute": "Giltighetsattribut",
+          "outdoor_entity": "Utomhustemperatur",
+          "supply_entity": "Framledningstemperatur",
+          "supply_kind": "Typ av framledningsgivare",
+          "indoor_stale_h": "Inomhusgivare inaktuell efter"
+        },
+        "data_description": {
+          "indoor_entities": "1–4 givare i zonen som den här värmekretsen värmer. Flera givare vägs ihop.",
+          "indoor_validity_attribute": "Valfritt. Ett värde räknas bara när attributet finns och är sant, t.ex. valid.",
+          "outdoor_entity": "Pumpens egen utegivare (t.ex. BT1).",
+          "supply_entity": "Starkt rekommenderat. Beräknad framledning (kurvans börvärde) ger bäst modell.",
+          "indoor_stale_h": "En givare som inte rapporterat så här länge räknas bort. Gränsen blir minst tre rapportintervall."
+        }
+      },
+      "weather_open_meteo": {
+        "title": "Open-Meteo",
+        "description": "Gratis prognos med solinstrålning; inget konto behövs. Väderdata från Open-Meteo.com.",
+        "data": {
+          "om_model": "Vädermodell",
+          "om_api_key": "API-nyckel för Open-Meteo",
+          "lat_override": "Latitud",
+          "lon_override": "Longitud",
+          "skip_validation": "Spara utan kontroll"
+        },
+        "data_description": {
+          "om_model": "Bästa matchning väljer den bästa modellen för din plats.",
+          "om_api_key": "Valfri, för den kommersiella tjänsten.",
+          "lat_override": "Valfri. Standard är Home Assistants plats (avrundad till 0,01°).",
+          "lon_override": "Valfri.",
+          "skip_validation": "Kontrollen misslyckades. Kryssa i för att spara ändå, t.ex. utan internet."
+        }
+      },
+      "weather_entity": {
+        "title": "Väderentitet",
+        "description": "Använder en väderentitets timprognos.",
+        "data": {
+          "weather_entity": "Väderentitet",
+          "radiation_source": "Solinstrålning",
+          "om_api_key": "API-nyckel för Open-Meteo",
+          "lat_override": "Latitud",
+          "lon_override": "Longitud"
+        },
+        "data_description": {
+          "weather_entity": "Måste ha timprognoser.",
+          "radiation_source": "Sol genom fönstren påverkar; Open-Meteo ger bäst värden.",
+          "om_api_key": "Valfri, för den kommersiella tjänsten.",
+          "lat_override": "Valfri. Standard är Home Assistants plats (avrundad till 0,01°).",
+          "lon_override": "Valfri."
+        }
+      },
+      "outputs": {
+        "title": "Utgång och skrivgränser",
+        "description": "Hur långt och hur ofta planeraren får flytta förskjutningen.",
+        "data": {
+          "offset_min": "Lägsta förskjutning",
+          "offset_max": "Högsta förskjutning",
+          "fallback_offset": "Reservförskjutning",
+          "release_on_leave_live": "Skriv reservvärdet när live lämnas",
+          "restore_on_stop": "Försök med reservvärdet när Home Assistant stoppas",
+          "min_write_interval_min": "Minsta tid mellan skrivningar",
+          "up_per_write": "Max steg upp per skrivning",
+          "down_per_write": "Max steg ned per skrivning",
+          "daily_write_budget": "Skrivningar per dygn",
+          "external_hold_min": "Paus efter en ändring utifrån",
+          "user_hold_min": "Paus efter en manuell ändring",
+          "max_supply_c": "Max framledningstemperatur"
+        },
+        "data_description": {
+          "offset_min": "Begränsas till entitetens intervall.",
+          "fallback_offset": "Skrivs när planeraren släpper (lämnar live, tas bort, hänger sig).",
+          "restore_on_stop": "Bara ett försök; använd hjärtslagslånet för verkligt skydd.",
+          "user_hold_min": "När någon ändrar förskjutningen i Home Assistant.",
+          "max_supply_c": "40 °C är en vanlig gräns för golvvärme."
+        }
+      },
+      "comfort_advanced": {
+        "title": "Komfort, avancerat",
+        "data": {
+          "band_below": "Komfortband under målet",
+          "band_above": "Komfortband över målet",
+          "morning_ramp_h": "Morgonrampning",
+          "early_start_entity": "Tidig tyst natt",
+          "early_start_earliest": "Tidig start tidigast",
+          "workday_entity": "Arbetsdagsgivare",
+          "summer_idle_temp": "Sommarvila över"
+        },
+        "data_description": {
+          "morning_ramp_h": "Tid att nå målet igen efter tyst natt.",
+          "early_start_entity": "När den är på (efter tiden nedan) börjar tyst natt direkt.",
+          "workday_entity": "Helgdagar räknas då som helg, t.ex. från integrationen Workday.",
+          "summer_idle_temp": "Medelutetemperatur då planeraren slutar styra."
+        }
+      },
+      "power_tariff": {
+        "title": "Effektavgift",
+        "description": "En avgift per kW av månadens högsta toppar. Planeraren undviker nya toppar när det lönar sig. För topp-N-avgifter anger du antal toppar och en topp per dag i grupperna.",
+        "data": {
+          "tariff_enabled": "Effektavgift",
+          "meter_entity": "Fastighetsmätare",
+          "interval_min": "Mätintervall",
+          "tariff_preset": "Typ av effektavgift",
+          "hp_power_for_base": "Värmepumpens effekt för baslast",
+          "base_quantile": "Kvantil för baslast",
+          "large_load_entity": "Stor last aktiv"
+        },
+        "data_description": {
+          "tariff_enabled": "Planera kring en månatlig effektavgift.",
+          "meter_entity": "Effekt (W/kW) eller energi (kWh, ökande) för hela huset.",
+          "interval_min": "Minuter per debiterat intervall.",
+          "hp_power_for_base": "Standard är värmepumpens effektgivare.",
+          "base_quantile": "Högre = försiktigare.",
+          "large_load_entity": "T.ex. elbilsladdning; håller kvar aktuell baslast i 2 h."
+        },
+        "sections": {
+          "day": {
+            "name": "Daggrupp",
+            "description": "T.ex. 06:00–23:00 alla dagar.",
+            "data": {
+              "day_rate": "Dagpris per kW",
+              "day_rate_entity": "Givare för dagpris",
+              "day_start": "Börjar",
+              "day_end": "Slutar",
+              "day_weekdays": "Veckodagar",
+              "day_months": "Månader",
+              "day_top_n": "Antal toppar",
+              "day_distinct_days": "En topp per dag",
+              "day_weight": "Vikt"
+            },
+            "data_description": {
+              "day_rate": "Per kW av den debiterade toppen, per månad.",
+              "day_rate_entity": "I stället för ett fast pris.",
+              "day_top_n": "Avgiften räknas på medel av så här många högsta toppar.",
+              "day_distinct_days": "Bara dygnets högsta intervall räknas.",
+              "day_weight": "Faktor på uppmätt kW."
+            }
+          },
+          "night": {
+            "name": "Nattgrupp",
+            "description": "Ignoreras för typen en grupp.",
+            "data": {
+              "night_enabled": "Nattgrupp",
+              "night_rate": "Nattpris per kW",
+              "night_rate_entity": "Givare för nattpris",
+              "night_start": "Börjar",
+              "night_end": "Slutar",
+              "night_weekdays": "Veckodagar",
+              "night_months": "Månader",
+              "night_top_n": "Antal toppar",
+              "night_distinct_days": "En topp per dag",
+              "night_weight": "Vikt"
+            },
+            "data_description": {
+              "night_rate": "Per kW av den debiterade toppen, per månad.",
+              "night_rate_entity": "I stället för ett fast pris.",
+              "night_top_n": "Avgiften räknas på medel av så här många högsta toppar.",
+              "night_distinct_days": "Bara dygnets högsta intervall räknas.",
+              "night_weight": "Faktor på uppmätt kW."
+            }
+          }
+        }
+      },
+      "hot_water": {
+        "title": "Varmvatten",
+        "description": "Höj varmvattnet när det är billigt. Av som standard: en extra cykel kan använda elpatronen.",
+        "data": {
+          "hw_enabled": "Varmvattenhöjning",
+          "hw_output_entity": "Styrning av höjning",
+          "hw_duration_min": "Höjningens längd",
+          "hw_start_below_c": "Höj bara under",
+          "hw_max_per_day": "Höjningar per dygn",
+          "hw_min_gap_h": "Timmar mellan höjningar",
+          "hw_min_spread_pct": "Minsta prisskillnad",
+          "hw_respect_quiet": "Inga höjningar under tyst natt",
+          "hw_avoid_tariff_day": "Undvik dagfönstret för effektavgift",
+          "hw_kwh": "Energi per höjning"
+        },
+        "data_description": {
+          "hw_enabled": "Gör extra varmvatten när det är billigt.",
+          "hw_output_entity": "En select (t.ex. engångshöjning) eller en brytare.",
+          "hw_start_below_c": "Varmvattentemperatur.",
+          "hw_min_spread_pct": "Procent av referenspriset.",
+          "hw_kwh": "Startuppskattning."
+        }
+      },
+      "hw_boost_option": {
+        "title": "Varmvattenalternativ",
+        "data": {
+          "hw_boost_option": "Alternativ för höjning",
+          "hw_normal_option": "Normalt alternativ"
+        },
+        "data_description": {
+          "hw_normal_option": "Återställs när höjningen är klar."
+        }
+      },
+      "learning": {
+        "title": "Inlärning",
+        "description": "Regimbrott (ändras med åtgärderna för att lägga till/ta bort regimbrott): {breaks}",
+        "data": {
+          "training_since": "Lär från",
+          "fit_hour": "Nattlig inlärning klockan",
+          "prior_tau_h": "Husets tidskonstant (startvärde)"
+        },
+        "data_description": {
+          "training_since": "Äldre data ignoreras, t.ex. före en service av pumpen.",
+          "prior_tau_h": "Timmar för huset att tappa större delen av ett temperatursteg."
+        }
+      },
+      "safety": {
+        "title": "Säkerhet",
+        "description": "Lånet låter en gateway (t.ex. ett Node-RED-flöde i nibepi) återställa reservförskjutningen när inget hjärtslag kommit på 30 minuter. Se README.",
+        "data": {
+          "lease_enabled": "Hjärtslagslån",
+          "lease_kind": "Lån via",
+          "lease_topic": "MQTT-ämne",
+          "lease_entity": "Hjälpentitet för lån",
+          "dm_guard_margin": "Marginal i gradminuter"
+        },
+        "data_description": {
+          "lease_enabled": "Rekommenderas i live-läge: låter pumpens gateway återställa en negativ förskjutning när Home Assistant är nere.",
+          "lease_topic": "Sparas (retain); publiceras varje körning i live-läge.",
+          "lease_entity": "input_datetime, input_number eller counter.",
+          "dm_guard_margin": "Inga höjningar närmare än så till elpatronens start."
+        }
+      },
+      "advanced": {
+        "title": "Avancerat",
+        "data": {
+          "horizon_h": "Planeringshorisont",
+          "fine_zone_h": "Korta block de första",
+          "fine_block_min": "Längd på korta block",
+          "switch_cost_kwh": "Kostnad per ändring",
+          "switch_cost_per_step_kwh": "Kostnad per ändrat steg",
+          "robust_check": "Kontroll av kallt fall"
+        },
+        "data_description": {
+          "fine_block_min": "Minuter.",
+          "switch_cost_kwh": "I referens-kWh; dämpar små ändringar.",
+          "robust_check": "Värmer lite mer om ett kallare fall skulle gå under golvet."
+        },
+        "sections": {
+          "stale": {
+            "name": "Inaktuella givare",
+            "description": "Minuter utan rapport innan en givare räknas som inaktuell.",
+            "data": {
+              "stale_outdoor_min": "Ute",
+              "stale_supply_min": "Framledning",
+              "stale_power_min": "Värmepumpens effekt",
+              "stale_compressor_min": "Kompressoreffekt",
+              "stale_aux_min": "Elpatron",
+              "stale_dm_min": "Gradminuter",
+              "stale_max_freq_min": "Maxfrekvens",
+              "stale_hw_temp_min": "Varmvattentemperatur",
+              "stale_meter_min": "Fastighetsmätare",
+              "stale_adjacent_min": "Angränsande zon",
+              "stale_ventilation_min": "Ventilation"
+            }
+          }
+        }
+      },
+      "init": {
+        "title": "Inställningar för värmepumpsplaneraren",
+        "description": "Vardagsinställningar (komfortmål, flexibilitet, tyst natt) finns som entiteter på enheten.",
+        "menu_options": {
+          "outputs": "Utgång och skrivgränser",
+          "sensors": "Temperaturer",
+          "heat_pump": "Värmepumpens signaler",
+          "price": "Priskälla",
+          "price_model": "Prisberäkning",
+          "price_fallback": "Reservpriser",
+          "weather": "Väderkälla",
+          "comfort_advanced": "Komfort, avancerat",
+          "power_tariff": "Effektavgift",
+          "hot_water": "Varmvatten",
+          "learning": "Inlärning",
+          "safety": "Säkerhet",
+          "advanced": "Avancerat"
+        }
+      },
+      "price": {
+        "title": "Priskälla",
+        "description": "Varifrån ska elpriserna hämtas?",
+        "menu_options": {
+          "price_nordpool": "Nord Pool (inbyggd)",
+          "price_ha_nordpool": "Nord Pool-integrationen",
+          "price_entity": "Prisentitet"
+        }
+      },
+      "weather": {
+        "title": "Väderkälla",
+        "description": "Varifrån ska väderprognosen hämtas?",
+        "menu_options": {
+          "weather_open_meteo": "Open-Meteo (rekommenderas)",
+          "weather_entity": "Väderentitet"
+        }
+      }
+    },
+    "error": {
+      "indoor_count": "Välj 1 till 4 inomhusgivare.",
+      "indoor_implausible": "Alla inomhusgivare måste visa 5–35 °C (eller okänt).",
+      "outdoor_implausible": "Utegivaren måste visa −45..45 °C (eller okänt).",
+      "supply_implausible": "Framledningsgivaren måste visa 10..80 °C (eller okänt).",
+      "cannot_connect": "Kunde inte nå tjänsten. Försök igen eller kryssa i 'Spara utan kontroll'.",
+      "no_data": "Källan gav inga priser för i dag. Kontrollera elområdet eller kryssa i 'Spara utan kontroll'.",
+      "price_entity_domain": "Välj en sensor- eller event-entitet.",
+      "price_parse_failed": "Kunde inte läsa minst 4 timmars priser framåt. Hittat: {detected}",
+      "weather_no_hourly": "Väderentiteten har ingen timprognos.",
+      "weather_no_data": "Väderentiteten gav färre än 12 timmar prognos.",
+      "offset_range": "Lägsta förskjutning måste vara under den högsta, med reservvärdet emellan.",
+      "meter_required": "Effektavgiften kräver en fastighetsmätare.",
+      "rate_required": "Ange pris eller prisgivare för varje aktiv grupp.",
+      "hw_output_required": "Välj entiteten som startar en varmvattenhöjning."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status",
+        "state": {
+          "off": "Av",
+          "shadow_mpc": "Skugga (planerar)",
+          "shadow_rule": "Skugga (regel)",
+          "live_mpc": "Live (planerar)",
+          "live_rule": "Live (regel)",
+          "hold": "Håller",
+          "idle": "Sommarvila",
+          "override": "Manuell överstyrning",
+          "lockout": "Spärrad (konflikt)",
+          "stalled": "Har stannat"
+        }
+      },
+      "reason": {
+        "name": "Orsak",
+        "state": {
+          "hold_target": "Håller målet",
+          "preheat_cheap": "Förvärmer när det är billigt",
+          "coast_expensive": "Glider när det är dyrt",
+          "recover_below_band": "Återhämtar till bandet",
+          "floor_protect": "Skyddar lägsta temperatur",
+          "ceiling_protect": "Över övre gränsen",
+          "quiet_night": "Tyst natt",
+          "morning_ramp": "Morgonrampning",
+          "tariff_cap": "Undviker effekttopp",
+          "hw_boost": "Varmvattenhöjning",
+          "dm_guard": "Gradminutsspärr",
+          "heater_avoid": "Undviker elpatronen",
+          "supply_limit": "Gräns för framledning",
+          "rate_limited": "Steg begränsat",
+          "min_interval": "Väntar mellan skrivningar",
+          "deadband": "Redan rätt",
+          "shadow": "Skuggläge",
+          "mode_off": "Av",
+          "startup_grace": "Startar",
+          "conflict_lockout": "Spärrad av annan styrning",
+          "external_hold": "Pausad efter ändring utifrån",
+          "output_unavailable": "Utgången otillgänglig",
+          "write_budget": "Dagens skrivningar slut",
+          "prices_short": "Få kända priser",
+          "indoor_unknown": "Inomhustemperatur okänd",
+          "inputs_degraded": "Försämrade indata",
+          "summer_idle": "Sommarvila",
+          "user_override": "Manuell överstyrning",
+          "release_fallback": "Släppt till reservvärde",
+          "robustness_bump": "Extra marginal för kallare fall",
+          "solver_fallback": "Planeraren föll tillbaka på regler"
+        }
+      },
+      "requested_offset": {
+        "name": "Önskad förskjutning"
+      },
+      "indoor_estimate": {
+        "name": "Uppskattad inomhustemp"
+      },
+      "effective_target": {
+        "name": "Aktuellt mål"
+      },
+      "price_now": {
+        "name": "Pris nu"
+      },
+      "expected_savings_24h": {
+        "name": "Förväntad besparing 24 h"
+      },
+      "savings_today": {
+        "name": "Besparing i dag"
+      },
+      "savings_month": {
+        "name": "Besparing denna månad"
+      },
+      "model_confidence": {
+        "name": "Modellens säkerhet"
+      },
+      "month_peak_day": {
+        "name": "Månadstopp, dag"
+      },
+      "month_peak_night": {
+        "name": "Månadstopp, natt"
+      },
+      "next_hot_water_boost": {
+        "name": "Nästa varmvattenhöjning"
+      },
+      "last_write": {
+        "name": "Senaste skrivning"
+      },
+      "heartbeat": {
+        "name": "Hjärtslag"
+      }
+    },
+    "binary_sensor": {
+      "quiet_night_active": {
+        "name": "Tyst natt aktiv"
+      },
+      "external_override": {
+        "name": "Extern överstyrning"
+      },
+      "input_problem": {
+        "name": "Problem med indata"
+      },
+      "prices_tomorrow": {
+        "name": "Priser för i morgon"
+      }
+    },
+    "select": {
+      "mode": {
+        "name": "Läge",
+        "state": {
+          "off": "Av",
+          "shadow": "Skugga",
+          "live": "Live"
+        }
+      }
+    },
+    "number": {
+      "comfort_target": {
+        "name": "Komfortmål"
+      },
+      "comfort_min": {
+        "name": "Lägsta temperatur"
+      },
+      "flexibility": {
+        "name": "Flexibilitet"
+      },
+      "max_authority": {
+        "name": "Max befogenhet"
+      },
+      "quiet_setback": {
+        "name": "Nattsänkning"
+      },
+      "quiet_floor": {
+        "name": "Nattgolv"
+      }
+    },
+    "switch": {
+      "quiet_night": {
+        "name": "Tyst natt"
+      },
+      "quiet_no_boost": {
+        "name": "Ingen förvärmning på natten"
+      },
+      "hw_boost_enabled": {
+        "name": "Varmvattenhöjning"
+      },
+      "tariff_active": {
+        "name": "Effektavgift"
+      }
+    },
+    "time": {
+      "quiet_start": {
+        "name": "Tyst natt börjar"
+      },
+      "quiet_end_weekday": {
+        "name": "Tyst natt slutar, vardagar"
+      },
+      "quiet_end_weekend": {
+        "name": "Tyst natt slutar, helger"
+      }
+    },
+    "button": {
+      "replan": {
+        "name": "Planera nu"
+      },
+      "refit_model": {
+        "name": "Lär om modellen"
+      },
+      "resume": {
+        "name": "Återuppta"
+      }
+    }
+  },
+  "exceptions": {
+    "not_live": {
+      "message": "Planeraren är inte i live-läge."
+    },
+    "entry_not_found": {
+      "message": "Ingen laddad värmepumpsplanerare hittades; välj en."
+    },
+    "offset_out_of_range": {
+      "message": "Förskjutningen måste vara mellan {min} och {max}."
+    },
+    "duration_out_of_range": {
+      "message": "Tiden måste vara mellan 10 minuter och 24 timmar."
+    }
+  },
+  "issues": {
+    "output_unavailable": {
+      "title": "Utgången för värme otillgänglig",
+      "description": "{entity_id} har varit otillgänglig i mer än 30 minuter i live-läge. Kontrollera anslutningen till pumpen (t.ex. nibepi/MQTT)."
+    },
+    "output_write_failed": {
+      "title": "Skrivning av förskjutningen misslyckas",
+      "description": "Skrivningar till utgången misslyckas upprepade gånger ({variant}). Planeraren använder enkla regler och skriver mer sällan tills en skrivning bekräftas."
+    },
+    "external_writer": {
+      "title": "En annan styrning skriver förskjutningen",
+      "description": "Något annat ändrar {entity_id} upprepade gånger (t.ex. är nibepis pris- eller inomhusstyrning fortfarande på). Planeraren har pausat sina skrivningar. Stäng av den andra styrningen och tryck sedan på Återuppta."
+    },
+    "write_budget_exhausted": {
+      "title": "Dagens skrivningar är slut",
+      "description": "Planeraren har nått dagens antal skrivningar. Bara nödskrivningar tillåts tills det frigörs utrymme."
+    },
+    "prices_unavailable": {
+      "title": "Elpriser saknas",
+      "description": "Färre än 6 timmars priser är kända, eller så saknas morgondagens priser fortfarande på eftermiddagen. Planeraren använder enklare regler tills priserna kommer."
+    },
+    "price_source_error": {
+      "title": "Problem med priskällan",
+      "description": "En priskälla har fallerat i mer än 6 timmar, eller så skiljer sig huvud- och reservkällan åt. Kontrollera prisinställningarna och prisberäkningen."
+    },
+    "price_unit_guess": {
+      "title": "Prisenheten gissades",
+      "description": "Prisentiteten saknar enhet och värdena ser ut att vara per MWh, så de delas med 1000. Ange enheten i prisinställningarna för att bekräfta."
+    },
+    "grid_fee_mismatch": {
+      "title": "Nätavgiften stämmer inte",
+      "description": "I 3 dagar har givaren för nätavgift skilt sig från den inställda avgiften. Kontrollera nätavgiften och om givaren innehåller energiskatt."
+    },
+    "weather_unavailable": {
+      "title": "Väderprognos saknas",
+      "description": "Ingen användbar prognos ({detail}). Planeraren håller de senaste värdena och slutar planera framåt efter 12 timmar."
+    },
+    "indoor_stale": {
+      "title": "Ingen inomhustemperatur",
+      "description": "Ingen inomhusgivare har rapporterat på 24 timmar. Planeraren kan inte planera komforten utan den."
+    },
+    "model_rejected": {
+      "title": "Modellanpassningar underkända",
+      "description": "Tre nattliga anpassningar i rad underkändes ({reasons}). Planeraren behåller den tidigare modellen."
+    },
+    "unexplained_supply_shift": {
+      "title": "Oförklarad ändring av framledningen",
+      "description": "Framledningstemperaturen ändrades utan motsvarande ändring av förskjutningen. Något i pumpen (schema, pris- eller rumsfunktion) kan påverka utöver planeraren."
+    },
+    "outdoor_sun_bias": {
+      "title": "Utegivaren visar för högt i sol",
+      "description": "Utegivaren visar mer än 3 °C över prognosen i solsken. Inlärningen använder prognosvärden under soliga timmar. Överväg att skugga givaren."
+    },
+    "hot_water_temp_stale": {
+      "title": "Varmvattentemperatur saknas",
+      "description": "Varmvattenhöjning är på men varmvattengivaren rapporterar inte. Höjningar hoppas över."
+    },
+    "planner_stalled": {
+      "title": "Planeraren har stannat",
+      "description": "Planeraren har inte gjort klart en körning på 40 minuter. Den håller och återställer reservförskjutningen om den är live och under reservvärdet. Kontrollera loggarna."
+    },
+    "config_entity_missing": {
+      "title": "Inställd entitet saknas",
+      "description": "{entity_id} finns inte 10 minuter efter start. Rätta planerarens inställningar eller återställ entiteten."
+    }
+  },
+  "selector": {
+    "pump_type": {
+      "options": {
+        "exhaust_air": "Frånluft",
+        "air_water": "Luft/vatten",
+        "ground": "Berg/mark",
+        "other": "Annan"
+      }
+    },
+    "supply_kind": {
+      "options": {
+        "calculated": "Beräknad (kurvans börvärde)",
+        "measured": "Uppmätt"
+      }
+    },
+    "price_kind": {
+      "options": {
+        "total": "Totalt (det jag betalar)",
+        "spot": "Spotpris"
+      }
+    },
+    "price_unit": {
+      "options": {
+        "auto": "Automatiskt",
+        "per_kwh": "Per kWh",
+        "per_mwh": "Per MWh",
+        "cents_per_kwh": "Öre (cent) per kWh"
+      }
+    },
+    "om_model": {
+      "options": {
+        "best_match": "Bästa matchning",
+        "metno_seamless": "MET Norge",
+        "icon_seamless": "DWD ICON",
+        "ecmwf_ifs025": "ECMWF IFS"
+      }
+    },
+    "radiation_source": {
+      "options": {
+        "open_meteo": "Open-Meteo",
+        "cloud_estimate": "Uppskattning från molnighet",
+        "none": "Ingen"
+      }
+    },
+    "tariff_preset": {
+      "options": {
+        "day_night": "Dag- och nattgrupp",
+        "single": "En grupp, alla timmar",
+        "top_n_days": "Topp N dagar"
+      }
+    },
+    "lease_kind": {
+      "options": {
+        "mqtt": "MQTT-ämne",
+        "entity": "Hjälpentitet"
+      }
+    },
+    "fallback_source": {
+      "options": {
+        "none": "Ingen",
+        "ha_nordpool": "Nord Pool-integrationen",
+        "entity": "Prisentitet"
+      }
+    },
+    "months": {
+      "options": {
+        "1": "januari",
+        "2": "februari",
+        "3": "mars",
+        "4": "april",
+        "5": "maj",
+        "6": "juni",
+        "7": "juli",
+        "8": "augusti",
+        "9": "september",
+        "10": "oktober",
+        "11": "november",
+        "12": "december"
+      }
+    },
+    "weekdays": {
+      "options": {
+        "0": "måndag",
+        "1": "tisdag",
+        "2": "onsdag",
+        "3": "torsdag",
+        "4": "fredag",
+        "5": "lördag",
+        "6": "söndag"
+      }
+    }
+  },
+  "services": {
+    "replan": {
+      "name": "Planera nu",
+      "description": "Kör en planeringsrunda nu. Skrivgränserna gäller fortfarande.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planerare",
+          "description": "Vilken planerare. Valfritt när det bara finns en."
+        }
+      }
+    },
+    "refit_model": {
+      "name": "Lär om modellen",
+      "description": "Anpassar husmodellen till insamlad data nu.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planerare",
+          "description": "Vilken planerare. Valfritt när det bara finns en."
+        }
+      }
+    },
+    "reset_model": {
+      "name": "Återställ modellen",
+      "description": "Börjar om inlärningen från startmodellen.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planerare",
+          "description": "Vilken planerare. Valfritt när det bara finns en."
+        },
+        "since": {
+          "name": "Lär från",
+          "description": "Använd data från denna tid. Standard: nu."
+        }
+      }
+    },
+    "add_regime_break": {
+      "name": "Lägg till regimbrott",
+      "description": "Markerar en ändring i huset eller pumpen (t.ex. nya inställningar); inlärningen behandlar data före och efter var för sig.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planerare",
+          "description": "Vilken planerare. Valfritt när det bara finns en."
+        },
+        "at": {
+          "name": "Tidpunkt",
+          "description": "Tidpunkt"
+        },
+        "note": {
+          "name": "Anteckning",
+          "description": "Anteckning"
+        }
+      }
+    },
+    "remove_regime_break": {
+      "name": "Ta bort regimbrott",
+      "description": "Tar bort regimbrottet närmast tidpunkten (inom 10 minuter).",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planerare",
+          "description": "Vilken planerare. Valfritt när det bara finns en."
+        },
+        "at": {
+          "name": "Tidpunkt",
+          "description": "Tidpunkt"
+        }
+      }
+    },
+    "set_override": {
+      "name": "Överstyr",
+      "description": "Håller en fast förskjutning en stund (skrivs i live-läge).",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planerare",
+          "description": "Vilken planerare. Valfritt när det bara finns en."
+        },
+        "offset": {
+          "name": "Förskjutning",
+          "description": "Förskjutning"
+        },
+        "duration": {
+          "name": "Tid",
+          "description": "10 minuter till 24 timmar."
+        }
+      }
+    },
+    "clear_override": {
+      "name": "Avsluta överstyrning",
+      "description": "Avslutar en manuell överstyrning.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planerare",
+          "description": "Vilken planerare. Valfritt när det bara finns en."
+        }
+      }
+    },
+    "boost_hot_water": {
+      "name": "Höj varmvattnet",
+      "description": "Startar en varmvattenhöjning nu (bara i live-läge).",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planerare",
+          "description": "Vilken planerare. Valfritt när det bara finns en."
+        }
+      }
+    },
+    "get_plan": {
+      "name": "Hämta plan",
+      "description": "Returnerar plan, temperaturförlopp, förklaring, indatahälsa, modell och priser.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planerare",
+          "description": "Vilken planerare. Valfritt när det bara finns en."
+        }
+      }
+    }
+  }
+}

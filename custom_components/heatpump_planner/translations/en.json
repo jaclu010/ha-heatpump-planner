@@ -1,0 +1,1382 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Heat pump planner",
+        "description": "Plans your heat pump's heating-curve offset from electricity prices, the weather forecast and a learned model of your house. It starts in shadow mode and writes nothing until you switch it to live.",
+        "data": {
+          "name": "Name",
+          "output_entity": "Heating-curve offset entity",
+          "pump_type": "Heat pump type"
+        },
+        "data_description": {
+          "output_entity": "The number entity the planner writes, e.g. the pump's curve offset (NIBE 47011). Needs min, max and step.",
+          "pump_type": "Sets the starting model. Exhaust-air pumps (NIBE F750/F730/F470/S735) have little spare capacity at night."
+        }
+      },
+      "sensors": {
+        "title": "Temperatures",
+        "description": "Calculated supply temperature (the curve target) gives the best model. Without any supply sensor, trust is capped at MEDIUM.",
+        "data": {
+          "indoor_entities": "Indoor temperature sensors",
+          "indoor_validity_attribute": "Validity attribute",
+          "outdoor_entity": "Outdoor temperature",
+          "supply_entity": "Supply temperature",
+          "supply_kind": "Supply sensor type"
+        },
+        "data_description": {
+          "indoor_entities": "1–4 sensors in the zone this heating circuit heats. Several sensors are combined.",
+          "indoor_validity_attribute": "Optional. A reading only counts when this attribute exists and is truthy, e.g. valid.",
+          "outdoor_entity": "The pump's own outdoor sensor (e.g. BT1).",
+          "supply_entity": "Strongly recommended. The calculated supply temperature (the curve target) gives the best model."
+        }
+      },
+      "price_nordpool": {
+        "title": "Nord Pool",
+        "description": "Day-ahead spot prices straight from Nord Pool. VAT, fees and tax are added in a later step.",
+        "data": {
+          "nordpool_area": "Bidding area",
+          "nordpool_currency": "Currency",
+          "skip_validation": "Save without checking"
+        },
+        "data_description": {
+          "nordpool_area": "Suggested from your location; check it against your electricity contract.",
+          "skip_validation": "The check failed. Tick this to save anyway, e.g. while offline."
+        }
+      },
+      "price_ha_nordpool": {
+        "title": "Nord Pool integration",
+        "description": "Spot prices from Home Assistant's Nord Pool integration.",
+        "data": {
+          "nordpool_entry": "Nord Pool integration",
+          "nordpool_area": "Bidding area",
+          "skip_validation": "Save without checking"
+        },
+        "data_description": {
+          "nordpool_entry": "The Nord Pool entry to read prices from.",
+          "nordpool_area": "Suggested from your location; check it against your electricity contract.",
+          "skip_validation": "The check failed. Tick this to save anyway, e.g. while offline."
+        }
+      },
+      "price_entity": {
+        "title": "Price entity",
+        "description": "Any sensor that lists prices in an attribute, e.g. from Tibber, Nord Pool (HACS), Energi Data Service or a template.",
+        "data": {
+          "price_entity": "Price entity",
+          "price_kind": "Price kind"
+        },
+        "data_description": {
+          "price_entity": "A sensor or event entity with a list of prices in an attribute.",
+          "price_kind": "Total = everything you pay per kWh. Spot = the market price only; the next steps add VAT, fees and tax."
+        }
+      },
+      "price_entity_details": {
+        "title": "Read the price list",
+        "description": "Found: {detected}. Leave fields empty to use what was found.",
+        "data": {
+          "price_attribute": "Attribute with the list",
+          "price_start_key": "Start time key",
+          "price_end_key": "End time key",
+          "price_value_key": "Price key",
+          "price_unit": "Unit"
+        },
+        "data_description": {
+          "price_attribute": "Leave empty to detect it.",
+          "price_start_key": "e.g. start or startsAt. Empty = detect.",
+          "price_end_key": "Optional; the next item's start is used otherwise.",
+          "price_value_key": "e.g. total, value or price. Empty = detect.",
+          "price_unit": "Auto reads the entity's unit; without one, values above 50 are taken as per MWh."
+        }
+      },
+      "price_fallback": {
+        "title": "Fallback prices",
+        "description": "An optional second source fills hours the main source does not cover.",
+        "data": {
+          "fallback_source": "Fallback source"
+        },
+        "data_description": {
+          "fallback_source": "Used only for hours the main source does not cover."
+        }
+      },
+      "fallback_ha_nordpool": {
+        "title": "Fallback: Nord Pool integration",
+        "data": {
+          "fallback_nordpool_entry": "Nord Pool integration",
+          "fallback_nordpool_area": "Bidding area",
+          "skip_validation": "Save without checking"
+        },
+        "data_description": {
+          "fallback_nordpool_entry": "The Nord Pool entry to read prices from.",
+          "skip_validation": "The check failed. Tick this to save anyway, e.g. while offline."
+        }
+      },
+      "fallback_entity": {
+        "title": "Fallback: price entity",
+        "data": {
+          "fallback_entity": "Price entity",
+          "fallback_kind": "Price kind"
+        },
+        "data_description": {
+          "fallback_entity": "A sensor or event entity with a list of prices in an attribute.",
+          "fallback_kind": "Total = everything you pay per kWh. Spot = market price only; it goes through the price model."
+        }
+      },
+      "fallback_entity_details": {
+        "title": "Fallback: read the price list",
+        "description": "Found: {detected}. Leave fields empty to use what was found.",
+        "data": {
+          "fallback_attribute": "Attribute with the list",
+          "fallback_start_key": "Start time key",
+          "fallback_end_key": "End time key",
+          "fallback_value_key": "Price key",
+          "fallback_unit": "Unit"
+        },
+        "data_description": {
+          "fallback_attribute": "Leave empty to detect it.",
+          "fallback_start_key": "e.g. start or startsAt. Empty = detect.",
+          "fallback_end_key": "Optional; the next item's start is used otherwise.",
+          "fallback_value_key": "e.g. total, value or price. Empty = detect.",
+          "fallback_unit": "Auto reads the entity's unit; without one, values above 50 are taken as per MWh."
+        }
+      },
+      "price_model": {
+        "title": "Price composition",
+        "description": "Turns the spot price into what you pay per kWh. Money values are per kWh in your currency.",
+        "data": {
+          "vat_pct": "VAT",
+          "markup_fixed": "Fixed markup per kWh",
+          "markup_pct": "Markup in percent of spot",
+          "energy_tax": "Energy tax per kWh",
+          "other_adders": "Other fees per kWh",
+          "vat_on_negative_spot": "VAT on negative prices"
+        },
+        "data_description": {
+          "vat_pct": "Applied to the spot price and the markup.",
+          "markup_fixed": "Supplier markup excluding VAT.",
+          "energy_tax": "Including VAT. Sweden 2026: 0.45, reduced rate in the north 0.33.",
+          "other_adders": "Including VAT, e.g. certificates.",
+          "vat_on_negative_spot": "Off if your supplier does not add VAT when the spot price is negative."
+        },
+        "sections": {
+          "grid": {
+            "name": "Grid fee",
+            "description": "Transfer fee per kWh including VAT, day and night. Leave at 0 to add nothing.",
+            "data": {
+              "grid_fee_day": "Grid fee, day",
+              "grid_fee_night": "Grid fee, night",
+              "grid_day_start": "Day rate starts",
+              "grid_day_end": "Day rate ends",
+              "grid_winter_months": "Winter months",
+              "grid_winter_factor": "Winter factor",
+              "grid_fee_entity": "Grid fee sensor (check only)",
+              "grid_fee_entity_includes_tax": "Sensor includes energy tax"
+            },
+            "data_description": {
+              "grid_fee_day": "Transfer fee per kWh including VAT. If your grid company's price already includes the energy tax, do not enter the tax twice.",
+              "grid_fee_night": "Per kWh including VAT.",
+              "grid_winter_months": "Months where the fees are multiplied by the winter factor.",
+              "grid_fee_entity": "Optional. Compared hourly with the fee above; a mismatch for 3 days raises a repair.",
+              "grid_fee_entity_includes_tax": "Then the check compares tax + other fees + grid fee with the sensor."
+            }
+          }
+        }
+      },
+      "weather_open_meteo": {
+        "title": "Open-Meteo",
+        "description": "Free forecast with solar radiation; no account needed. Weather data by Open-Meteo.com.",
+        "data": {
+          "om_model": "Weather model",
+          "skip_validation": "Save without checking"
+        },
+        "data_description": {
+          "om_model": "Best match picks the best model for your location.",
+          "skip_validation": "The check failed. Tick this to save anyway, e.g. while offline."
+        }
+      },
+      "weather_entity": {
+        "title": "Weather entity",
+        "description": "Uses a weather entity's hourly forecast.",
+        "data": {
+          "weather_entity": "Weather entity",
+          "radiation_source": "Solar radiation"
+        },
+        "data_description": {
+          "weather_entity": "Must support hourly forecasts.",
+          "radiation_source": "Sun through the windows matters; Open-Meteo gives the best values."
+        }
+      },
+      "comfort": {
+        "title": "Comfort",
+        "description": "Starting values. Afterwards you change them with the planner's entities, without reloading.",
+        "data": {
+          "day_target": "Comfort target",
+          "comfort_min": "Minimum temperature",
+          "quiet_enabled": "Quiet night",
+          "quiet_start": "Quiet night starts",
+          "quiet_end_weekday": "Quiet night ends (workdays)",
+          "quiet_end_weekend": "Quiet night ends (weekends)",
+          "quiet_setback": "Night setback",
+          "quiet_floor": "Night floor"
+        },
+        "data_description": {
+          "day_target": "Starting value; change it later with the comfort target entity.",
+          "comfort_min": "Hard floor, day and night. The planner never trades it for money.",
+          "quiet_enabled": "No extra heating (pump noise) during the night.",
+          "quiet_start": "Between 18:00 and 23:59; otherwise 22:00 is used.",
+          "quiet_end_weekday": "Between 00:00 and 12:00; otherwise 06:00 is used.",
+          "quiet_end_weekend": "Between 00:00 and 12:00; otherwise 06:00 is used.",
+          "quiet_setback": "How much lower the target is during quiet night.",
+          "quiet_floor": "The night target never goes below this."
+        }
+      },
+      "heat_pump": {
+        "title": "Heat pump signals",
+        "description": "All optional. More signals give a better model; suggestions come from the output's device.",
+        "sections": {
+          "power": {
+            "name": "Power",
+            "description": "Electric power signals.",
+            "data": {
+              "power_entity": "Heat pump power",
+              "compressor_power_entity": "Compressor power",
+              "aux_power_entity": "Immersion heater power"
+            },
+            "data_description": {
+              "power_entity": "Total electric power incl. the immersion heater.",
+              "compressor_power_entity": "Best input for the electricity model.",
+              "aux_power_entity": "Detects when the heater runs."
+            }
+          },
+          "state": {
+            "name": "Pump state",
+            "description": "Degree minutes, compressor and hot water.",
+            "data": {
+              "dm_entity": "Degree minutes",
+              "compressor_freq_entity": "Compressor frequency",
+              "max_freq_entity": "Max compressor frequency",
+              "hw_active_entity": "Hot water active",
+              "hw_active_states": "States meaning hot water",
+              "hw_temp_entity": "Hot water temperature"
+            },
+            "data_description": {
+              "dm_entity": "Lets the planner keep away from the immersion heater threshold.",
+              "max_freq_entity": "e.g. NIBE register 43123; models the night capacity drop.",
+              "hw_active_entity": "Entity that shows when the pump makes hot water.",
+              "hw_active_states": "Not case-sensitive.",
+              "hw_temp_entity": "e.g. BT7. Needed for hot-water boosts."
+            }
+          },
+          "zone": {
+            "name": "Zone and ventilation",
+            "description": "Other things that move the indoor temperature.",
+            "data": {
+              "adjacent_entity": "Neighbouring zone temperature",
+              "ventilation_entity": "Ventilation",
+              "ventilation_ok_min": "Normal ventilation from",
+              "ventilation_ok_max": "Normal ventilation up to",
+              "ventilation_ok_states": "Normal ventilation states",
+              "defrost_entity": "Defrost",
+              "defrost_states": "Defrost states"
+            },
+            "data_description": {
+              "adjacent_entity": "A zone not heated by this circuit, e.g. a room sensor on another floor.",
+              "ventilation_entity": "Fan speed or mode of an exhaust-air pump.",
+              "ventilation_ok_states": "For a select or text sensor.",
+              "defrost_entity": "Air-source pumps: masks defrost periods when learning."
+            }
+          },
+          "prior": {
+            "name": "Starting model",
+            "description": "Used until enough data has been learned.",
+            "data": {
+              "design_heat_kw": "Heat demand at design temperature",
+              "offset_gain_hint": "Supply change per offset step"
+            },
+            "data_description": {
+              "design_heat_kw": "Used only without a power sensor.",
+              "offset_gain_hint": "About 1.5 °C; 1.6 for NIBE."
+            }
+          },
+          "supply": {
+            "name": "Measured supply",
+            "data": {
+              "supply_measured_entity": "Measured supply temperature"
+            },
+            "data_description": {
+              "supply_measured_entity": "e.g. BT61, when the supply sensor above is the calculated one."
+            }
+          }
+        }
+      },
+      "pump_checklist": {
+        "title": "Pump-side functions",
+        "description": "Turn these off before going live: the pump's own price control (NIBE Smart Price Adaption, myUplink price control), heating schedules and holiday setbacks, room-sensor compensation (NIBE 47394), and any other controller that writes the offset (e.g. nibepi indoor or price control). While they are on, the planner's learning will be biased.",
+        "data": {
+          "acknowledged": "I have checked this"
+        }
+      },
+      "reconfigure": {
+        "title": "Change the output entity",
+        "description": "The curve model is reset to its starting values and write history is cleared. The house model is kept. A live planner first releases the old output (fallback offset) and continues in shadow mode; switch it to live again when ready.",
+        "data": {
+          "output_entity": "Heating-curve offset entity"
+        },
+        "data_description": {
+          "output_entity": "The number entity the planner writes, e.g. the pump's curve offset (NIBE 47011). Needs min, max and step."
+        }
+      },
+      "price_source": {
+        "title": "Price source",
+        "description": "Where should electricity prices come from?",
+        "menu_options": {
+          "price_nordpool": "Nord Pool (built in)",
+          "price_ha_nordpool": "Nord Pool integration",
+          "price_entity": "Price entity"
+        }
+      },
+      "weather_source": {
+        "title": "Weather source",
+        "description": "Where should the weather forecast come from?",
+        "menu_options": {
+          "weather_open_meteo": "Open-Meteo (recommended)",
+          "weather_entity": "Weather entity"
+        }
+      }
+    },
+    "error": {
+      "output_not_numeric": "The entity must exist and have a numeric (or unknown) state.",
+      "output_no_range": "The entity has no min, max and step attributes.",
+      "output_range_small": "The entity's range is smaller than 4 steps.",
+      "indoor_count": "Pick 1 to 4 indoor sensors.",
+      "indoor_implausible": "Every indoor sensor must read 5–35 °C (or unknown).",
+      "indoor_not_recent": "None of the indoor sensors has reported in 24 hours. Submit again to use them anyway.",
+      "outdoor_implausible": "The outdoor sensor must read −45..45 °C (or unknown).",
+      "supply_implausible": "The supply sensor must read 10..80 °C (or unknown).",
+      "cannot_connect": "Could not reach the service. Try again, or tick 'Save without checking'.",
+      "no_data": "The source returned no prices for today. Check the area, or tick 'Save without checking'.",
+      "price_entity_domain": "Pick a sensor or event entity.",
+      "price_parse_failed": "Could not read at least 4 hours of prices from now. Found: {detected}",
+      "weather_no_hourly": "This weather entity has no hourly forecast.",
+      "weather_no_data": "The weather entity returned fewer than 12 hourly forecast rows.",
+      "floor_above_band": "The minimum temperature must be below the comfort band (target minus the band below).",
+      "quiet_floor_low": "The night floor must not be below the minimum temperature.",
+      "not_acknowledged": "Please confirm that you have checked the pump-side functions."
+    },
+    "abort": {
+      "already_configured": "This heating output already has a planner.",
+      "already_in_progress": "A planner for this output is already being set up.",
+      "reconfigure_successful": "The output entity was changed."
+    }
+  },
+  "options": {
+    "step": {
+      "price_nordpool": {
+        "title": "Nord Pool",
+        "description": "Day-ahead spot prices straight from Nord Pool. VAT, fees and tax are added in a later step.",
+        "data": {
+          "nordpool_area": "Bidding area",
+          "nordpool_currency": "Currency",
+          "skip_validation": "Save without checking"
+        },
+        "data_description": {
+          "nordpool_area": "Suggested from your location; check it against your electricity contract.",
+          "skip_validation": "The check failed. Tick this to save anyway, e.g. while offline."
+        }
+      },
+      "price_ha_nordpool": {
+        "title": "Nord Pool integration",
+        "description": "Spot prices from Home Assistant's Nord Pool integration.",
+        "data": {
+          "nordpool_entry": "Nord Pool integration",
+          "nordpool_area": "Bidding area",
+          "skip_validation": "Save without checking"
+        },
+        "data_description": {
+          "nordpool_entry": "The Nord Pool entry to read prices from.",
+          "nordpool_area": "Suggested from your location; check it against your electricity contract.",
+          "skip_validation": "The check failed. Tick this to save anyway, e.g. while offline."
+        }
+      },
+      "price_entity": {
+        "title": "Price entity",
+        "description": "Any sensor that lists prices in an attribute, e.g. from Tibber, Nord Pool (HACS), Energi Data Service or a template.",
+        "data": {
+          "price_entity": "Price entity",
+          "price_kind": "Price kind"
+        },
+        "data_description": {
+          "price_entity": "A sensor or event entity with a list of prices in an attribute.",
+          "price_kind": "Total = everything you pay per kWh. Spot = the market price only; the next steps add VAT, fees and tax."
+        }
+      },
+      "price_entity_details": {
+        "title": "Read the price list",
+        "description": "Found: {detected}. Leave fields empty to use what was found.",
+        "data": {
+          "price_attribute": "Attribute with the list",
+          "price_start_key": "Start time key",
+          "price_end_key": "End time key",
+          "price_value_key": "Price key",
+          "price_unit": "Unit"
+        },
+        "data_description": {
+          "price_attribute": "Leave empty to detect it.",
+          "price_start_key": "e.g. start or startsAt. Empty = detect.",
+          "price_end_key": "Optional; the next item's start is used otherwise.",
+          "price_value_key": "e.g. total, value or price. Empty = detect.",
+          "price_unit": "Auto reads the entity's unit; without one, values above 50 are taken as per MWh."
+        }
+      },
+      "price_fallback": {
+        "title": "Fallback prices",
+        "description": "An optional second source fills hours the main source does not cover.",
+        "data": {
+          "fallback_source": "Fallback source"
+        },
+        "data_description": {
+          "fallback_source": "Used only for hours the main source does not cover."
+        }
+      },
+      "fallback_ha_nordpool": {
+        "title": "Fallback: Nord Pool integration",
+        "data": {
+          "fallback_nordpool_entry": "Nord Pool integration",
+          "fallback_nordpool_area": "Bidding area",
+          "skip_validation": "Save without checking"
+        },
+        "data_description": {
+          "fallback_nordpool_entry": "The Nord Pool entry to read prices from.",
+          "skip_validation": "The check failed. Tick this to save anyway, e.g. while offline."
+        }
+      },
+      "fallback_entity": {
+        "title": "Fallback: price entity",
+        "data": {
+          "fallback_entity": "Price entity",
+          "fallback_kind": "Price kind"
+        },
+        "data_description": {
+          "fallback_entity": "A sensor or event entity with a list of prices in an attribute.",
+          "fallback_kind": "Total = everything you pay per kWh. Spot = market price only; it goes through the price model."
+        }
+      },
+      "fallback_entity_details": {
+        "title": "Fallback: read the price list",
+        "description": "Found: {detected}. Leave fields empty to use what was found.",
+        "data": {
+          "fallback_attribute": "Attribute with the list",
+          "fallback_start_key": "Start time key",
+          "fallback_end_key": "End time key",
+          "fallback_value_key": "Price key",
+          "fallback_unit": "Unit"
+        },
+        "data_description": {
+          "fallback_attribute": "Leave empty to detect it.",
+          "fallback_start_key": "e.g. start or startsAt. Empty = detect.",
+          "fallback_end_key": "Optional; the next item's start is used otherwise.",
+          "fallback_value_key": "e.g. total, value or price. Empty = detect.",
+          "fallback_unit": "Auto reads the entity's unit; without one, values above 50 are taken as per MWh."
+        }
+      },
+      "price_model": {
+        "title": "Price composition",
+        "description": "Turns the spot price into what you pay per kWh. Money values are per kWh in your currency.",
+        "data": {
+          "vat_pct": "VAT",
+          "markup_fixed": "Fixed markup per kWh",
+          "markup_pct": "Markup in percent of spot",
+          "energy_tax": "Energy tax per kWh",
+          "other_adders": "Other fees per kWh",
+          "vat_on_negative_spot": "VAT on negative prices"
+        },
+        "data_description": {
+          "vat_pct": "Applied to the spot price and the markup.",
+          "markup_fixed": "Supplier markup excluding VAT.",
+          "energy_tax": "Including VAT. Sweden 2026: 0.45, reduced rate in the north 0.33.",
+          "other_adders": "Including VAT, e.g. certificates.",
+          "vat_on_negative_spot": "Off if your supplier does not add VAT when the spot price is negative."
+        },
+        "sections": {
+          "grid": {
+            "name": "Grid fee",
+            "description": "Transfer fee per kWh including VAT, day and night. Leave at 0 to add nothing.",
+            "data": {
+              "grid_fee_day": "Grid fee, day",
+              "grid_fee_night": "Grid fee, night",
+              "grid_day_start": "Day rate starts",
+              "grid_day_end": "Day rate ends",
+              "grid_winter_months": "Winter months",
+              "grid_winter_factor": "Winter factor",
+              "grid_fee_entity": "Grid fee sensor (check only)",
+              "grid_fee_entity_includes_tax": "Sensor includes energy tax"
+            },
+            "data_description": {
+              "grid_fee_day": "Transfer fee per kWh including VAT. If your grid company's price already includes the energy tax, do not enter the tax twice.",
+              "grid_fee_night": "Per kWh including VAT.",
+              "grid_winter_months": "Months where the fees are multiplied by the winter factor.",
+              "grid_fee_entity": "Optional. Compared hourly with the fee above; a mismatch for 3 days raises a repair.",
+              "grid_fee_entity_includes_tax": "Then the check compares tax + other fees + grid fee with the sensor."
+            }
+          }
+        }
+      },
+      "heat_pump": {
+        "title": "Heat pump signals",
+        "description": "All optional. More signals give a better model; suggestions come from the output's device.",
+        "sections": {
+          "power": {
+            "name": "Power",
+            "description": "Electric power signals.",
+            "data": {
+              "power_entity": "Heat pump power",
+              "compressor_power_entity": "Compressor power",
+              "aux_power_entity": "Immersion heater power"
+            },
+            "data_description": {
+              "power_entity": "Total electric power incl. the immersion heater.",
+              "compressor_power_entity": "Best input for the electricity model.",
+              "aux_power_entity": "Detects when the heater runs."
+            }
+          },
+          "state": {
+            "name": "Pump state",
+            "description": "Degree minutes, compressor and hot water.",
+            "data": {
+              "dm_entity": "Degree minutes",
+              "compressor_freq_entity": "Compressor frequency",
+              "max_freq_entity": "Max compressor frequency",
+              "hw_active_entity": "Hot water active",
+              "hw_active_states": "States meaning hot water",
+              "hw_temp_entity": "Hot water temperature"
+            },
+            "data_description": {
+              "dm_entity": "Lets the planner keep away from the immersion heater threshold.",
+              "max_freq_entity": "e.g. NIBE register 43123; models the night capacity drop.",
+              "hw_active_entity": "Entity that shows when the pump makes hot water.",
+              "hw_active_states": "Not case-sensitive.",
+              "hw_temp_entity": "e.g. BT7. Needed for hot-water boosts."
+            }
+          },
+          "zone": {
+            "name": "Zone and ventilation",
+            "description": "Other things that move the indoor temperature.",
+            "data": {
+              "adjacent_entity": "Neighbouring zone temperature",
+              "ventilation_entity": "Ventilation",
+              "ventilation_ok_min": "Normal ventilation from",
+              "ventilation_ok_max": "Normal ventilation up to",
+              "ventilation_ok_states": "Normal ventilation states",
+              "defrost_entity": "Defrost",
+              "defrost_states": "Defrost states"
+            },
+            "data_description": {
+              "adjacent_entity": "A zone not heated by this circuit, e.g. a room sensor on another floor.",
+              "ventilation_entity": "Fan speed or mode of an exhaust-air pump.",
+              "ventilation_ok_states": "For a select or text sensor.",
+              "defrost_entity": "Air-source pumps: masks defrost periods when learning."
+            }
+          },
+          "prior": {
+            "name": "Starting model",
+            "description": "Used until enough data has been learned.",
+            "data": {
+              "design_heat_kw": "Heat demand at design temperature",
+              "offset_gain_hint": "Supply change per offset step"
+            },
+            "data_description": {
+              "design_heat_kw": "Used only without a power sensor.",
+              "offset_gain_hint": "About 1.5 °C; 1.6 for NIBE."
+            }
+          },
+          "supply": {
+            "name": "Measured supply",
+            "data": {
+              "supply_measured_entity": "Measured supply temperature"
+            },
+            "data_description": {
+              "supply_measured_entity": "e.g. BT61, when the supply sensor above is the calculated one."
+            }
+          }
+        }
+      },
+      "sensors": {
+        "title": "Temperatures",
+        "description": "Calculated supply temperature (the curve target) gives the best model. Without any supply sensor, trust is capped at MEDIUM.",
+        "data": {
+          "indoor_entities": "Indoor temperature sensors",
+          "indoor_validity_attribute": "Validity attribute",
+          "outdoor_entity": "Outdoor temperature",
+          "supply_entity": "Supply temperature",
+          "supply_kind": "Supply sensor type",
+          "indoor_stale_h": "Indoor sensor stale after"
+        },
+        "data_description": {
+          "indoor_entities": "1–4 sensors in the zone this heating circuit heats. Several sensors are combined.",
+          "indoor_validity_attribute": "Optional. A reading only counts when this attribute exists and is truthy, e.g. valid.",
+          "outdoor_entity": "The pump's own outdoor sensor (e.g. BT1).",
+          "supply_entity": "Strongly recommended. The calculated supply temperature (the curve target) gives the best model.",
+          "indoor_stale_h": "A sensor that has not reported for this long drops out. The effective limit is at least three report intervals."
+        }
+      },
+      "weather_open_meteo": {
+        "title": "Open-Meteo",
+        "description": "Free forecast with solar radiation; no account needed. Weather data by Open-Meteo.com.",
+        "data": {
+          "om_model": "Weather model",
+          "om_api_key": "Open-Meteo API key",
+          "lat_override": "Latitude",
+          "lon_override": "Longitude",
+          "skip_validation": "Save without checking"
+        },
+        "data_description": {
+          "om_model": "Best match picks the best model for your location.",
+          "om_api_key": "Optional, for the commercial service.",
+          "lat_override": "Optional. Default is the Home Assistant location (rounded to 0.01°).",
+          "lon_override": "Optional.",
+          "skip_validation": "The check failed. Tick this to save anyway, e.g. while offline."
+        }
+      },
+      "weather_entity": {
+        "title": "Weather entity",
+        "description": "Uses a weather entity's hourly forecast.",
+        "data": {
+          "weather_entity": "Weather entity",
+          "radiation_source": "Solar radiation",
+          "om_api_key": "Open-Meteo API key",
+          "lat_override": "Latitude",
+          "lon_override": "Longitude"
+        },
+        "data_description": {
+          "weather_entity": "Must support hourly forecasts.",
+          "radiation_source": "Sun through the windows matters; Open-Meteo gives the best values.",
+          "om_api_key": "Optional, for the commercial service.",
+          "lat_override": "Optional. Default is the Home Assistant location (rounded to 0.01°).",
+          "lon_override": "Optional."
+        }
+      },
+      "outputs": {
+        "title": "Output and write limits",
+        "description": "How far and how often the planner may move the offset.",
+        "data": {
+          "offset_min": "Lowest offset",
+          "offset_max": "Highest offset",
+          "fallback_offset": "Fallback offset",
+          "release_on_leave_live": "Write fallback when leaving live",
+          "restore_on_stop": "Try fallback when Home Assistant stops",
+          "min_write_interval_min": "Minimum time between writes",
+          "up_per_write": "Max steps up per write",
+          "down_per_write": "Max steps down per write",
+          "daily_write_budget": "Writes per day",
+          "external_hold_min": "Pause after an outside change",
+          "user_hold_min": "Pause after a manual change",
+          "max_supply_c": "Max supply temperature"
+        },
+        "data_description": {
+          "offset_min": "Clamped to the entity's range.",
+          "fallback_offset": "Written when the planner lets go (leaving live, removal, stall).",
+          "restore_on_stop": "Best effort only; use the heartbeat lease for real protection.",
+          "user_hold_min": "When someone changes the offset in Home Assistant.",
+          "max_supply_c": "40 °C is a common limit for floor heating."
+        }
+      },
+      "comfort_advanced": {
+        "title": "Comfort, advanced",
+        "data": {
+          "band_below": "Comfort band below target",
+          "band_above": "Comfort band above target",
+          "morning_ramp_h": "Morning ramp",
+          "early_start_entity": "Early quiet night",
+          "early_start_earliest": "Early start not before",
+          "workday_entity": "Workday sensor",
+          "summer_idle_temp": "Summer idle above"
+        },
+        "data_description": {
+          "morning_ramp_h": "Time to climb back to the target after quiet night.",
+          "early_start_entity": "When on (after the time below), quiet night starts now.",
+          "workday_entity": "Holidays then count as weekends, e.g. from the Workday integration.",
+          "summer_idle_temp": "Mean outdoor temperature where the planner stops steering."
+        }
+      },
+      "power_tariff": {
+        "title": "Power tariff",
+        "description": "A charge per kW of the month's highest peaks. The planner avoids new peaks when it pays off. For top-N tariffs, set the number of peaks and one peak per day in the groups.",
+        "data": {
+          "tariff_enabled": "Power tariff",
+          "meter_entity": "Property meter",
+          "interval_min": "Measuring interval",
+          "tariff_preset": "Tariff type",
+          "hp_power_for_base": "Heat pump power for base load",
+          "base_quantile": "Base load quantile",
+          "large_load_entity": "Large load active"
+        },
+        "data_description": {
+          "tariff_enabled": "Plan around a monthly peak power charge.",
+          "meter_entity": "Power (W/kW) or energy (kWh, total increasing) of the whole house.",
+          "interval_min": "Minutes per billed interval.",
+          "hp_power_for_base": "Defaults to the heat pump power sensor.",
+          "base_quantile": "Higher = more careful.",
+          "large_load_entity": "e.g. EV charging; holds the live base load for 2 h."
+        },
+        "sections": {
+          "day": {
+            "name": "Day group",
+            "description": "e.g. 06:00–23:00 on all days.",
+            "data": {
+              "day_rate": "Day rate per kW",
+              "day_rate_entity": "Day rate sensor",
+              "day_start": "Starts",
+              "day_end": "Ends",
+              "day_weekdays": "Weekdays",
+              "day_months": "Months",
+              "day_top_n": "Peaks averaged",
+              "day_distinct_days": "One peak per day",
+              "day_weight": "Weight"
+            },
+            "data_description": {
+              "day_rate": "Per kW of the billed peak, per month.",
+              "day_rate_entity": "Instead of a fixed rate.",
+              "day_top_n": "The charge uses the mean of this many highest peaks.",
+              "day_distinct_days": "Only each day's highest interval counts.",
+              "day_weight": "Factor applied to the measured kW."
+            }
+          },
+          "night": {
+            "name": "Night group",
+            "description": "Ignored for the single preset.",
+            "data": {
+              "night_enabled": "Night group",
+              "night_rate": "Night rate per kW",
+              "night_rate_entity": "Night rate sensor",
+              "night_start": "Starts",
+              "night_end": "Ends",
+              "night_weekdays": "Weekdays",
+              "night_months": "Months",
+              "night_top_n": "Peaks averaged",
+              "night_distinct_days": "One peak per day",
+              "night_weight": "Weight"
+            },
+            "data_description": {
+              "night_rate": "Per kW of the billed peak, per month.",
+              "night_rate_entity": "Instead of a fixed rate.",
+              "night_top_n": "The charge uses the mean of this many highest peaks.",
+              "night_distinct_days": "Only each day's highest interval counts.",
+              "night_weight": "Factor applied to the measured kW."
+            }
+          }
+        }
+      },
+      "hot_water": {
+        "title": "Hot water",
+        "description": "Boost hot water at cheap hours. Off by default: an extra cycle may use the immersion heater.",
+        "data": {
+          "hw_enabled": "Hot-water boosts",
+          "hw_output_entity": "Boost control",
+          "hw_duration_min": "Boost length",
+          "hw_start_below_c": "Boost only below",
+          "hw_max_per_day": "Boosts per day",
+          "hw_min_gap_h": "Hours between boosts",
+          "hw_min_spread_pct": "Minimum price spread",
+          "hw_respect_quiet": "No boosts during quiet night",
+          "hw_avoid_tariff_day": "Avoid the day tariff window",
+          "hw_kwh": "Energy per boost"
+        },
+        "data_description": {
+          "hw_enabled": "Run extra hot water at cheap hours.",
+          "hw_output_entity": "A select (e.g. one-time increase) or a switch.",
+          "hw_start_below_c": "Hot-water temperature.",
+          "hw_min_spread_pct": "Percent of the reference price.",
+          "hw_kwh": "Starting estimate."
+        }
+      },
+      "hw_boost_option": {
+        "title": "Hot-water options",
+        "data": {
+          "hw_boost_option": "Boost option",
+          "hw_normal_option": "Normal option"
+        },
+        "data_description": {
+          "hw_normal_option": "Set again when the boost ends."
+        }
+      },
+      "learning": {
+        "title": "Learning",
+        "description": "Regime breaks (edit with the add/remove regime break actions): {breaks}",
+        "data": {
+          "training_since": "Learn from",
+          "fit_hour": "Nightly learning at",
+          "prior_tau_h": "House time constant (start value)"
+        },
+        "data_description": {
+          "training_since": "Older data is ignored, e.g. before a pump service.",
+          "prior_tau_h": "Hours for the house to lose most of a temperature step."
+        }
+      },
+      "safety": {
+        "title": "Safety",
+        "description": "The lease lets a gateway (e.g. a Node-RED flow in nibepi) restore the fallback offset when no heartbeat arrives for 30 minutes. See the README.",
+        "data": {
+          "lease_enabled": "Heartbeat lease",
+          "lease_kind": "Lease via",
+          "lease_topic": "MQTT topic",
+          "lease_entity": "Lease helper",
+          "dm_guard_margin": "Degree-minute margin"
+        },
+        "data_description": {
+          "lease_enabled": "Recommended for live mode: lets the pump gateway undo a negative offset when Home Assistant is down.",
+          "lease_topic": "Retained; published every tick while live.",
+          "lease_entity": "input_datetime, input_number or counter.",
+          "dm_guard_margin": "No increases closer than this to the heater start."
+        }
+      },
+      "advanced": {
+        "title": "Advanced",
+        "data": {
+          "horizon_h": "Planning horizon",
+          "fine_zone_h": "Fine blocks for the first",
+          "fine_block_min": "Fine block length",
+          "switch_cost_kwh": "Cost of a change",
+          "switch_cost_per_step_kwh": "Cost per changed step",
+          "robust_check": "Cold-case check"
+        },
+        "data_description": {
+          "fine_block_min": "Minutes.",
+          "switch_cost_kwh": "In reference kWh; damps small moves.",
+          "robust_check": "Heats a little more if a colder case would fall below the floor."
+        },
+        "sections": {
+          "stale": {
+            "name": "Input staleness",
+            "description": "Minutes without a report before an input counts as stale.",
+            "data": {
+              "stale_outdoor_min": "Outdoor",
+              "stale_supply_min": "Supply",
+              "stale_power_min": "Heat pump power",
+              "stale_compressor_min": "Compressor power",
+              "stale_aux_min": "Immersion heater",
+              "stale_dm_min": "Degree minutes",
+              "stale_max_freq_min": "Max frequency",
+              "stale_hw_temp_min": "Hot water temperature",
+              "stale_meter_min": "Property meter",
+              "stale_adjacent_min": "Neighbouring zone",
+              "stale_ventilation_min": "Ventilation"
+            }
+          }
+        }
+      },
+      "init": {
+        "title": "Heat pump planner options",
+        "description": "Day-to-day settings (comfort target, flexibility, quiet night) are entities on the device.",
+        "menu_options": {
+          "outputs": "Output and write limits",
+          "sensors": "Temperatures",
+          "heat_pump": "Heat pump signals",
+          "price": "Price source",
+          "price_model": "Price composition",
+          "price_fallback": "Fallback prices",
+          "weather": "Weather source",
+          "comfort_advanced": "Comfort, advanced",
+          "power_tariff": "Power tariff",
+          "hot_water": "Hot water",
+          "learning": "Learning",
+          "safety": "Safety",
+          "advanced": "Advanced"
+        }
+      },
+      "price": {
+        "title": "Price source",
+        "description": "Where should electricity prices come from?",
+        "menu_options": {
+          "price_nordpool": "Nord Pool (built in)",
+          "price_ha_nordpool": "Nord Pool integration",
+          "price_entity": "Price entity"
+        }
+      },
+      "weather": {
+        "title": "Weather source",
+        "description": "Where should the weather forecast come from?",
+        "menu_options": {
+          "weather_open_meteo": "Open-Meteo (recommended)",
+          "weather_entity": "Weather entity"
+        }
+      }
+    },
+    "error": {
+      "indoor_count": "Pick 1 to 4 indoor sensors.",
+      "indoor_implausible": "Every indoor sensor must read 5–35 °C (or unknown).",
+      "outdoor_implausible": "The outdoor sensor must read −45..45 °C (or unknown).",
+      "supply_implausible": "The supply sensor must read 10..80 °C (or unknown).",
+      "cannot_connect": "Could not reach the service. Try again, or tick 'Save without checking'.",
+      "no_data": "The source returned no prices for today. Check the area, or tick 'Save without checking'.",
+      "price_entity_domain": "Pick a sensor or event entity.",
+      "price_parse_failed": "Could not read at least 4 hours of prices from now. Found: {detected}",
+      "weather_no_hourly": "This weather entity has no hourly forecast.",
+      "weather_no_data": "The weather entity returned fewer than 12 hourly forecast rows.",
+      "offset_range": "Lowest offset must be below the highest, with the fallback in between.",
+      "meter_required": "A property meter is needed for the power tariff.",
+      "rate_required": "Give each active group a rate or a rate sensor.",
+      "hw_output_required": "Pick the entity that starts a hot-water boost."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status",
+        "state": {
+          "off": "Off",
+          "shadow_mpc": "Shadow (planning)",
+          "shadow_rule": "Shadow (rule)",
+          "live_mpc": "Live (planning)",
+          "live_rule": "Live (rule)",
+          "hold": "Holding",
+          "idle": "Summer idle",
+          "override": "Manual override",
+          "lockout": "Locked out (conflict)",
+          "stalled": "Stalled"
+        }
+      },
+      "reason": {
+        "name": "Reason",
+        "state": {
+          "hold_target": "Holding the target",
+          "preheat_cheap": "Preheating while cheap",
+          "coast_expensive": "Coasting while expensive",
+          "recover_below_band": "Recovering to the band",
+          "floor_protect": "Protecting the minimum",
+          "ceiling_protect": "Above the upper limit",
+          "quiet_night": "Quiet night",
+          "morning_ramp": "Morning ramp",
+          "tariff_cap": "Avoiding a power peak",
+          "hw_boost": "Hot-water boost",
+          "dm_guard": "Degree-minute guard",
+          "heater_avoid": "Avoiding the immersion heater",
+          "supply_limit": "Supply temperature limit",
+          "rate_limited": "Step limited",
+          "min_interval": "Waiting between writes",
+          "deadband": "Already there",
+          "shadow": "Shadow mode",
+          "mode_off": "Off",
+          "startup_grace": "Starting up",
+          "conflict_lockout": "Locked out by another writer",
+          "external_hold": "Paused after an outside change",
+          "output_unavailable": "Output unavailable",
+          "write_budget": "Daily write budget used",
+          "prices_short": "Few prices known",
+          "indoor_unknown": "Indoor temperature unknown",
+          "inputs_degraded": "Inputs degraded",
+          "summer_idle": "Summer idle",
+          "user_override": "Manual override",
+          "release_fallback": "Released to fallback",
+          "robustness_bump": "Extra margin for a colder case",
+          "solver_fallback": "Planner fell back to rules"
+        }
+      },
+      "requested_offset": {
+        "name": "Requested offset"
+      },
+      "indoor_estimate": {
+        "name": "Indoor estimate"
+      },
+      "effective_target": {
+        "name": "Effective target"
+      },
+      "price_now": {
+        "name": "Price now"
+      },
+      "expected_savings_24h": {
+        "name": "Expected savings 24 h"
+      },
+      "savings_today": {
+        "name": "Savings today"
+      },
+      "savings_month": {
+        "name": "Savings this month"
+      },
+      "model_confidence": {
+        "name": "Model confidence"
+      },
+      "month_peak_day": {
+        "name": "Month peak, day"
+      },
+      "month_peak_night": {
+        "name": "Month peak, night"
+      },
+      "next_hot_water_boost": {
+        "name": "Next hot-water boost"
+      },
+      "last_write": {
+        "name": "Last write"
+      },
+      "heartbeat": {
+        "name": "Heartbeat"
+      }
+    },
+    "binary_sensor": {
+      "quiet_night_active": {
+        "name": "Quiet night active"
+      },
+      "external_override": {
+        "name": "External override"
+      },
+      "input_problem": {
+        "name": "Input problem"
+      },
+      "prices_tomorrow": {
+        "name": "Prices for tomorrow"
+      }
+    },
+    "select": {
+      "mode": {
+        "name": "Mode",
+        "state": {
+          "off": "Off",
+          "shadow": "Shadow",
+          "live": "Live"
+        }
+      }
+    },
+    "number": {
+      "comfort_target": {
+        "name": "Comfort target"
+      },
+      "comfort_min": {
+        "name": "Minimum temperature"
+      },
+      "flexibility": {
+        "name": "Flexibility"
+      },
+      "max_authority": {
+        "name": "Max authority"
+      },
+      "quiet_setback": {
+        "name": "Night setback"
+      },
+      "quiet_floor": {
+        "name": "Night floor"
+      }
+    },
+    "switch": {
+      "quiet_night": {
+        "name": "Quiet night"
+      },
+      "quiet_no_boost": {
+        "name": "No boosting at night"
+      },
+      "hw_boost_enabled": {
+        "name": "Hot-water boosting"
+      },
+      "tariff_active": {
+        "name": "Power tariff"
+      }
+    },
+    "time": {
+      "quiet_start": {
+        "name": "Quiet night start"
+      },
+      "quiet_end_weekday": {
+        "name": "Quiet night end, workdays"
+      },
+      "quiet_end_weekend": {
+        "name": "Quiet night end, weekends"
+      }
+    },
+    "button": {
+      "replan": {
+        "name": "Plan now"
+      },
+      "refit_model": {
+        "name": "Refit model"
+      },
+      "resume": {
+        "name": "Resume"
+      }
+    }
+  },
+  "exceptions": {
+    "not_live": {
+      "message": "The planner is not in live mode."
+    },
+    "entry_not_found": {
+      "message": "No loaded heat pump planner found; pick one."
+    },
+    "offset_out_of_range": {
+      "message": "The offset must be between {min} and {max}."
+    },
+    "duration_out_of_range": {
+      "message": "The duration must be between 10 minutes and 24 hours."
+    }
+  },
+  "issues": {
+    "output_unavailable": {
+      "title": "Heating output unavailable",
+      "description": "{entity_id} has been unavailable for more than 30 minutes while the planner is live. Check the pump connection (e.g. nibepi/MQTT)."
+    },
+    "output_write_failed": {
+      "title": "Writing the offset fails",
+      "description": "Writes to the output keep failing ({variant}). The planner falls back to simple rules and writes less often until a write is confirmed."
+    },
+    "external_writer": {
+      "title": "Another controller writes the offset",
+      "description": "Something else keeps changing {entity_id} (e.g. nibepi price or indoor control is still active). The planner has paused its writes. Turn the other controller off, then press Resume."
+    },
+    "write_budget_exhausted": {
+      "title": "Daily write budget used up",
+      "description": "The planner reached its daily number of writes. Only emergency writes are allowed until the budget frees up."
+    },
+    "prices_unavailable": {
+      "title": "Electricity prices missing",
+      "description": "Fewer than 6 hours of prices are known, or tomorrow's prices are still missing in the afternoon. The planner uses simpler rules until prices arrive."
+    },
+    "price_source_error": {
+      "title": "Price source problem",
+      "description": "A price source has failed for more than 6 hours, or the main and fallback sources disagree. Check the price settings and the price composition."
+    },
+    "price_unit_guess": {
+      "title": "Price unit guessed",
+      "description": "The price entity has no unit and its values look like per MWh, so they are divided by 1000. Set the unit in the price options to confirm."
+    },
+    "grid_fee_mismatch": {
+      "title": "Grid fee does not match",
+      "description": "For 3 days the grid fee sensor has differed from the configured grid fee. Check the grid fee and whether the sensor includes the energy tax."
+    },
+    "weather_unavailable": {
+      "title": "Weather forecast unavailable",
+      "description": "No usable forecast ({detail}). The planner holds the last values and stops planning ahead after 12 hours."
+    },
+    "indoor_stale": {
+      "title": "No indoor temperature",
+      "description": "No indoor sensor has reported for 24 hours. The planner cannot plan comfort without it."
+    },
+    "model_rejected": {
+      "title": "Model fits rejected",
+      "description": "Three nightly fits in a row were rejected ({reasons}). The planner keeps the previous model."
+    },
+    "unexplained_supply_shift": {
+      "title": "Unexplained supply temperature shift",
+      "description": "The supply temperature moved without a matching offset change. Something in the pump (a schedule, price or room function) may act on top of the planner."
+    },
+    "outdoor_sun_bias": {
+      "title": "Outdoor sensor reads high in sun",
+      "description": "The outdoor sensor reads more than 3 °C above the forecast in sunshine. Learning uses forecast values in sunny hours. Consider shading the sensor."
+    },
+    "hot_water_temp_stale": {
+      "title": "Hot-water temperature missing",
+      "description": "Hot-water boosts are on but the hot-water temperature sensor is not reporting. Boosts are skipped."
+    },
+    "planner_stalled": {
+      "title": "Planner stalled",
+      "description": "The planner has not completed a run for 40 minutes. It holds and, if live below the fallback, restores the fallback offset. Check the logs."
+    },
+    "config_entity_missing": {
+      "title": "Configured entity missing",
+      "description": "{entity_id} does not exist 10 minutes after start. Fix the planner's options or restore the entity."
+    }
+  },
+  "selector": {
+    "pump_type": {
+      "options": {
+        "exhaust_air": "Exhaust air",
+        "air_water": "Air to water",
+        "ground": "Ground source",
+        "other": "Other"
+      }
+    },
+    "supply_kind": {
+      "options": {
+        "calculated": "Calculated (curve target)",
+        "measured": "Measured"
+      }
+    },
+    "price_kind": {
+      "options": {
+        "total": "Total (what I pay)",
+        "spot": "Spot price"
+      }
+    },
+    "price_unit": {
+      "options": {
+        "auto": "Automatic",
+        "per_kwh": "Per kWh",
+        "per_mwh": "Per MWh",
+        "cents_per_kwh": "Cents (öre) per kWh"
+      }
+    },
+    "om_model": {
+      "options": {
+        "best_match": "Best match",
+        "metno_seamless": "MET Norway",
+        "icon_seamless": "DWD ICON",
+        "ecmwf_ifs025": "ECMWF IFS"
+      }
+    },
+    "radiation_source": {
+      "options": {
+        "open_meteo": "Open-Meteo",
+        "cloud_estimate": "Estimate from cloud cover",
+        "none": "None"
+      }
+    },
+    "tariff_preset": {
+      "options": {
+        "day_night": "Day and night groups",
+        "single": "One group, all hours",
+        "top_n_days": "Top N days"
+      }
+    },
+    "lease_kind": {
+      "options": {
+        "mqtt": "MQTT topic",
+        "entity": "Helper entity"
+      }
+    },
+    "fallback_source": {
+      "options": {
+        "none": "None",
+        "ha_nordpool": "Nord Pool integration",
+        "entity": "Price entity"
+      }
+    },
+    "months": {
+      "options": {
+        "1": "January",
+        "2": "February",
+        "3": "March",
+        "4": "April",
+        "5": "May",
+        "6": "June",
+        "7": "July",
+        "8": "August",
+        "9": "September",
+        "10": "October",
+        "11": "November",
+        "12": "December"
+      }
+    },
+    "weekdays": {
+      "options": {
+        "0": "Monday",
+        "1": "Tuesday",
+        "2": "Wednesday",
+        "3": "Thursday",
+        "4": "Friday",
+        "5": "Saturday",
+        "6": "Sunday"
+      }
+    }
+  },
+  "services": {
+    "replan": {
+      "name": "Plan now",
+      "description": "Runs a planning round now. Write limits still apply.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planner",
+          "description": "Which planner. Optional when there is only one."
+        }
+      }
+    },
+    "refit_model": {
+      "name": "Refit model",
+      "description": "Fits the house model to the collected data now.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planner",
+          "description": "Which planner. Optional when there is only one."
+        }
+      }
+    },
+    "reset_model": {
+      "name": "Reset model",
+      "description": "Starts learning over from the starting model.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planner",
+          "description": "Which planner. Optional when there is only one."
+        },
+        "since": {
+          "name": "Learn from",
+          "description": "Use data from this time on. Default: now."
+        }
+      }
+    },
+    "add_regime_break": {
+      "name": "Add regime break",
+      "description": "Marks a change in the house or pump (e.g. new settings); learning treats data before and after separately.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planner",
+          "description": "Which planner. Optional when there is only one."
+        },
+        "at": {
+          "name": "Time",
+          "description": "Time"
+        },
+        "note": {
+          "name": "Note",
+          "description": "Note"
+        }
+      }
+    },
+    "remove_regime_break": {
+      "name": "Remove regime break",
+      "description": "Removes the regime break nearest to the time (within 10 minutes).",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planner",
+          "description": "Which planner. Optional when there is only one."
+        },
+        "at": {
+          "name": "Time",
+          "description": "Time"
+        }
+      }
+    },
+    "set_override": {
+      "name": "Set override",
+      "description": "Holds a fixed offset for a while (written in live mode).",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planner",
+          "description": "Which planner. Optional when there is only one."
+        },
+        "offset": {
+          "name": "Offset",
+          "description": "Offset"
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "10 minutes to 24 hours."
+        }
+      }
+    },
+    "clear_override": {
+      "name": "Clear override",
+      "description": "Ends a manual override.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planner",
+          "description": "Which planner. Optional when there is only one."
+        }
+      }
+    },
+    "boost_hot_water": {
+      "name": "Boost hot water",
+      "description": "Starts a hot-water boost now (live mode only).",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planner",
+          "description": "Which planner. Optional when there is only one."
+        }
+      }
+    },
+    "get_plan": {
+      "name": "Get plan",
+      "description": "Returns the plan, trajectory, explanation, input health, model and prices.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planner",
+          "description": "Which planner. Optional when there is only one."
+        }
+      }
+    }
+  }
+}

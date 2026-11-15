@@ -1,0 +1,1346 @@
+"""PlannerCoordinator: the quarter tick, event replans, executor solves, the guard and writer, hot water,
+the lease, decision records, savings, issues and the watchdog.
+
+Entities read only `coordinator.data: PlannerState`; runtime entities call `async_set_mode` / `async_set_setting`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+from collections import deque
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timedelta
+from functools import partial
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later, async_track_time_change, async_track_time_interval
+from homeassistant.helpers.start import async_at_started
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.util import dt as dt_util
+
+from . import issues
+from .const import (
+    CONF_BAND_ABOVE,
+    CONF_BAND_BELOW,
+    CONF_DAILY_WRITE_BUDGET,
+    CONF_DM_GUARD_MARGIN,
+    CONF_DOWN_PER_WRITE,
+    CONF_EARLY_START_EARLIEST,
+    CONF_EXTERNAL_HOLD_MIN,
+    CONF_FALLBACK_OFFSET,
+    CONF_FINE_BLOCK_MIN,
+    CONF_FINE_ZONE_H,
+    CONF_GRID_FEE_ENTITY_INCLUDES_TAX,
+    CONF_HORIZON_H,
+    CONF_HW_AVOID_TARIFF_DAY,
+    CONF_HW_DURATION_MIN,
+    CONF_HW_ENABLED,
+    CONF_HW_KWH,
+    CONF_HW_MAX_PER_DAY,
+    CONF_HW_MIN_GAP_H,
+    CONF_HW_MIN_SPREAD_PCT,
+    CONF_HW_OUTPUT_ENTITY,
+    CONF_HW_RESPECT_QUIET,
+    CONF_HW_START_BELOW_C,
+    CONF_HW_TEMP_ENTITY,
+    CONF_INDOOR_ENTITIES,
+    CONF_INDOOR_STALE_H,
+    CONF_MAX_SUPPLY_C,
+    CONF_MIN_WRITE_INTERVAL_MIN,
+    CONF_MORNING_RAMP_H,
+    CONF_NORDPOOL_CURRENCY,
+    CONF_OFFSET_MAX,
+    CONF_OFFSET_MIN,
+    CONF_ROBUST_CHECK,
+    CONF_SUMMER_IDLE_TEMP,
+    CONF_SUPPLY_KIND,
+    CONF_SWITCH_COST_KWH,
+    CONF_SWITCH_COST_PER_STEP_KWH,
+    CONF_UP_PER_WRITE,
+    CONF_USER_HOLD_MIN,
+    DOMAIN,
+    OPTION_DEFAULTS,
+    SETTING_COMFORT_MIN,
+    SETTING_COMFORT_TARGET,
+    SETTING_FLEXIBILITY,
+    SETTING_HW_BOOST_ENABLED,
+    SETTING_MAX_AUTHORITY,
+    SETTING_QUIET_END_WEEKDAY,
+    SETTING_QUIET_END_WEEKEND,
+    SETTING_QUIET_FLOOR,
+    SETTING_QUIET_NIGHT,
+    SETTING_QUIET_NO_BOOST,
+    SETTING_QUIET_SETBACK,
+    SETTING_QUIET_START,
+    SETTING_TARIFF_ACTIVE,
+)
+from .core import defaults as d
+from .core import serialize
+from .core.baseline import quarter_savings
+from .core.comfort import ComfortSettings, build_schedule, sanitize
+from .core.curve import absolute, bias_now, supply
+from .core.estimator import StepDrivers
+from .core.guard import decide_write
+from .core.hotwater import HwSettings, plan_boosts
+from .core.nowcast import ForecastErrorStats, NowcastState, correct, lead_margins
+from .core.planner import plan
+from .core.price_model import (
+    DISAGREE_HOLD_S,
+    DISAGREE_TOL,
+    GridFeeCheck,
+    PriceHistory,
+    build_series,
+    grid_entity_expected,
+    p_ref,
+    source_disagreement,
+)
+from .core.timegrid import NORDPOOL_TZ, align_down, day_bounds, interp_linear, local_parts, zone
+from .core.trust import authority
+from .core.types import (
+    HOUR_S,
+    SLOT_S,
+    ComfortSchedule,
+    ControlTier,
+    DecisionRecord,
+    EstimatorState,
+    GuardInputs,
+    Health,
+    HwBlock,
+    Mode,
+    ModelFit,
+    PeakState,
+    PlanInputs,
+    PlannerSettings,
+    PlanResult,
+    PriceSeries,
+    ProviderStatus,
+    Reason,
+    TariffContext,
+    WeatherSeries,
+    WriteDecision,
+    WriteLimits,
+)
+from .core.weather_parse import extend_persistence
+from .inputs import InputSnapshot
+from .providers.price_chain import price_model_from_options
+from .storage import SAVE_DELAY_S
+from .writer import ExternalState, now_ts
+
+if TYPE_CHECKING:
+    from .runtime import PlannerRuntime
+
+_LOGGER = logging.getLogger(__name__)
+
+INDOOR_MPC_SIGMA = 0.6
+INDOOR_RULE_SIGMA = 1.0
+PLAN_REUSE_S = 2 * HOUR_S
+SOLVE_ABANDON_S = 60
+WEATHER_STALE_S = 6 * HOUR_S
+FIRST_TICK_S = 60
+BOOTSTRAP_DELAY_S = 600  # recorder replay, backfill and the learner start 10 min after HA started
+LOG_EVERY_S = HOUR_S
+IDLE_SUPPLY_H = 6.0
+IDLE_CLAMP_K = 0.3
+PRICES_SHORT_ISSUE_S = 2 * HOUR_S
+PRICE_ERROR_ISSUE_S = 6 * HOUR_S
+CONFIG_MISSING_S = 600
+TOMORROW_CHECK_CET = (15, 30)
+REPLAN_INNOVATION_K = 0.3
+OFF_REFRESH_S = HOUR_S
+FC_LEADS_S = tuple(h * HOUR_S for h in d.FC_LEADS_H)
+_SAVINGS_KEYS = ("plan_vs_baseline", "actual_vs_baseline", "kh_below_actual", "kh_below_baseline")
+
+
+@dataclass(frozen=True)
+class PlannerState:
+    """Everything the entities show; the core fields first, then additive ones."""
+
+    now: int
+    mode: Mode
+    tier: ControlTier
+    plan: PlanResult | None
+    decision: WriteDecision | None
+    record: DecisionRecord
+    health: dict[str, Health]
+    t_in: float | None
+    t_in_sigma: float
+    comfort_now: tuple[float, float, float, float, bool]  # target, lower, upper, floor, quiet
+    price_now: float | None
+    price_status: dict[str, ProviderStatus]
+    weather_status: ProviderStatus | None
+    model: ModelFit
+    peaks: PeakState | None
+    hw_next: HwBlock | None
+    override: tuple[int, int] | None  # (offset, until)
+    external: ExternalState
+    last_write: tuple[int, float] | None
+    heartbeat: int
+    savings: dict[str, float]
+    prices_tomorrow: bool
+    status: str = "off"
+    would_write: int | None = None
+    warnings: tuple[str, ...] = ()
+    prices: PriceSeries | None = None
+    p_ref: float | None = None
+    comfort: ComfortSchedule | None = None  # schedule of the horizon
+    estimator: EstimatorState | None = None
+    inputs: InputSnapshot | None = None
+    hw_blocks: tuple[HwBlock, ...] = ()
+    hw: dict[str, Any] = field(default_factory=dict)
+    writes_24h: int = 0
+    tariff_rates: dict[str, float] = field(default_factory=dict)
+    settings: dict[str, Any] = field(default_factory=dict)
+    regime_breaks: tuple[tuple[int, str, str], ...] = ()
+
+
+def _bound(value: float, rounding: Callable[[float], int]) -> int:
+    """Entity bound as an integer offset; ±inf (unknown range) passes as a very wide bound."""
+    return rounding(value) if math.isfinite(value) else (10**6 if value > 0 else -(10**6))
+
+
+def _minutes(value: Any, fallback: int) -> int:
+    parsed = dt_util.parse_time(str(value)) if value not in (None, "") else None
+    return fallback if parsed is None else parsed.hour * 60 + parsed.minute
+
+
+class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
+    """One planner (heating circuit). Ticks at :00/:15/:30/:45 + 20 s and on debounced events."""
+
+    def __init__(self, hass: HomeAssistant, rt: PlannerRuntime, stored: dict[str, Any]) -> None:
+        super().__init__(hass, _LOGGER, config_entry=rt.entry, name=f"{DOMAIN} {rt.entry.title}")
+        self.rt = rt
+        self.options: dict[str, Any] = {
+            **OPTION_DEFAULTS,
+            **{k: v for k, v in rt.options.items() if v is not None},
+        }
+        self.mode = Mode(stored.get("mode") or Mode.SHADOW)
+        self.settings: dict[str, Any] = dict(stored["settings"])
+        ov = stored.get("override")
+        self.override: tuple[int, int] | None = (int(ov[0]), int(ov[1])) if ov else None
+        self.records: deque[DecisionRecord] = deque(maxlen=d.DECISION_RECORDS)
+        self.last_plan: PlanResult | None = None
+        self._restore_plans(stored)
+        self.hw_blocks: tuple[HwBlock, ...] = tuple(
+            serialize.load(HwBlock, b) for b in (stored.get("hw") or {}).get("blocks") or []
+        )
+        self.price_history = PriceHistory.from_dict(stored.get("price_history") or {})
+        nc = stored.get("nowcast") or {}
+        self.nowcast = NowcastState(nc.get("night_bias"), nc.get("night_bias_ts"))
+        self.fc_err = ForecastErrorStats.from_dict(stored.get("forecast_err") or {})
+        self.grid_check = GridFeeCheck(**(stored.get("grid_check") or {}))
+        cf = stored.get("curve_filter") or {}
+        self._tf: float | None = cf.get("tf")
+        self._tf_ts: int | None = cf.get("tf_ts")
+        self._ts_last: tuple[float, int, float] | None = tuple(cf["ts_last"]) if cf.get("ts_last") else None
+        self.savings: dict[str, Any] = stored.get("savings") or {}
+        self._lock = asyncio.Lock()
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._replan_unsub: CALLBACK_TYPE | None = None
+        self._stopped = False
+        self._replan_triggers: set[str] = set()
+        self._solve: tuple[asyncio.Future, int, int] | None = None  # (future, started, generation)
+        self._gen = 0
+        self.solve_timeout_s = d.SOLVE_TIMEOUT_S
+        self._created = now_ts()
+        self._ha_started: int | None = None
+        self._live_since: int | None = None if self.mode != Mode.LIVE else self._created
+        self._last_done: int | None = None  # last completed tick
+        self._last_tick_start: int | None = None
+        self.stalled = False
+        self._log_ts: dict[str, int] = {}
+        self._snap: InputSnapshot | None = None
+        self._recent_rows: deque[dict[str, float]] = deque(maxlen=2)
+        self._q_prev: tuple[PlanInputs, float, float] | None = None  # quarter start inputs, offset, base
+        self._idle_written = False
+        self._ts_min_since: int | None = None
+        self._hw_planned: tuple[int, int] | None = None  # (hour, known_until) of the last boost selection
+        self._fc_hour: int | None = None
+        self._grid_hour: int | None = None
+        self._disagree_since: int | None = None
+        self._short_since: int | None = None
+        self._fail_since: dict[str, int] = {}
+        self._backfill_day: int | None = None
+        self._refresh_task: asyncio.Task | None = None
+        self._last_refresh: int | None = None
+        self.timing: deque[float] = deque(maxlen=96)
+
+    def _restore_plans(self, stored: dict[str, Any]) -> None:
+        try:
+            self.last_plan = (
+                serialize.load(PlanResult, stored["last_plan"]) if stored.get("last_plan") else None
+            )
+            self.records.extend(serialize.load(DecisionRecord, r) for r in stored.get("records") or [])
+        except (KeyError, TypeError, ValueError) as err:
+            _LOGGER.warning("Ignoring unreadable stored plan/records: %r", err)
+
+    # --- lifecycle ----------------------------------------------------------------------------------------
+
+    @callback
+    def async_start(self) -> None:
+        """Register timers and listeners (no I/O); the first tick runs 60 s after HA has started."""
+        rt = self.rt
+        self._stopped = False
+        self._unsubs += [
+            async_track_time_change(self.hass, self._on_quarter, minute=[0, 15, 30, 45], second=20),
+            async_track_time_interval(self.hass, self._on_watchdog, timedelta(seconds=d.WATCHDOG_S)),
+            self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._on_stop),
+            async_at_started(self.hass, self._on_started),
+        ]
+        for provider in rt.providers:
+            self._unsubs.append(provider.add_listener(partial(self.request_replan, "provider")))
+
+    @callback
+    def async_stop(self) -> None:
+        """Cancel timers, listeners and a pending replan (unload)."""
+        self._stopped = True  # a tick still running must not schedule a new replan
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        self._cancel_replan()
+        self._gen += 1
+        self._solve = None
+
+    async def async_drain(self) -> None:
+        """Wait for a running tick; once stopped it finishes without writes, bookkeeping or saves."""
+        async with self._lock:
+            pass
+
+    @callback
+    def _on_started(self, _hass: HomeAssistant) -> None:
+        self._ha_started = now_ts()
+        self._unsubs.append(async_call_later(self.hass, FIRST_TICK_S, self._on_first_tick))
+        self._unsubs.append(async_call_later(self.hass, BOOTSTRAP_DELAY_S, self._on_bootstrap))
+
+    @callback
+    def _on_bootstrap(self, _now: datetime) -> None:
+        self.rt.entry.async_create_background_task(
+            self.hass, self.rt.async_bootstrap(), f"{DOMAIN} bootstrap {self.rt.entry.entry_id}"
+        )
+
+    async def _on_first_tick(self, _now: datetime) -> None:
+        await self.async_tick(trigger="startup")
+
+    async def _on_quarter(self, _now: datetime) -> None:
+        await self.async_tick(trigger="schedule")
+
+    async def _on_stop(self, _event: Event) -> None:
+        """HA stop: best-effort release when live and below the fallback, then save."""
+        await self.rt.writer.async_stop_release()
+        await self.async_save_now()
+
+    # --- public API -------------------------------------------------------------------------------------------
+
+    async def async_tick(self, now: datetime | None = None, *, trigger: str = "schedule") -> None:
+        """Run one tick and publish the new PlannerState."""
+        self.async_set_updated_data(await self._async_run_tick(trigger))
+
+    async def _async_update_data(self) -> PlannerState:
+        return await self._async_run_tick("refresh")
+
+    async def async_request_replan(self, trigger: str) -> None:
+        """Debounced replan (60 s, ≥ 120 s after the last tick)."""
+        self.request_replan(trigger)
+
+    @callback
+    def request_replan(self, trigger: str) -> None:
+        if self._stopped:
+            return
+        self._replan_triggers.add(trigger)
+        if self._replan_unsub is not None:
+            return
+        delay = float(d.REPLAN_DEBOUNCE_S)
+        if self._last_tick_start is not None:
+            delay = max(delay, self._last_tick_start + d.REPLAN_MIN_GAP_S - now_ts())
+        self._replan_unsub = async_call_later(self.hass, delay, self._on_replan)
+
+    async def _on_replan(self, _now: datetime) -> None:
+        self._replan_unsub = None
+        triggers = ",".join(sorted(self._replan_triggers)) or "event"
+        await self.async_tick(trigger=triggers)
+
+    @callback
+    def _cancel_replan(self) -> None:
+        if self._replan_unsub is not None:
+            self._replan_unsub()
+            self._replan_unsub = None
+        self._replan_triggers.clear()
+
+    async def async_set_mode(self, mode: Mode) -> None:
+        """Mode select: leaving live releases and ends hot water; entering live starts the grace.
+
+        Waits for a running tick, so its write cannot land after the switch and skip the release.
+        """
+        async with self._lock:
+            now = now_ts()
+            old, self.mode = self.mode, mode
+            if old == mode:
+                return
+            if mode == Mode.LIVE:
+                self._live_since = now
+            await self.rt.writer.async_set_mode(mode, now)
+            if old == Mode.LIVE:
+                await self.rt.hw.async_end_boost()
+            self.rt.sampler.note("mode_live", now, 1.0 if mode == Mode.LIVE else 0.0)
+            _LOGGER.info("Mode %s -> %s", old, mode)
+            await self.async_save_now()
+        self.async_update_listeners()
+        self.request_replan("mode")
+
+    async def async_set_setting(self, key: str, value: Any) -> None:
+        """Runtime entity change: persist and replan (no reload)."""
+        self.settings[key] = value
+        self.async_schedule_save()
+        self.async_update_listeners()
+        self.request_replan(f"setting:{key}")
+
+    def set_override(self, offset: int, until: int) -> None:
+        self.override = (offset, until)
+        self.async_schedule_save()
+
+    def clear_override(self) -> None:
+        self.override = None
+        self.async_schedule_save()
+
+    # --- persistence ------------------------------------------------------------------------------------------
+
+    def store_data(self) -> dict[str, Any]:
+        rt = self.rt
+        return {
+            "mode": str(self.mode),
+            "settings": dict(self.settings),
+            "writer": rt.writer.as_dict(),
+            "override": list(self.override) if self.override else None,
+            "ready": {"output_available_since": rt.writer.available_since},
+            "estimator": serialize.dump(rt.estimator.state),
+            "curve_filter": {
+                "tf": self._tf,
+                "tf_ts": self._tf_ts,
+                "ts_last": list(self._ts_last or []) or None,
+            },
+            "learner": rt.learner.as_dict(),
+            "tariff": rt.tariff.as_dict(),
+            "hw": {**rt.hw.as_dict(), "blocks": serialize.dump(list(self.hw_blocks))},
+            "price_history": self.price_history.to_dict(),
+            "nowcast": {"night_bias": self.nowcast.night_bias, "night_bias_ts": self.nowcast.night_bias_ts},
+            "forecast_err": self.fc_err.to_dict(),
+            "grid_check": asdict(self.grid_check),
+            "savings": self.savings,
+            "last_plan": serialize.dump(self.last_plan) if self.last_plan else None,
+            "records": serialize.dump(list(self.records)),
+        }
+
+    @callback
+    def async_schedule_save(self) -> None:
+        self.rt.store.async_delay_save(self.store_data, SAVE_DELAY_S)
+
+    async def async_save_now(self) -> None:
+        await self.rt.store.async_save(self.store_data())
+
+    # --- the tick ---------------------------------------------------------------------------------------------
+
+    async def _async_run_tick(self, trigger: str) -> PlannerState:
+        async with self._lock:
+            now = now_ts()
+            self._last_tick_start = now
+            self._cancel_replan()
+            rt = self.rt
+            snap = self._snap = rt.inputs.read(now)
+            rt.writer.tick(now)
+            rt.hw.enabled = bool(self.settings.get(SETTING_HW_BOOST_ENABLED))
+            rt.tariff.set_rates(snap.rate_entities)
+            rt.tariff.set_large_load(now, snap.large_load)
+            warnings: list[str] = []
+            if self.mode == Mode.OFF:
+                state = self._off_tick(now, snap)
+            else:
+                state = await self._plan_tick(now, snap, warnings, trigger)
+            self._last_done = now
+            if self._stopped:
+                return state  # the unload saves the store itself
+            if self.stalled:
+                self.stalled = False
+                issues.delete_planner_stalled(self.hass, rt.entry.entry_id)
+            self.async_schedule_save()
+            rt.async_schedule_history_save()
+            return state
+
+    def _off_tick(self, now: int, snap: InputSnapshot) -> PlannerState:
+        """Mode off: no planning; providers refresh hourly for diagnostics."""
+        if self._last_refresh is None or now - self._last_refresh >= OFF_REFRESH_S:
+            self._refresh_sources(now)
+        self.rt.sampler.close(now)
+        t_in, sigma = self.rt.estimator.zone()
+        record = DecisionRecord(
+            ts=now, mode=Mode.OFF, tier=ControlTier.IDLE, requested=0, written=None,
+            current=self.rt.writer.current(), reason=Reason.MODE_OFF, guard_reason=Reason.MODE_OFF,
+            t_in=t_in, sigma=sigma, target=float(self.settings.get(SETTING_COMFORT_TARGET) or math.nan),
+            price=None, health={k: str(v) for k, v in snap.health().items()}, explanation="",
+        )  # fmt: skip
+        self.records.append(record)
+        return self._state(now, snap, ControlTier.IDLE, None, None, record, (), None, None, None)
+
+    async def _plan_tick(
+        self, now: int, snap: InputSnapshot, warnings: list[str], trigger: str
+    ) -> PlannerState:
+        rt = self.rt
+        tier, inp, result, prices, comfort = ControlTier.HOLD, None, None, None, None
+        price_now = None
+        try:
+            self._refresh_sources(now)
+            self._daily(now)
+            weather = self._weather(now, snap)
+            t_in, sigma, ts_now, ts_kind = self._learning_step(now, snap, weather, warnings)
+            prices = self._prices(now)
+            comfort = self._comfort(now, snap)
+            price_now = self._price_at(prices, now)
+            rt.sampler.note("price", now, price_now)
+            inp = self._inputs(now, snap, weather, prices, comfort, t_in, sigma, ts_now, ts_kind)
+            self._monitor(now, inp, ts_kind, snap)
+            tier = self._tier(now, snap, inp, weather)
+            result, tier = await self._result(now, tier, inp, warnings)
+        except Exception as err:  # noqa: BLE001 - one failing step never fails the tick
+            self._log_once("tick", f"Tick failed ({trigger}): {err!r}", exc=err)
+            warnings.append("tick_error")
+            if inp is not None and tier in (ControlTier.MPC, ControlTier.RULE):
+                tier, result = ControlTier.RULE, plan(inp, ControlTier.RULE)
+            elif tier != ControlTier.OVERRIDE:
+                tier, result = ControlTier.HOLD, None
+        decision, requested = self._guard(now, snap, tier, inp, result)
+        written = None
+        if self._stopped:  # unloaded during the solve: no write, no hot water, no lease
+            record = self._record(now, tier, requested, None, decision, result, inp, snap, price_now)
+            return self._state(
+                now, snap, tier, result, decision, record, tuple(warnings), prices, comfort, inp
+            )
+        if self.mode == Mode.LIVE and decision.write and await rt.writer.async_apply(decision):
+            written = decision.value
+            rt.sampler.note("wrote", now, 1.0)
+            if tier == ControlTier.IDLE:
+                self._idle_written = True
+        if tier != ControlTier.IDLE:
+            self._idle_written = False
+        try:
+            await self._bookkeeping(now, snap, decision, inp, result, prices)
+        except Exception as err:  # noqa: BLE001 - bookkeeping never stops the tick (or trips the watchdog)
+            self._log_once("bookkeeping", f"Tick bookkeeping failed ({trigger}): {err!r}", exc=err)
+            warnings.append("bookkeeping_error")
+        record = self._record(now, tier, requested, written, decision, result, inp, snap, price_now)
+        self.records.append(record)
+        if (
+            result is not None
+            and result is not self.last_plan
+            and tier in (ControlTier.MPC, ControlTier.RULE)
+        ):
+            self.last_plan = result
+        return self._state(now, snap, tier, result, decision, record, tuple(warnings), prices, comfort, inp)
+
+    async def _bookkeeping(self, now: int, snap: InputSnapshot, decision: WriteDecision, inp: PlanInputs | None,
+                           result: PlanResult | None, prices: PriceSeries | None) -> None:  # fmt: skip
+        """After the write: hot water, lease, peaks, savings and repair issues."""
+        rt = self.rt
+        hw_event = await rt.hw.async_tick(now, self.hw_blocks, self.mode, snap)
+        if hw_event in ("started", "ended"):
+            self.request_replan(f"hw_{hw_event}")
+        await rt.writer.async_lease_beat(now)
+        if rt.tariff.process(now):
+            self.request_replan("peak")
+        self._savings(now, inp, result, snap)
+        self._sync_issues(now, snap, decision, prices, inp)
+
+    # --- step 2: sources --------------------------------------------------------------------------------------
+
+    @callback
+    def _refresh_sources(self, now: int) -> None:
+        """Refresh prices and weather in a background task (the Nord Pool tomorrow jitter must not block)."""
+        if self._refresh_task is not None and not self._refresh_task.done():
+            return
+        self._last_refresh = now
+        self._refresh_task = self.rt.entry.async_create_background_task(
+            self.hass, self.rt.async_refresh_sources(now), f"{DOMAIN} refresh {self.rt.entry.entry_id}"
+        )
+
+    @callback
+    def _daily(self, now: int) -> None:
+        """After HA started: tariff seed and base profile once per local day, nightly 2-day weather backfill."""
+        rt, entry = self.rt, self.rt.entry
+        if self._ha_started is None:
+            return
+        if rt.tariff.seed_due(now):
+            entry.async_create_background_task(self.hass, rt.tariff.async_seed(now), f"{DOMAIN} tariff seed")
+        day = local_parts(now, self.hass.config.time_zone)[3]
+        if self._backfill_day is not None and day != self._backfill_day:
+            entry.async_create_background_task(
+                self.hass, rt.async_backfill(now, days=2), f"{DOMAIN} backfill"
+            )
+        self._backfill_day = day
+
+    def _weather(self, now: int, snap: InputSnapshot) -> WeatherSeries | None:
+        series = self.rt.weather.series()
+        if series is None or not series.t_out:
+            return None
+        t_meas = snap.outdoor.value if snap.outdoor.health == Health.OK else None
+        corrected, self.nowcast, _ = correct(series, now, t_meas, self._ghi_at(series, now), self.nowcast)
+        return corrected
+
+    @staticmethod
+    def _ghi_at(w: WeatherSeries | None, ts: int) -> float:
+        if w is None or not w.ghi:
+            return 0.0
+        i = (ts - w.start) // HOUR_S
+        v = w.ghi[i] if 0 <= i < len(w.ghi) else math.nan
+        return v if math.isfinite(v) else 0.0
+
+    @staticmethod
+    def _series_at(w: WeatherSeries | None, name: str, ts: int) -> float | None:
+        if w is None or not w.t_out:
+            return None
+        v = interp_linear([w.start + i * HOUR_S for i in range(len(w.t_out))], getattr(w, name), [ts])[0]
+        return v if math.isfinite(v) else None
+
+    def _prices(self, now: int) -> PriceSeries:
+        chain, tz = self.rt.chain, self.hass.config.time_zone
+        primary, kind, fallback, fb_kind = chain.raw()
+        forecast, fc_kind = chain.forecast()
+        currency = self.options.get(CONF_NORDPOOL_CURRENCY) or self.hass.config.currency
+        return build_series(primary, fallback, kind, fb_kind, price_model_from_options(self.options), tz, now,
+                            self.price_history, int(self.options[CONF_HORIZON_H]), currency, self._workday_of,
+                            forecast, fc_kind)  # fmt: skip
+
+    @staticmethod
+    def _price_at(prices: PriceSeries, ts: int) -> float | None:
+        i = (ts - prices.start) // SLOT_S
+        if 0 <= i < len(prices.total) and math.isfinite(prices.total[i]):
+            return float(prices.total[i])
+        return None
+
+    def _workday_of(self, ts: int) -> bool:
+        """Workday entity for today's date, else Mon–Fri."""
+        tz = self.hass.config.time_zone
+        _, weekday, _, ordinal = local_parts(ts, tz)
+        snap = self._snap
+        if snap is not None and snap.workday_today is not None and ordinal == local_parts(now_ts(), tz)[3]:
+            return snap.workday_today
+        return weekday < 5
+
+    # --- step 3: learning -------------------------------------------------------------------------------------
+
+    def _learning_step(self, now: int, snap: InputSnapshot, weather: WeatherSeries | None, warnings: list[str]
+                       ) -> tuple[float | None, float, float | None, str]:  # fmt: skip
+        """Close bins, filter outdoor, Ts_now, estimator predict; returns (t_in, σ, ts_now, kind)."""
+        rt, model = self.rt, self.rt.learner.model
+        rows = rt.sampler.close(now)
+        rt.tariff.feed(rows)
+        self._recent_rows.extend(rows)
+        rt.sampler.note("mode_live", now, 1.0 if self.mode == Mode.LIVE else 0.0)
+        t_out = (
+            snap.outdoor.value if snap.outdoor.health == Health.OK else self._series_at(weather, "t_out", now)
+        )
+        if t_out is not None:
+            if self._tf is None or self._tf_ts is None:
+                self._tf = t_out
+            else:
+                dt_h = max(0.0, (now - self._tf_ts) / HOUR_S)
+                tau = model.curve.tau_f_h
+                self._tf += (1.0 - math.exp(-dt_h / tau) if tau > 0 else 1.0) * (t_out - self._tf)
+            self._tf_ts = now
+        ts_now, kind = self._supply_now(now, snap, model, warnings)
+        for reading in snap.indoor:
+            if reading.health == Health.OK and reading.entity_id and reading.age_s is not None:
+                rt.estimator.touch(reading.entity_id, int(now - reading.age_s))
+        hw = 1.0 if snap.hw_active else 0.0
+        if snap.hw_active is None:
+            hw = model.hw_profile[local_parts(now, self.hass.config.time_zone)[0] // 60]
+        drv = StepDrivers(
+            t_out=math.nan if t_out is None else t_out,
+            ts=math.nan if ts_now is None else ts_now,
+            ghi=self._ghi_at(weather, now),
+            wind=self._series_at(weather, "wind", now) or 0.0,
+            t_adj=snap.adjacent.value if snap.adjacent.health == Health.OK else math.nan,
+            hw=hw,
+            local_hour=local_parts(now, self.hass.config.time_zone)[0] // 60,
+            heater_on=snap.aux.health == Health.OK and (snap.aux.value or 0.0) > d.HEATER_ON_AUX_KW,
+        )
+        rt.estimator.predict(now, lambda _t: drv, model)
+        self._forecast_errors(now, snap, weather)
+        if snap.supply.value is not None and abs(snap.supply.value - model.curve.ts_min) <= IDLE_CLAMP_K:
+            self._ts_min_since = self._ts_min_since or now
+        else:
+            self._ts_min_since = None
+        t_in, sigma = rt.estimator.zone()
+        return t_in, sigma, ts_now, kind
+
+    def _supply_now(self, now: int, snap: InputSnapshot, model: ModelFit, warnings: list[str]
+                    ) -> tuple[float | None, str]:  # fmt: skip
+        """Ts_now by supply_kind, extrapolated ≤ 6 h when stale, else None (`supply_unknown`)."""
+        kind = self.options.get(CONF_SUPPLY_KIND) or "calculated"
+        value = None
+        if snap.supply.health == Health.OK:
+            if kind == "calculated":
+                value = snap.supply.value
+            else:
+                heating = [r["ts_meas"] for r in self._recent_rows
+                           if math.isfinite(r.get("ts_meas", math.nan)) and not r.get("hw", 0.0) >= 0.5]  # fmt: skip
+                value = sum(heating) / len(heating) if heating else None
+        if value is not None:
+            self._ts_last = (value, now, self._tf if self._tf is not None else math.nan)
+            return value, kind
+        if self._ts_last is not None and now - self._ts_last[1] <= d.SUPPLY_EXTRAPOLATE_H * HOUR_S:
+            last, _, tf_then = self._ts_last
+            shift = (
+                model.curve.s * (tf_then - self._tf) if self._tf is not None and math.isfinite(tf_then) else 0
+            )
+            return last + shift, kind
+        if snap.supply.health != Health.NOT_CONFIGURED:
+            warnings.append("supply_unknown")
+        return None, "none"
+
+    def _forecast_errors(self, now: int, snap: InputSnapshot, weather: WeatherSeries | None) -> None:
+        """Hourly: record the forecast for leads 1/6/12/24 h; observe against fresh night-time measurements."""
+        if weather is None:
+            return
+        hour = now // HOUR_S
+        if hour != self._fc_hour:
+            self._fc_hour = hour
+            for lead in FC_LEADS_S:
+                if (v := self._series_at(weather, "t_out", now + lead)) is not None:
+                    self.fc_err.record(now, now + lead, v)
+        fresh = snap.outdoor.health == Health.OK and (snap.outdoor.age_s or 0) < d.NOWCAST_FRESH_S
+        if fresh and snap.outdoor.value is not None and self._ghi_at(weather, now) < d.NOWCAST_GHI_MAX:
+            self.fc_err.observe(now, snap.outdoor.value)
+
+    def _monitor(self, now: int, inp: PlanInputs, ts_kind: str, snap: InputSnapshot) -> None:
+        """Learner monitors: supply residual, estimator divergence, comfort brake."""
+        lrn, model = self.rt.learner, inp.model
+        ts_meas = inp.ts_now if ts_kind == "calculated" and snap.supply.health == Health.OK else None
+        ts_pred = None
+        if inp.t_out_f_now is not None and math.isfinite(inp.offset_now):
+            ts_pred = float(absolute(model.curve, inp.t_out_f_now, inp.offset_now))
+        innovation = None
+        last = self.rt.estimator.last_innovation
+        if last is not None and self._last_done is not None and last[0] > self._last_done:
+            innovation = last[1]
+        lower = inp.comfort.lower[0] if inp.comfort.lower else None
+        predicted_below = False
+        if self.last_plan is not None and lower is not None:
+            ahead = [t for end, t in self.last_plan.trajectory if end >= now]
+            predicted_below = bool(ahead) and ahead[0] < lower
+        t_in = inp.t_in if math.isfinite(inp.t_in) else None
+        lrn.monitor_tick(
+            now, ts_meas, ts_pred, innovation, t_in=t_in, lower=lower, predicted_below=predicted_below
+        )
+
+    # --- step 4: plan inputs ----------------------------------------------------------------------------------
+
+    def _comfort_settings(self) -> ComfortSettings:
+        s, o = self.settings, self.options
+        return ComfortSettings(
+            day_target=float(s[SETTING_COMFORT_TARGET]),
+            band_below=float(o[CONF_BAND_BELOW]),
+            band_above=float(o[CONF_BAND_ABOVE]),
+            comfort_min=float(s[SETTING_COMFORT_MIN]),
+            quiet_enabled=bool(s[SETTING_QUIET_NIGHT]),
+            quiet_start_min=_minutes(s[SETTING_QUIET_START], d.QUIET_START_MIN),
+            quiet_end_weekday_min=_minutes(s[SETTING_QUIET_END_WEEKDAY], d.QUIET_END_WEEKDAY_MIN),
+            quiet_end_weekend_min=_minutes(s[SETTING_QUIET_END_WEEKEND], d.QUIET_END_WEEKEND_MIN),
+            quiet_setback=float(s[SETTING_QUIET_SETBACK]),
+            quiet_floor=float(s[SETTING_QUIET_FLOOR]),
+            morning_ramp_h=float(o[CONF_MORNING_RAMP_H]),
+            early_start_earliest_min=_minutes(o[CONF_EARLY_START_EARLIEST], d.EARLY_START_EARLIEST_MIN),
+        )
+
+    def _n_slots(self) -> int:
+        return int(self.options[CONF_HORIZON_H]) * HOUR_S // SLOT_S
+
+    def _comfort(self, now: int, snap: InputSnapshot) -> ComfortSchedule:
+        return build_schedule(align_down(now), self._n_slots(), self.hass.config.time_zone,
+                              self._comfort_settings(), snap.early_start, self._workday_of)  # fmt: skip
+
+    def _settings(self, snap: InputSnapshot, model: ModelFit) -> PlannerSettings:
+        o, s = self.options, self.settings
+        max_auth = int(s[SETTING_MAX_AUTHORITY])
+        return PlannerSettings(
+            offset_min=max(int(o[CONF_OFFSET_MIN]), _bound(snap.output_min, math.ceil)),
+            offset_max=min(int(o[CONF_OFFSET_MAX]), _bound(snap.output_max, math.floor)),
+            offset_step=snap.output_step,
+            fallback_offset=int(o[CONF_FALLBACK_OFFSET]),
+            authority=authority(model.trust, max_auth),
+            max_authority=max_auth,
+            up_per_block=d.UP_PER_BLOCK,
+            down_per_block=d.DOWN_PER_BLOCK,
+            switch_cost=float(o[CONF_SWITCH_COST_KWH]),
+            switch_cost_per_step=float(o[CONF_SWITCH_COST_PER_STEP_KWH]),
+            flex_scale=2.0 ** ((50.0 - float(s[SETTING_FLEXIBILITY])) / 25.0),
+            horizon_h=int(o[CONF_HORIZON_H]),
+            fine_zone_h=float(o[CONF_FINE_ZONE_H]),
+            fine_block_min=int(o[CONF_FINE_BLOCK_MIN]),
+            max_supply_c=float(o[CONF_MAX_SUPPLY_C]),
+            quiet_no_boost=bool(s[SETTING_QUIET_NO_BOOST]),
+            robust_check=bool(o[CONF_ROBUST_CHECK]),
+            dm_margin=d.DM_PLAN_MARGIN,
+        )
+
+    def _limits(self) -> WriteLimits:
+        o = self.options
+        return WriteLimits(
+            min_interval_s=int(float(o[CONF_MIN_WRITE_INTERVAL_MIN]) * 60),
+            emergency_interval_s=d.EMERGENCY_INTERVAL_S,
+            up_per_write=int(o[CONF_UP_PER_WRITE]),
+            down_per_write=int(o[CONF_DOWN_PER_WRITE]),
+            daily_budget=int(o[CONF_DAILY_WRITE_BUDGET]),
+            startup_grace_s=d.STARTUP_GRACE_S,
+            external_hold_s=int(float(o[CONF_EXTERNAL_HOLD_MIN]) * 60),
+            user_hold_s=int(float(o[CONF_USER_HOLD_MIN]) * 60),
+        )
+
+    def _inputs(self, now: int, snap: InputSnapshot, weather: WeatherSeries | None, prices: PriceSeries,
+                comfort: ComfortSchedule, t_in: float | None, sigma: float, ts_now: float | None, ts_kind: str
+                ) -> PlanInputs:  # fmt: skip
+        rt, tz = self.rt, self.hass.config.time_zone
+        model = rt.learner.model
+        settings = self._settings(snap, model)
+        n = self._n_slots()
+        slot0 = align_down(now)
+        horizon_end = slot0 + n * SLOT_S + HOUR_S
+        t_meas = snap.outdoor.value if snap.outdoor.health == Health.OK else None
+        if weather is None:
+            weather = WeatherSeries(align_down(now, HOUR_S), (), (), (), (), True, "none", 0)
+        weather = extend_persistence(weather, horizon_end, t_meas if not weather.t_out else None)
+        slot_starts = [slot0 + i * SLOT_S for i in range(n)]
+        tariff = None
+        if rt.tariff.enabled and self.settings.get(SETTING_TARIFF_ACTIVE, True):
+            tariff = rt.tariff.context(slot_starts, now)
+        known = [v for v, est in zip(prices.total, prices.estimated, strict=True) if not est]
+        ref = p_ref(self.price_history, now, known)
+        self._plan_hw(now, prices, comfort, tariff, ref)
+        sim_rmse = model.metrics.rmse_dz if model.metrics is not None else 0.0
+        prev = ()
+        if self.last_plan is not None and self.last_plan.tier == ControlTier.MPC:
+            prev = tuple((s, b.offset) for b in self.last_plan.blocks for s in range(b.start, b.end, SLOT_S))
+        current = snap.output.value
+        minute = local_parts(now, tz)[0] % 60
+        caps_hint = self.last_plan.caps if self.last_plan is not None and minute >= 15 else None
+        return PlanInputs(
+            now=now, tz=tz, deadline_s=d.SOLVE_DEADLINE_S,
+            t_in=math.nan if t_in is None else t_in, t_in_sigma=sigma,
+            t_out_meas=t_meas, ts_now=ts_now, ts_now_kind=ts_kind,  # type: ignore[arg-type]
+            offset_now=float(current) if current is not None else float(settings.fallback_offset),
+            t_out_f_now=self._tf,
+            dm_now=snap.dm.value if snap.dm.health == Health.OK else None,
+            heater_kw_now=snap.aux.value if snap.aux.health == Health.OK else None,
+            hw_now=snap.hw_active is True,
+            t_adj_now=snap.adjacent.value if snap.adjacent.health == Health.OK else None,
+            prices=prices, weather=weather, comfort=comfort, model=model, settings=settings,
+            hw_share=tuple(model.hw_profile[local_parts(s, tz)[0] // 60] for s in slot_starts),
+            hw_blocks=self.hw_blocks, tariff=tariff,
+            lead_margin=lead_margins(n, self.fc_err.sigma, sim_rmse if math.isfinite(sim_rmse) else 0.0),
+            p_ref=ref, prev_plan_offsets=prev, caps_hint=caps_hint or None,
+        )  # fmt: skip
+
+    def _plan_hw(self, now: int, prices: PriceSeries, comfort: ComfortSchedule, tariff: TariffContext | None,
+                 ref: float) -> None:  # fmt: skip
+        """Select hot-water boosts at most once per hour and whenever the known prices change."""
+        o = self.options
+        if not o.get(CONF_HW_ENABLED) or not o.get(CONF_HW_OUTPUT_ENTITY):
+            self.hw_blocks = ()
+            return
+        key = (now // HOUR_S, prices.known_until)
+        if self._hw_planned == key:
+            return
+        self._hw_planned = key
+        settings = HwSettings(
+            enabled=True,
+            duration_min=int(o[CONF_HW_DURATION_MIN]),
+            kwh=float(o[CONF_HW_KWH]),
+            max_per_day=int(o[CONF_HW_MAX_PER_DAY]),
+            min_gap_h=float(o[CONF_HW_MIN_GAP_H]),
+            min_spread_rel=float(o[CONF_HW_MIN_SPREAD_PCT]) / 100.0,
+            respect_quiet=bool(o[CONF_HW_RESPECT_QUIET]),
+            avoid_tariff_groups=("day",) if o.get(CONF_HW_AVOID_TARIFF_DAY) else (),
+            start_below_c=float(o[CONF_HW_START_BELOW_C]) if o.get(CONF_HW_TEMP_ENTITY) else None,
+        )
+        self.hw_blocks = plan_boosts(prices, comfort, tariff, self.hass.config.time_zone, settings,
+                                     self.rt.hw.last_boost_ts, self.hw_blocks, ref, now)  # fmt: skip
+
+    # --- step 5: tier and plan --------------------------------------------------------------------------------
+
+    def _tier(
+        self, now: int, snap: InputSnapshot, inp: PlanInputs, weather: WeatherSeries | None
+    ) -> ControlTier:
+        """Degradation ladder."""
+        if self.override is not None:
+            if self.override[1] > now:
+                return ControlTier.OVERRIDE
+            self.override = None
+        if self._idle(now, inp):
+            return ControlTier.IDLE
+        indoor_known = math.isfinite(inp.t_in)
+        weather_ok = (
+            weather is not None and now - weather.fetched_at <= WEATHER_STALE_S + d.WX_PERSIST_MAX_H * HOUR_S
+        )
+        mpc = (
+            indoor_known
+            and inp.t_in_sigma <= INDOOR_MPC_SIGMA
+            and inp.prices.known_until - now >= d.PRICE_MIN_KNOWN_H * HOUR_S
+            and weather_ok
+            and snap.output.health == Health.OK
+            and math.isfinite(snap.output_min)
+            and math.isfinite(snap.output_max)
+            and not self.rt.writer.not_confirming
+        )
+        if mpc:
+            return ControlTier.MPC
+        outdoor_known = inp.t_out_meas is not None or weather_ok  # a days-old cached forecast is not known
+        if (indoor_known and inp.t_in_sigma <= INDOOR_RULE_SIGMA) or outdoor_known:
+            return ControlTier.RULE
+        return ControlTier.HOLD
+
+    def _idle(self, now: int, inp: PlanInputs) -> bool:
+        """24 h mean forecast above summer_idle_temp and the supply at ts_min for 6 h."""
+        if self._ts_min_since is None or now - self._ts_min_since < IDLE_SUPPLY_H * HOUR_S:
+            return False
+        w = inp.weather
+        temps = [v for i, v in enumerate(w.t_out) if now <= w.start + i * HOUR_S < now + 24 * HOUR_S]
+        temps = [v for v in temps if math.isfinite(v)]
+        return bool(temps) and sum(temps) / len(temps) > float(self.options[CONF_SUMMER_IDLE_TEMP])
+
+    async def _result(self, now: int, tier: ControlTier, inp: PlanInputs, warnings: list[str]
+                      ) -> tuple[PlanResult | None, ControlTier]:  # fmt: skip
+        if tier == ControlTier.RULE:
+            return plan(inp, ControlTier.RULE), tier
+        if tier != ControlTier.MPC:
+            return None, tier
+        result = await self._async_solve(now, inp, warnings)
+        if result is not None:
+            self.timing.append(result.solve_ms)
+            return result, tier
+        last = self.last_plan
+        reusable = last is not None and last.tier == ControlTier.MPC and now - last.created < PLAN_REUSE_S
+        if reusable and any(b.start <= now < b.end for b in last.blocks):
+            warnings.append("plan_reused")
+            return last, tier
+        return plan(inp, ControlTier.RULE), ControlTier.RULE
+
+    async def _async_solve(self, now: int, inp: PlanInputs, warnings: list[str]) -> PlanResult | None:
+        """MPC solve in the executor; never two at once. None when busy, timed out or abandoned."""
+        if self._solve is not None:
+            warnings.append("solve_busy")
+            return None
+        self._gen += 1
+        gen = self._gen
+        fut = self.hass.async_add_executor_job(plan, inp, ControlTier.MPC)
+        self._solve = (fut, now, gen)
+        try:
+            result = await asyncio.wait_for(asyncio.shield(fut), self.solve_timeout_s)
+        except TimeoutError:
+            warnings.append("solve_timeout")
+            fut.add_done_callback(partial(self._late_result, gen))
+            return None
+        if self._solve is not None and self._solve[2] == gen:
+            self._solve = None
+        return result if gen == self._gen else None
+
+    @callback
+    def _late_result(self, gen: int, fut: asyncio.Future) -> None:
+        """A timed-out solve finished: adopt it as the last plan unless it was abandoned (generation)."""
+        if self._solve is not None and self._solve[2] == gen:
+            self._solve = None
+        if gen != self._gen or fut.cancelled() or fut.exception() is not None:
+            return
+        self.last_plan = fut.result()
+
+    # --- step 6: guard ----------------------------------------------------------------------------------------
+
+    def _guard(self, now: int, snap: InputSnapshot, tier: ControlTier, inp: PlanInputs | None,
+               result: PlanResult | None) -> tuple[WriteDecision, int]:  # fmt: skip
+        rt, o = self.rt, self.options
+        fallback = int(o[CONF_FALLBACK_OFFSET])
+        current = rt.writer.current()
+        if inp is not None:
+            settings = inp.settings
+        else:
+            settings = self._settings(snap, rt.learner.model)
+        block = next((b for b in (result.blocks if result else ()) if b.start <= now < b.end), None)
+        if block is None and result is not None and result.blocks:
+            block = result.blocks[0]
+        base = (
+            block.base_offset if block is not None else (round(current) if current is not None else fallback)
+        )
+        if tier == ControlTier.OVERRIDE and self.override is not None:
+            requested = self.override[0]
+        elif tier == ControlTier.IDLE:
+            requested = round(current) if self._idle_written and current is not None else fallback
+            base = requested
+        elif tier in (ControlTier.MPC, ControlTier.RULE) and block is not None:
+            requested = block.offset
+        else:  # HOLD: never lower
+            requested = max(round(current), fallback) if current is not None else fallback
+            base = requested
+        model = rt.learner.model
+        cmf = self._comfort_now(inp, now)
+        t_in, sigma = (inp.t_in, inp.t_in_sigma) if inp is not None else rt.estimator.zone()
+        offsets = list(range(math.floor(snap.output_min), math.ceil(snap.output_max) + 1)) if (
+            math.isfinite(snap.output_min) and math.isfinite(snap.output_max)) else []  # fmt: skip
+        ts_pred: dict[int, float] = {}
+        if offsets and inp is not None and inp.t_out_f_now is not None:
+            bias = 0.0
+            if inp.ts_now is not None:
+                bias = bias_now(model.curve, inp.ts_now, inp.t_out_f_now, inp.offset_now)
+            row = supply(model.curve, [inp.t_out_f_now], offsets, bias, [0.0])[0]
+            ts_pred = {o_: float(v) for o_, v in zip(offsets, row, strict=True)}
+        last = rt.writer.last_write
+        ext = rt.writer.external
+        dm_ok = snap.dm.health == Health.OK
+        aux_ok = snap.aux.health == Health.OK
+        limits = rt.writer.limits(self._limits())
+        if not dm_ok:  # no DM guard: one step up per write
+            limits = replace(limits, up_per_write=1)
+        g = GuardInputs(
+            now=now, mode=self.mode, tier=tier, requested=int(requested), current=current,
+            output_available=snap.output.health == Health.OK, entity_min=snap.output_min,
+            entity_max=snap.output_max, entity_step=snap.output_step, settings=settings,
+            limits=limits, last_write_ts=last[0] if last else None,
+            last_write_value=last[1] if last else None, writes_last_24h=rt.writer.writes_last_24h(now),
+            ready_since=self._ready_since(), lockout_until=ext.lockout_until, external_hold_until=ext.hold_until,
+            override_value=self.override[0] if self.override else None, base_now=int(base),
+            t_in=t_in if t_in is not None and math.isfinite(t_in) else None,
+            t_in_sigma=sigma, floor_now=cmf[3],
+            dm=snap.dm.value if dm_ok else None, heater_start=model.dm.heater_start if dm_ok else None,
+            dm_guard_margin=float(o[CONF_DM_GUARD_MARGIN]),
+            heater_on=(snap.aux.value or 0.0) > d.HEATER_ON_AUX_KW if aux_ok else None, ts_pred_for=ts_pred,
+        )  # fmt: skip
+        return decide_write(g), int(requested)
+
+    def _ready_since(self) -> int | None:
+        """Output available 120 s, HA running 300 s and (live) the live start."""
+        avail = self.rt.writer.available_since
+        if avail is None or self._ha_started is None:
+            return None
+        ready = max(avail + d.OUTPUT_STABLE_S, self._ha_started + d.STARTUP_GRACE_S)
+        return max(ready, self._live_since) if self._live_since is not None else ready
+
+    def _comfort_now(self, inp: PlanInputs | None, now: int) -> tuple[float, float, float, float, bool]:
+        if inp is not None and inp.comfort.target:
+            c = inp.comfort
+            i = min(max((align_down(now) - c.start) // SLOT_S, 0), len(c.target) - 1)
+            return c.target[i], c.lower[i], c.upper[i], c.floor[i], bool(c.quiet[i])
+        s = self._comfort_settings()
+        return s.day_target, s.day_target - s.band_below, s.day_target + s.band_above, s.comfort_min, False
+
+    # --- step 10: bookkeeping ---------------------------------------------------------------------------------
+
+    def _record(self, now: int, tier: ControlTier, requested: int, written: int | None, dec: WriteDecision,
+                result: PlanResult | None, inp: PlanInputs | None, snap: InputSnapshot, price: float | None
+                ) -> DecisionRecord:  # fmt: skip
+        tier_reason = {
+            ControlTier.OVERRIDE: Reason.USER_OVERRIDE,
+            ControlTier.IDLE: Reason.SUMMER_IDLE,
+            ControlTier.HOLD: Reason.INPUTS_DEGRADED,
+        }
+        reason = result.reason if result is not None and tier in (ControlTier.MPC, ControlTier.RULE) else (
+            tier_reason.get(tier, Reason.HOLD_TARGET))  # fmt: skip
+        t_in, sigma = (inp.t_in, inp.t_in_sigma) if inp is not None else (None, math.inf)
+        return DecisionRecord(
+            ts=now, mode=self.mode, tier=tier, requested=requested, written=written,
+            current=self.rt.writer.current(), reason=reason, guard_reason=dec.reason,
+            t_in=t_in if t_in is not None and math.isfinite(t_in) else None, sigma=sigma,
+            target=self._comfort_now(inp, now)[0], price=price,
+            health={k: str(v) for k, v in snap.health().items()},
+            explanation=result.explanation if result is not None else "",
+        )  # fmt: skip
+
+    def _savings(
+        self, now: int, inp: PlanInputs | None, result: PlanResult | None, snap: InputSnapshot
+    ) -> None:
+        """Per finished quarter: plan vs baseline, actual vs baseline, K·h below the band."""
+        tz = self.hass.config.time_zone
+        t = datetime.fromtimestamp(now, zone(tz))
+        day, month = t.date().isoformat(), f"{t.year:04d}-{t.month:02d}"
+        acc = self.savings.setdefault("acc", {})
+        if self.savings.get("day") != day:
+            acc["day"] = dict.fromkeys(_SAVINGS_KEYS, 0.0)
+            self.savings["day"] = day
+        if self.savings.get("month") != month:
+            acc["month"] = dict.fromkeys(_SAVINGS_KEYS, 0.0)
+            self.savings["month"] = month
+        prev = self._q_prev
+        if prev is not None and align_down(prev[0].now) < align_down(now):
+            q_inp, offset, base = prev
+            row = next((r for r in self._recent_rows if r["t"] == align_down(q_inp.now)), None)
+            kw = row.get("p_hp_kw", math.nan) if row else math.nan
+            frac = (SLOT_S - q_inp.now % SLOT_S) / HOUR_S
+            try:
+                sv = quarter_savings(q_inp, offset, base, kw * frac if math.isfinite(kw) else None)
+            except (ValueError, IndexError, ZeroDivisionError) as err:
+                self._log_once("savings", f"Savings step failed: {err!r}")
+                sv = None
+            if sv is not None:
+                lower = q_inp.comfort.lower[0] if q_inp.comfort.lower else math.nan
+                below = max(0.0, lower - q_inp.t_in) * frac if math.isfinite(q_inp.t_in) else 0.0
+                for key, value in (*sv.items(), ("kh_below_actual", below)):
+                    if value is None or not math.isfinite(value):
+                        continue  # NaN would persist as null and poison the month (RULE with unknown indoor)
+                    for scope in ("day", "month"):
+                        acc[scope][key] = (acc[scope].get(key) or 0.0) + float(value)
+            self._q_prev = None
+        if self._q_prev is None and inp is not None and result is not None and result.blocks:
+            current = self.rt.writer.current()
+            self._q_prev = (inp, float(current) if current is not None else inp.offset_now,
+                            float(result.blocks[0].base_offset))  # fmt: skip
+
+    def _savings_view(self) -> dict[str, float]:
+        acc = self.savings.get("acc", {})
+        day, month = acc.get("day", {}), acc.get("month", {})
+        return {
+            "today": day.get("actual_vs_baseline") or 0.0,
+            "month": month.get("actual_vs_baseline") or 0.0,
+            "predicted_today": day.get("plan_vs_baseline") or 0.0,
+            "predicted_month": month.get("plan_vs_baseline") or 0.0,
+            "kh_below_actual_today": day.get("kh_below_actual") or 0.0,
+            "kh_below_baseline_today": day.get("kh_below_baseline") or 0.0,
+            "kh_below_actual_month": month.get("kh_below_actual") or 0.0,
+            "kh_below_baseline_month": month.get("kh_below_baseline") or 0.0,
+        }
+
+    def _sync_issues(self, now: int, snap: InputSnapshot, dec: WriteDecision, prices: PriceSeries | None,
+                     inp: PlanInputs | None) -> None:  # fmt: skip
+        """Create or clear the repair issues owned by the tick."""
+        hass, eid, rt = self.hass, self.rt.entry.entry_id, self.rt
+
+        def toggle(on: bool, create: Callable[[], None], delete: Callable[..., None]) -> None:
+            create() if on else delete(hass, eid)
+
+        toggle(
+            self.mode == Mode.LIVE and dec.reason == Reason.WRITE_BUDGET,
+            lambda: issues.create_write_budget_exhausted(hass, eid),
+            issues.delete_write_budget_exhausted,
+        )
+        if prices is not None:
+            self._short_since = (
+                (self._short_since or now)
+                if prices.known_until - now < d.PRICE_MIN_KNOWN_H * HOUR_S
+                else None
+            )
+            cet = datetime.fromtimestamp(now, zone(NORDPOOL_TZ))
+            after = (cet.hour, cet.minute) >= TOMORROW_CHECK_CET
+            tomorrow_missing = (
+                after and not self._prices_tomorrow(now) and prices.known_until - now < 12 * HOUR_S
+            )
+            short = self._short_since is not None and now - self._short_since > PRICES_SHORT_ISSUE_S
+            toggle(
+                short or tomorrow_missing,
+                lambda: issues.create_prices_unavailable(hass, eid),
+                issues.delete_prices_unavailable,
+            )
+        statuses = rt.chain.status
+        for role, st in statuses.items():
+            if st.ok:
+                self._fail_since.pop(role, None)
+            else:
+                self._fail_since.setdefault(role, now)
+        failing = any(now - t > PRICE_ERROR_ISSUE_S for t in self._fail_since.values())
+        toggle(
+            failing or self._disagreement(now),
+            lambda: issues.create_price_source_error(hass, eid),
+            issues.delete_price_source_error,
+        )
+        guess = any(
+            "assumed_mwh" in p.warnings for p in (rt.chain.primary, rt.chain.fallback) if p is not None
+        )
+        toggle(guess, lambda: issues.create_price_unit_guess(hass, eid), issues.delete_price_unit_guess)
+        self._grid_fee(now, snap)
+        wst = rt.weather.status
+        series = rt.weather.series()
+        age = now - series.fetched_at if series is not None else now - self._created
+        bad = (
+            wst.last_error.split(":", 1)[1].strip()
+            if (wst.last_error or "").startswith("bad_request:")
+            else None
+        )
+        if bad is not None or age > WEATHER_STALE_S + d.WX_PERSIST_MAX_H * HOUR_S:
+            issues.create_weather_unavailable(hass, eid, bad or "persistence")
+        else:
+            issues.delete_weather_unavailable(hass, eid)
+        indoor_cfg = bool(self.options.get(CONF_INDOOR_ENTITIES))
+        toggle(indoor_cfg and inp is not None and not math.isfinite(inp.t_in) and now - self._created > d.INDOOR_STALE_H * HOUR_S,
+               lambda: issues.create_indoor_stale(hass, eid), issues.delete_indoor_stale)  # fmt: skip
+        lrn = rt.learner.issues
+        toggle(
+            "model_rejected" in lrn,
+            lambda: issues.create_model_rejected(hass, eid, lrn["model_rejected"].get("reasons", "")),
+            issues.delete_model_rejected,
+        )
+        toggle(
+            "unexplained_supply_shift" in lrn,
+            lambda: issues.create_unexplained_supply_shift(hass, eid),
+            issues.delete_unexplained_supply_shift,
+        )
+        toggle(
+            "outdoor_sun_bias" in lrn,
+            lambda: issues.create_outdoor_sun_bias(hass, eid),
+            issues.delete_outdoor_sun_bias,
+        )
+        hw_stale = bool(self.options.get(CONF_HW_ENABLED)) and snap.hw_temp.health not in (
+            Health.OK,
+            Health.NOT_CONFIGURED,
+        )
+        toggle(
+            hw_stale,
+            lambda: issues.create_hot_water_temp_stale(hass, eid),
+            issues.delete_hot_water_temp_stale,
+        )
+        missing = snap.missing and now - self._created > CONFIG_MISSING_S
+        toggle(bool(missing), lambda: issues.create_config_entity_missing(hass, eid, snap.missing[0]),
+               issues.delete_config_entity_missing)  # fmt: skip
+
+    def _disagreement(self, now: int) -> bool:
+        """Primary and fallback totals disagree by > 0.02/kWh (median) for 24 h; checked hourly."""
+        chain = self.rt.chain
+        if chain.fallback is None:
+            return False
+        primary, kind, fallback, fb_kind = chain.raw()
+        diff = source_disagreement(primary, fallback, kind, fb_kind, price_model_from_options(self.options),
+                                   self.hass.config.time_zone, now, int(self.options[CONF_HORIZON_H]))  # fmt: skip
+        if diff is None or diff <= DISAGREE_TOL:
+            self._disagree_since = None
+            return False
+        self._disagree_since = self._disagree_since or now
+        return now - self._disagree_since >= DISAGREE_HOLD_S
+
+    def _grid_fee(self, now: int, snap: InputSnapshot) -> None:
+        """Hourly grid_fee_entity validation."""
+        if snap.grid_fee is None or now // HOUR_S == self._grid_hour:
+            return
+        self._grid_hour = now // HOUR_S
+        expected = grid_entity_expected(now, self.hass.config.time_zone, price_model_from_options(self.options),
+                                        bool(self.options.get(CONF_GRID_FEE_ENTITY_INCLUDES_TAX)))  # fmt: skip
+        if self.grid_check.observe(now, snap.grid_fee, expected):
+            issues.create_grid_fee_mismatch(self.hass, self.rt.entry.entry_id)
+        else:
+            issues.delete_grid_fee_mismatch(self.hass, self.rt.entry.entry_id)
+
+    def _prices_tomorrow(self, now: int) -> bool:
+        """Real (not estimated) prices reach the end of tomorrow, whatever the planning horizon."""
+        primary, _, fallback, _ = self.rt.chain.raw()
+        if not primary and not fallback:
+            return False
+        tz = self.hass.config.time_zone
+        tomorrow = (datetime.fromtimestamp(now, zone(tz)) + timedelta(days=1)).date()
+        return max(p.end for p in (*primary, *fallback)) >= day_bounds(tomorrow, tz)[1]
+
+    def _status(self, now: int, tier: ControlTier) -> str:
+        if self.stalled:
+            return "stalled"
+        if self.mode == Mode.OFF:
+            return "off"
+        lockout = self.rt.writer.external.lockout_until
+        if self.mode == Mode.LIVE and lockout is not None and lockout > now:
+            return "lockout"
+        if tier in (ControlTier.OVERRIDE, ControlTier.IDLE, ControlTier.HOLD):
+            return str(tier)
+        return f"{self.mode}_{tier}"
+
+    def _state(self, now: int, snap: InputSnapshot, tier: ControlTier, result: PlanResult | None,
+               decision: WriteDecision | None, record: DecisionRecord, warnings: tuple[str, ...],
+               prices: PriceSeries | None, comfort: ComfortSchedule | None, inp: PlanInputs | None = None) -> PlannerState:  # fmt: skip
+        rt = self.rt
+        t_in, sigma = rt.estimator.zone()
+        hw_next = next((b for b in self.hw_blocks if b.end > now), None)
+        quiet_notes = sanitize(self._comfort_settings())[1]  # quiet-time fallbacks
+        return PlannerState(
+            now=now, mode=self.mode, tier=tier, plan=result, decision=decision, record=record,
+            health=snap.health(), t_in=t_in, t_in_sigma=sigma, comfort_now=self._comfort_now(inp, now),
+            price_now=self._price_at(prices, now) if prices is not None else None,
+            price_status=rt.chain.status, weather_status=rt.weather.status, model=rt.learner.model,
+            peaks=rt.tariff.state, hw_next=hw_next, override=self.override, external=rt.writer.external,
+            last_write=rt.writer.last_write, heartbeat=now, savings=self._savings_view(),
+            prices_tomorrow=self._prices_tomorrow(now), status=self._status(now, tier),
+            would_write=decision.value if decision is not None and self.mode == Mode.SHADOW else None,
+            warnings=tuple(dict.fromkeys((*warnings, *(result.warnings if result else ()), *quiet_notes))),
+            prices=prices, p_ref=inp.p_ref if inp is not None else None, comfort=comfort,
+            estimator=rt.estimator.state, inputs=snap, hw_blocks=self.hw_blocks, hw=rt.hw.as_dict(),
+            writes_24h=rt.writer.writes_last_24h(now),
+            tariff_rates={g.name: g.rate for g in rt.tariff.spec.groups} if rt.tariff.spec else {},
+            settings=dict(self.settings), regime_breaks=tuple(rt.learner.regime_breaks),
+        )  # fmt: skip
+
+    def initial_state(self) -> PlannerState:
+        """State shown before the first tick (entities exist from setup on)."""
+        now = now_ts()
+        snap = self.rt.inputs.read(now)
+        record = DecisionRecord(
+            ts=now, mode=self.mode, tier=ControlTier.IDLE, requested=0, written=None,
+            current=self.rt.writer.current(), reason=Reason.STARTUP_GRACE, guard_reason=Reason.STARTUP_GRACE,
+            t_in=None, sigma=math.inf, target=float(self.settings[SETTING_COMFORT_TARGET]), price=None,
+            health={k: str(v) for k, v in snap.health().items()}, explanation="",
+        )  # fmt: skip
+        state = self._state(now, snap, ControlTier.IDLE, self.last_plan, None, record, (), None, None)
+        return replace(
+            state, heartbeat=self._last_done or 0, status="off" if self.mode == Mode.OFF else "hold"
+        )
+
+    # --- watchdog ---------------------------------------------------------------------------------------------
+
+    async def _on_watchdog(self, _now: datetime) -> None:
+        await self.async_watchdog()
+
+    async def async_watchdog(self) -> None:
+        """Every 5 min: abandon a solve older than 60 s; a tick older than 40 min means stalled."""
+        now = now_ts()
+        if self._solve is not None and now - self._solve[1] > SOLVE_ABANDON_S:
+            _LOGGER.warning("Abandoning a solve running for %d s", now - self._solve[1])
+            self._gen += 1
+            self._solve = None
+        last = self._last_done or self._created
+        if now - last <= d.STALL_S or self.mode == Mode.OFF:
+            return
+        rt = self.rt
+        if not self.stalled:
+            _LOGGER.error("Planner stalled: no completed tick for %d min", (now - last) // 60)
+        self.stalled = True
+        issues.create_planner_stalled(self.hass, rt.entry.entry_id)
+        fallback = int(self.options[CONF_FALLBACK_OFFSET])
+        current = rt.writer.current()
+        if self.mode == Mode.LIVE and current is not None and current < fallback:
+            await rt.writer.async_release(fallback, Reason.RELEASE_FALLBACK, d.WRITE_TIMEOUT_S)
+        if self.data is not None:
+            self.async_set_updated_data(replace(self.data, tier=ControlTier.HOLD, status="stalled"))
+
+    # --- misc -------------------------------------------------------------------------------------------------
+
+    def _log_once(self, key: str, message: str, exc: BaseException | None = None) -> None:
+        """Log at most once per hour per key."""
+        now = now_ts()
+        if now - self._log_ts.get(key, -LOG_EVERY_S) >= LOG_EVERY_S:
+            self._log_ts[key] = now
+            _LOGGER.warning(message, exc_info=exc)
+
+    @callback
+    def on_indoor_report(self, entity_id: str, ts: int, value: float) -> None:
+        """A real indoor report: update the estimator, replan on a large innovation."""
+        est = self.rt.estimator
+        est.report(entity_id, ts, value)
+        q = next((s.q for s in est.state.sensors if s.entity_id == entity_id), d.EST_Q_PRIOR)
+        last = est.last_innovation
+        if last is not None and last[0] == ts and abs(last[1]) > max(REPLAN_INNOVATION_K, q):
+            self.request_replan("indoor")
+
+    @callback
+    def on_model_update(self) -> None:
+        """After a fit or reset: quantisation to the estimator, persist, replan."""
+        rt = self.rt
+        reports = rt.learner.reports
+        quant = reports[-1].get("quantisation") if reports else None
+        stale_h = float(self.options.get(CONF_INDOOR_STALE_H) or d.INDOOR_STALE_H)
+        for eid, values in (quant or {}).items():
+            q, q_r, interval_h = (float(v) for v in values[:3])
+            rt.estimator.set_quantisation(eid, q, q_r)
+            interval = interval_h if math.isfinite(interval_h) else 0.0
+            rt.estimator.set_stale(eid, max(stale_h, 3 * interval) * HOUR_S)
+        self.async_schedule_save()
+        rt.async_schedule_history_save(soon=True)
+        self.request_replan("model")

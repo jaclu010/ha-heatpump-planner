@@ -1,0 +1,479 @@
+"""Sensors: status, plan, comfort, prices, savings, model, tariff peaks, hot water, heartbeat."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import Any
+
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
+    SensorStateClass,
+)
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfPower, UnitOfTemperature
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONF_HW_OUTPUT_ENTITY,
+    CONF_NORDPOOL_CURRENCY,
+    CONF_RADIATION_SOURCE,
+    CONF_WEATHER_SOURCE,
+    SETTING_MAX_AUTHORITY,
+)
+from .coordinator import PlannerCoordinator, PlannerState
+from .core.tariff import free_cap, group_for
+from .core.timegrid import zone
+from .core.trust import authority
+from .core.types import HOUR_S, SLOT_S, Mode, Reason, TariffGroup
+from .entity import PlannerEntity
+from .runtime import HeatpumpPlannerConfigEntry
+
+ATTRIBUTION = "Weather data by Open-Meteo.com"
+STATUS_STATES = [
+    "off",
+    "shadow_mpc",
+    "shadow_rule",
+    "live_mpc",
+    "live_rule",
+    "hold",
+    "idle",
+    "override",
+    "lockout",
+    "stalled",
+]
+LAST_RECORDS = 8
+
+type Getter = Callable[[PlannerState, PlannerCoordinator], Any]
+
+
+def _num(value: float | None, nd: int = 3) -> float | None:
+    return None if value is None or not math.isfinite(value) else round(float(value), nd)
+
+
+def _iso(ts: int | None) -> str | None:
+    return dt_util.utc_from_timestamp(ts).isoformat() if ts else None
+
+
+def _dt(ts: int | None) -> datetime | None:
+    return dt_util.utc_from_timestamp(ts) if ts else None
+
+
+def _slot(start: int, n: int, now: int) -> int | None:
+    i = (now - now % SLOT_S - start) // SLOT_S
+    return i if 0 <= i < n else None
+
+
+# --- attribute builders ---------------------------------------------------------------------------------------
+
+
+def _status_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    auth = s.plan.authority if s.plan else authority(s.model.trust, int(c.settings[SETTING_MAX_AUTHORITY]))
+    records = list(c.records)[-LAST_RECORDS:]
+    return {
+        "tier": str(s.tier),
+        "trust": s.model.trust.name.lower(),
+        "authority": auth,
+        "guard_reason": str(s.decision.reason) if s.decision else None,
+        "would_write": s.would_write,
+        "health": {k: str(v) for k, v in s.health.items()},
+        "last_records": [
+            {
+                "ts": _iso(r.ts),
+                "mode": str(r.mode),
+                "tier": str(r.tier),
+                "requested": r.requested,
+                "written": r.written,
+                "current": r.current,
+                "reason": str(r.reason),
+                "guard_reason": str(r.guard_reason),
+                "t_in": _num(r.t_in, 2),
+                "price": _num(r.price, 4),
+            }
+            for r in reversed(records)
+        ],
+        "warnings": list(s.warnings),
+    }
+
+
+def _offset_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    p = s.plan
+    blocks = p.blocks if p else ()
+    change = next((b.start for b in blocks if b.offset != blocks[0].offset), None) if blocks else None
+    return {
+        "base_offset": blocks[0].base_offset if blocks else None,
+        "neutral": _num(p.neutral_offset, 2) if p else None,
+        "observed_offset": s.external.observed_offset,
+        "next_change": _iso(change),
+        "plan": [
+            {
+                "start": _iso(b.start),
+                "offset": b.offset,
+                "base": b.base_offset,
+                "ts": _num(b.ts, 1),
+                "t_in_end": _num(b.t_in_end, 2),
+                "kwh": _num(b.e_kwh),
+                "heater_kwh": _num(b.heater_kwh),
+                "dm_end": _num(b.dm_end, 0),
+                "price": _num(b.price, 4),
+                "est": b.price_estimated,
+                "target": _num(b.target, 2),
+                "lower": _num(b.lower, 2),
+                "quiet": b.quiet,
+                "hw": b.hw,
+                "reason": str(b.reason),
+            }
+            for b in blocks
+        ],
+        "trajectory": [[_iso(t), _num(v, 2)] for t, v in p.trajectory] if p else [],
+    }
+
+
+def _indoor_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    est = {e.entity_id: e for e in s.estimator.sensors} if s.estimator else {}
+    sensors = {}
+    for r in s.inputs.indoor if s.inputs else ():
+        e = est.get(r.entity_id or "")
+        sensors[r.entity_id] = {
+            "value": r.value,
+            "age": _num(r.age_s, 0),
+            "health": str(r.health),
+            "q": _num(e.q) if e else None,
+            "q_r": _num(e.q_r) if e else None,
+        }
+    return {
+        "sigma": _num(s.t_in_sigma),
+        "d": _num(s.estimator.d, 4) if s.estimator else None,
+        "sensors": sensors,
+    }
+
+
+def _target_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    _, lower, upper, floor, quiet = s.comfort_now
+    return {"lower": _num(lower, 2), "upper": _num(upper, 2), "floor": _num(floor, 2), "quiet": quiet}
+
+
+def _price_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    pr = s.prices
+    i = _slot(pr.start, len(pr.total), s.now) if pr else None
+    return {
+        "spot": _num(pr.spot[i], 4) if pr and i is not None else None,
+        "known_until": _iso(pr.known_until) if pr else None,
+        "source": pr.source[i] if pr and i is not None else None,
+        "p_ref": _num(s.p_ref, 4),
+        "prices": [
+            {
+                "start": _iso(pr.start + k * SLOT_S),
+                "total": _num(t, 4),
+                "spot": _num(pr.spot[k], 4),
+                "est": pr.estimated[k],
+                "src": pr.source[k],
+            }
+            for k, t in enumerate(pr.total)
+        ]
+        if pr
+        else [],
+    }
+
+
+def _expected_savings(s: PlannerState, c: PlannerCoordinator) -> float | None:
+    return _num(s.plan.baseline_cost_24h - s.plan.expected_cost_24h, 2) if s.plan else None
+
+
+def _expected_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    p = s.plan
+    return {
+        "expected_cost_24h": _num(p.expected_cost_24h, 2) if p else None,
+        "baseline_cost_24h": _num(p.baseline_cost_24h, 2) if p else None,
+        "comfort_cost": _num(p.comfort_cost, 2) if p else None,
+        "heater_kwh": _num(p.heater_kwh, 2) if p else None,
+    }
+
+
+def _savings_attrs(scope: str) -> Getter:
+    def attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+        sv = s.savings
+        return {
+            f"predicted_{scope}": _num(sv.get(f"predicted_{scope}"), 2),
+            "kh_below_actual": _num(sv.get(f"kh_below_actual_{scope}"), 2),
+            "kh_below_baseline": _num(sv.get(f"kh_below_baseline_{scope}"), 2),
+            "estimate": True,
+        }
+
+    return attrs
+
+
+def _model_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    m = s.model
+    h, cu, el = m.house, m.curve, m.elec
+    return {
+        "trust": m.trust.name.lower(),
+        "source": m.source,
+        **{k: _num(getattr(h, k), 5) for k in ("a", "b", "c", "d", "w", "e")},
+        "tau_h": _num(1.0 / (h.a + h.b), 1) if h.a + h.b > 0 else None,
+        "curve": {
+            "beta0": _num(cu.beta0, 2),
+            "s": _num(cu.s),
+            "g": _num(cu.g),
+            "tau_f": _num(cu.tau_f_h, 1),
+            "ts_min": _num(cu.ts_min, 1),
+            "bias_tau_h": _num(cu.bias_tau_h, 1),
+            "prior_only": cu.prior_only,
+        },
+        "elec": {
+            "k_e": _num(el.k_e, 4),
+            "u_cap_ref": _num(el.u_cap_ref, 2),
+            "cap_factor": [_num(f, 2) for f in el.cap_factor],
+            "eta": _num(el.eta),
+        },
+        "dm": {
+            "enabled": m.dm.enabled,
+            "heater_start": _num(m.dm.heater_start, 0),
+            "heater_hyst": _num(m.dm.heater_hyst, 0),
+        },
+        "metrics": {
+            k: (_num(v, 4) if isinstance(v, float) else v)
+            for k, v in asdict(m.metrics).items()
+            if k != "rejected"
+        }
+        if m.metrics
+        else None,
+        "fitted_at": _iso(m.fitted_at),
+        "rejections": list(m.metrics.rejected) if m.metrics else [],
+        "regime_breaks": [[_iso(ts), note, src] for ts, note, src in s.regime_breaks],
+    }
+
+
+def _hw_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    return {
+        "blocks": [
+            {"start": _iso(b.start), "end": _iso(b.end), "kwh": _num(b.kwh, 2), "locked": b.locked}
+            for b in s.hw_blocks
+        ],
+        "last_boost": _iso(s.hw.get("last_boost_ts")),
+        "skipped_reason": s.hw.get("skipped_reason"),
+    }
+
+
+def _last_write_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    reason = next((r.guard_reason for r in reversed(c.records) if r.written is not None), None)
+    return {
+        "value": s.last_write[1] if s.last_write else None,
+        "reason": str(reason) if reason else None,
+        "writes_24h": s.writes_24h,
+    }
+
+
+# --- descriptions ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, kw_only=True)
+class PlannerSensorDescription(SensorEntityDescription):
+    value: Getter
+    attrs: Getter = lambda s, c: {}
+    weather: bool = False  # derived from the weather forecast (carries the Open-Meteo attribution)
+    currency: str | None = None  # "unit" (currency) or "per_kwh" (currency/kWh)
+
+
+TEMP = {
+    "native_unit_of_measurement": UnitOfTemperature.CELSIUS,
+    "device_class": SensorDeviceClass.TEMPERATURE,
+    "state_class": SensorStateClass.MEASUREMENT,
+}
+MONEY_TOTAL = {
+    "currency": "unit",
+    "device_class": SensorDeviceClass.MONETARY,
+    "state_class": SensorStateClass.TOTAL,
+}
+
+SENSORS: tuple[PlannerSensorDescription, ...] = (
+    PlannerSensorDescription(
+        key="status",
+        device_class=SensorDeviceClass.ENUM,
+        options=STATUS_STATES,
+        value=lambda s, c: s.status,
+        attrs=_status_attrs,
+    ),
+    PlannerSensorDescription(
+        key="requested_offset",
+        state_class=SensorStateClass.MEASUREMENT,
+        weather=True,
+        value=lambda s, c: None if s.mode == Mode.OFF else s.record.requested,
+        attrs=_offset_attrs,
+    ),
+    PlannerSensorDescription(
+        key="reason",
+        device_class=SensorDeviceClass.ENUM,
+        options=[str(r) for r in Reason],
+        weather=True,
+        value=lambda s, c: str(s.record.reason),
+        attrs=lambda s, c: {"explanation": s.record.explanation},
+    ),
+    PlannerSensorDescription(
+        key="indoor_estimate",
+        suggested_display_precision=1,
+        **TEMP,
+        value=lambda s, c: _num(s.t_in, 2),
+        attrs=_indoor_attrs,
+    ),
+    PlannerSensorDescription(
+        key="effective_target",
+        suggested_display_precision=1,
+        **TEMP,
+        value=lambda s, c: _num(s.comfort_now[0], 2),
+        attrs=_target_attrs,
+    ),
+    PlannerSensorDescription(
+        key="price_now",
+        currency="per_kwh",
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=3,
+        value=lambda s, c: _num(s.price_now, 4),
+        attrs=_price_attrs,
+    ),
+    PlannerSensorDescription(
+        key="expected_savings_24h",
+        currency="unit",
+        device_class=SensorDeviceClass.MONETARY,
+        weather=True,
+        suggested_display_precision=2,
+        value=_expected_savings,
+        attrs=_expected_attrs,
+    ),
+    PlannerSensorDescription(
+        key="savings_today",
+        suggested_display_precision=2,
+        **MONEY_TOTAL,
+        value=lambda s, c: _num(s.savings.get("today"), 2),
+        attrs=_savings_attrs("today"),
+    ),
+    PlannerSensorDescription(
+        key="savings_month",
+        suggested_display_precision=2,
+        **MONEY_TOTAL,
+        value=lambda s, c: _num(s.savings.get("month"), 2),
+        attrs=_savings_attrs("month"),
+    ),
+    PlannerSensorDescription(
+        key="model_confidence",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value=lambda s, c: _num(s.model.confidence * 100, 1),
+        attrs=_model_attrs,
+    ),
+    PlannerSensorDescription(
+        key="last_write",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value=lambda s, c: _dt(s.last_write[0]) if s.last_write else None,
+        attrs=_last_write_attrs,
+    ),
+    PlannerSensorDescription(
+        key="heartbeat",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value=lambda s, c: _dt(s.heartbeat),
+    ),
+)
+
+HOT_WATER_SENSOR = PlannerSensorDescription(
+    key="next_hot_water_boost",
+    device_class=SensorDeviceClass.TIMESTAMP,
+    value=lambda s, c: _dt(s.hw_next.start) if s.hw_next else None,
+    attrs=_hw_attrs,
+)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: HeatpumpPlannerConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    rt = entry.runtime_data
+    coordinator = rt.coordinator
+    entities: list[SensorEntity] = [PlannerSensor(coordinator, desc) for desc in SENSORS]
+    if rt.tariff.spec is not None:
+        entities += [MonthPeakSensor(coordinator, g) for g in rt.tariff.spec.groups]
+    if rt.options.get(CONF_HW_OUTPUT_ENTITY):
+        entities.append(PlannerSensor(coordinator, HOT_WATER_SENSOR))
+    async_add_entities(entities)
+
+
+def _uses_open_meteo(options: dict[str, Any]) -> bool:
+    return options.get(CONF_WEATHER_SOURCE) != "entity" or options.get(CONF_RADIATION_SOURCE) == "open_meteo"
+
+
+class PlannerSensor(PlannerEntity, SensorEntity):
+    """A sensor reading one value (and its attributes) from PlannerState."""
+
+    entity_description: PlannerSensorDescription
+    _unrecorded_attributes = frozenset({"health", "last_records", "plan", "trajectory", "prices", "blocks"})
+
+    def __init__(self, coordinator: PlannerCoordinator, description: PlannerSensorDescription) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+        currency = coordinator.options.get(CONF_NORDPOOL_CURRENCY) or coordinator.hass.config.currency
+        if description.currency == "unit":
+            self._attr_native_unit_of_measurement = currency
+        elif description.currency == "per_kwh":
+            self._attr_native_unit_of_measurement = f"{currency}/kWh"
+        if description.weather and _uses_open_meteo(coordinator.options):
+            self._attr_attribution = ATTRIBUTION
+
+    @property
+    def native_value(self) -> Any:
+        return self.entity_description.value(self.coordinator.data, self.coordinator)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self.entity_description.attrs(self.coordinator.data, self.coordinator)
+
+    @property
+    def last_reset(self) -> datetime | None:
+        """Savings restart at local midnight / the 1st of the month."""
+        key = self.entity_description.key
+        if key not in ("savings_today", "savings_month"):
+            return None
+        local = datetime.fromtimestamp(self.coordinator.data.now, zone(self.hass.config.time_zone))
+        start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        return start.replace(day=1) if key == "savings_month" else start
+
+
+class MonthPeakSensor(PlannerEntity, SensorEntity):
+    """Free level of one tariff group this billing period (weighted kW)."""
+
+    _attr_native_unit_of_measurement = UnitOfPower.KILO_WATT
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, coordinator: PlannerCoordinator, group: TariffGroup) -> None:
+        super().__init__(coordinator, f"month_peak_{group.name}")
+        self._tariff_group = group
+
+    @property
+    def native_value(self) -> float | None:
+        peaks = self.coordinator.data.peaks
+        return _num(free_cap(peaks, self._tariff_group), 3) if peaks else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        s, name = self.coordinator.data, self._tariff_group.name
+        spec, tz = self.coordinator.rt.tariff.spec, self.hass.config.time_zone
+        planned = [
+            self._tariff_group.weight * (b.e_kwh + b.heater_kwh) * HOUR_S / (b.end - b.start)
+            for b in (s.plan.blocks if s.plan else ())
+            if spec is not None and b.end > b.start and (g := group_for(b.start, tz, spec)) and g.name == name
+        ]
+        return {
+            "peaks": [[_iso(ts), _num(kw)] for ts, kw in (s.peaks.peaks.get(name, ()) if s.peaks else ())],
+            "rate": s.tariff_rates.get(name),
+            "planned_peak": _num(max(planned), 3) if planned else None,
+            "cap_used": _num(s.plan.caps.get(name), 3) if s.plan else None,
+        }

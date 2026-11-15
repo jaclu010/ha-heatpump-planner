@@ -1,0 +1,91 @@
+{
+  "entity": {
+    "sensor": {
+      "status": {
+        "default": "mdi:heat-pump-outline",
+        "state": {
+          "off": "mdi:power-off",
+          "shadow_mpc": "mdi:eye-outline",
+          "shadow_rule": "mdi:eye-outline",
+          "live_mpc": "mdi:chart-timeline-variant",
+          "live_rule": "mdi:format-list-checks",
+          "hold": "mdi:pause-circle-outline",
+          "idle": "mdi:weather-sunny",
+          "override": "mdi:hand-back-right-outline",
+          "lockout": "mdi:lock-alert-outline",
+          "stalled": "mdi:alert-octagon-outline"
+        }
+      },
+      "requested_offset": { "default": "mdi:tune-vertical" },
+      "reason": { "default": "mdi:comment-question-outline" },
+      "indoor_estimate": { "default": "mdi:home-thermometer-outline" },
+      "effective_target": { "default": "mdi:thermometer-check" },
+      "price_now": { "default": "mdi:cash-clock" },
+      "expected_savings_24h": { "default": "mdi:piggy-bank-outline" },
+      "savings_today": { "default": "mdi:piggy-bank-outline" },
+      "savings_month": { "default": "mdi:piggy-bank" },
+      "model_confidence": { "default": "mdi:brain" },
+      "month_peak_day": { "default": "mdi:transmission-tower-export" },
+      "month_peak_night": { "default": "mdi:transmission-tower-export" },
+      "next_hot_water_boost": { "default": "mdi:water-boiler" },
+      "last_write": { "default": "mdi:pencil-clock-outline" },
+      "heartbeat": { "default": "mdi:heart-pulse" }
+    },
+    "binary_sensor": {
+      "quiet_night_active": {
+        "default": "mdi:weather-night",
+        "state": { "off": "mdi:weather-sunset-up" }
+      },
+      "external_override": { "default": "mdi:account-alert-outline" },
+      "input_problem": { "default": "mdi:alert-circle-outline" },
+      "prices_tomorrow": {
+        "default": "mdi:calendar-clock",
+        "state": { "off": "mdi:calendar-question" }
+      }
+    },
+    "select": {
+      "mode": {
+        "default": "mdi:power-settings",
+        "state": { "off": "mdi:power-off", "shadow": "mdi:eye-outline", "live": "mdi:play-circle-outline" }
+      }
+    },
+    "number": {
+      "comfort_target": { "default": "mdi:thermometer" },
+      "comfort_min": { "default": "mdi:thermometer-low" },
+      "flexibility": { "default": "mdi:scale-balance" },
+      "max_authority": { "default": "mdi:arrow-expand-vertical" },
+      "quiet_setback": { "default": "mdi:thermometer-minus" },
+      "quiet_floor": { "default": "mdi:thermometer-alert" }
+    },
+    "switch": {
+      "quiet_night": {
+        "default": "mdi:weather-night",
+        "state": { "off": "mdi:weather-sunny" }
+      },
+      "quiet_no_boost": { "default": "mdi:volume-off" },
+      "hw_boost_enabled": { "default": "mdi:water-boiler" },
+      "tariff_active": { "default": "mdi:transmission-tower" }
+    },
+    "time": {
+      "quiet_start": { "default": "mdi:weather-night" },
+      "quiet_end_weekday": { "default": "mdi:weather-sunset-up" },
+      "quiet_end_weekend": { "default": "mdi:weather-sunset-up" }
+    },
+    "button": {
+      "replan": { "default": "mdi:refresh" },
+      "refit_model": { "default": "mdi:brain" },
+      "resume": { "default": "mdi:lock-open-variant-outline" }
+    }
+  },
+  "services": {
+    "replan": { "service": "mdi:refresh" },
+    "refit_model": { "service": "mdi:brain" },
+    "reset_model": { "service": "mdi:restore" },
+    "add_regime_break": { "service": "mdi:timeline-plus-outline" },
+    "remove_regime_break": { "service": "mdi:timeline-remove-outline" },
+    "set_override": { "service": "mdi:hand-back-right-outline" },
+    "clear_override": { "service": "mdi:hand-back-right-off-outline" },
+    "boost_hot_water": { "service": "mdi:water-boiler" },
+    "get_plan": { "service": "mdi:chart-timeline-variant" }
+  }
+}

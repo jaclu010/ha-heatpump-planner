@@ -1,0 +1,222 @@
+"""Policies compared in the simulation: constant, nibepi_levels, planner, planner_oracle."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import numpy as np
+
+from custom_components.heatpump_planner.core import defaults as d
+from custom_components.heatpump_planner.core.curve import bias_now, supply
+from custom_components.heatpump_planner.core.guard import decide_write
+from custom_components.heatpump_planner.core.planner import plan
+from custom_components.heatpump_planner.core.types import (
+    ControlTier,
+    GuardInputs,
+    Mode,
+    ModelFit,
+    PlanInputs,
+    PlannerSettings,
+    PlanResult,
+    WriteLimits,
+)
+
+from .world import SLOT_S, TZ, World, matched_fit
+
+P_GAIN = 1.0  # baseline P-term: steps per K below target
+OFFSETS = range(-10, 11)  # the pump's entity range (the planner's own range is narrower)
+LIMITS = WriteLimits(
+    min_interval_s=d.MIN_WRITE_INTERVAL_S, emergency_interval_s=d.EMERGENCY_INTERVAL_S,
+    up_per_write=d.UP_PER_WRITE, down_per_write=d.DOWN_PER_WRITE, daily_budget=d.DAILY_WRITE_BUDGET,
+    startup_grace_s=d.STARTUP_GRACE_S, external_hold_s=d.EXTERNAL_HOLD_S, user_hold_s=d.USER_HOLD_S,
+)  # fmt: skip
+
+try:  # the production estimator and nowcast when present
+    from custom_components.heatpump_planner.core.estimator import IndoorEstimator, StepDrivers
+except ImportError:  # pragma: no cover - optional
+    IndoorEstimator = StepDrivers = None
+try:
+    from custom_components.heatpump_planner.core.nowcast import NowcastState, correct, lead_margins
+except ImportError:  # pragma: no cover - optional
+    NowcastState = correct = lead_margins = None
+
+
+@dataclass
+class Snapshot:
+    now: int
+    t_rep: float  # last reported (quantised) indoor value
+    t_true: float  # air temperature (oracle only)
+    bt1: float  # measured outdoor incl. sun bias
+    t_out: float  # true outdoor (oracle only)
+    ghi: float
+    ts_calc: float
+    offset: int
+    dm: float
+    heater_kw: float
+    hw: bool
+    tf_pump: float  # the pump's own outdoor filter (oracle only)
+
+
+@dataclass
+class TickRecord:
+    ts: int
+    requested: int
+    base: int
+    quiet: bool
+    reason: str
+    solve_ms: float
+    tier: str
+
+
+def _p_term(target: float, t: float) -> int:
+    return int(np.clip(round(P_GAIN * (target - t)), -2, 2))
+
+
+class Constant:
+    """Well-tuned curve: the true neutral offset for the current weather plus a P-term on the reported indoor."""
+
+    name = "constant"
+
+    def __init__(self, world: World, neutral: Callable[[float, float, float, int], float]) -> None:
+        self.world, self.neutral = world, neutral
+        self.records: list[TickRecord] = []
+
+    def base(self, s: Snapshot) -> float:
+        _, wind, _ = self.world.wx.at(s.now)
+        hour = datetime.fromtimestamp(s.now, ZoneInfo(TZ)).hour
+        return self.neutral(s.t_out, self.world.sc.target, wind, hour)
+
+    def decide(self, s: Snapshot) -> int:
+        return int(np.clip(round(self.base(s) + _p_term(self.world.sc.target, s.t_rep)), -3, 3))
+
+
+class NibepiLevels(Constant):
+    """nibepi-style price levels by daily tertiles (+2 / 0 / −3, −4 in the top sixth) plus the P-term."""
+
+    name = "nibepi_levels"
+
+    def decide(self, s: Snapshot) -> int:
+        day0 = s.now - (s.now - self.world.start) % 86400
+        day = [self.world.price_at(day0 + i * SLOT_S) for i in range(96)]
+        rank = float(np.mean(np.array(day) < self.world.price_at(s.now)))
+        level = 2 if rank < 1 / 3 else 0 if rank < 2 / 3 else -3 if rank < 5 / 6 else -4
+        return int(np.clip(round(self.base(s) + level + _p_term(self.world.sc.target, s.t_rep)), -4, 3))
+
+
+class Planner:
+    """Production plan() on what the integration would see: estimator, forecasts, known prices."""
+
+    def __init__(self, world: World, oracle: bool, t_start: float, drivers: Callable[[int], object],
+                 fit: ModelFit | None = None) -> None:  # fmt: skip
+        self.world, self.oracle = world, oracle
+        self.name = "planner_oracle" if oracle else "planner"
+        sc = world.sc
+        self.fit: ModelFit = fit if fit is not None and not oracle else matched_fit(sc.truth, world.start)
+        self.authority = 3 if oracle else sc.authority
+        self.settings = PlannerSettings(
+            offset_min=-3, offset_max=3, offset_step=1.0, fallback_offset=0, authority=self.authority,
+            max_authority=3, up_per_block=1, down_per_block=2, switch_cost=0.03, switch_cost_per_step=0.015,
+            flex_scale=sc.flex, horizon_h=36, fine_zone_h=6.0, fine_block_min=30, max_supply_c=55.0,
+            quiet_no_boost=True, robust_check=True, dm_margin=100.0,
+        )  # fmt: skip
+        self.records: list[TickRecord] = []
+        self.writes: list[tuple[int, int]] = []  # (ts, value) of every write
+        self.tf: float | None = None
+        self.last: PlanResult | None = None
+        self.drivers = drivers
+        self.est = IndoorEstimator(None, ["indoor"]) if IndoorEstimator is not None and not oracle else None
+        self.nowcast = NowcastState(None, None) if NowcastState is not None else None
+        self.t_last = t_start
+
+    def report(self, ts: int, value: float) -> None:
+        self.t_last = value
+        if self.est is not None:
+            self.est.report("indoor", ts, value)
+
+    def _indoor(self, s: Snapshot) -> tuple[float, float]:
+        if self.oracle:
+            return s.t_true, 0.05
+        if self.est is not None:
+            self.est.predict(s.now, self.drivers, self.fit)
+            t, sigma = self.est.zone()
+            if t is not None and math.isfinite(sigma):
+                return t, sigma
+        return self.t_last, 0.15
+
+    def _inputs(self, s: Snapshot) -> PlanInputs:
+        w = self.world
+        slot0 = s.now - s.now % SLOT_S
+        t_meas = s.t_out if self.oracle else s.bt1
+        self.tf = t_meas if self.tf is None else self.tf + (t_meas - self.tf) * (1 - math.exp(-0.25 / 3.0))
+        weather = w.weather_series(s.now, self.oracle)
+        if correct is not None and not self.oracle:
+            weather, self.nowcast, _ = correct(weather, s.now, s.bt1, s.ghi, self.nowcast)
+        n = 36 * 4 + 8
+        lead = (
+            lead_margins(n, lambda _h: None, 0.0)
+            if lead_margins is not None and not self.oracle
+            else (0.0,) * n
+        )
+        hours = [datetime.fromtimestamp(slot0 + i * SLOT_S, ZoneInfo(TZ)).hour for i in range(n)]
+        t_in, sigma = self._indoor(s)
+        prev = ()
+        if self.last is not None:
+            prev = tuple((b.start + k * SLOT_S, b.offset) for b in self.last.blocks
+                         for k in range((b.end - b.start) // SLOT_S))  # fmt: skip
+        return PlanInputs(
+            now=s.now, tz=TZ, deadline_s=8.0, t_in=t_in, t_in_sigma=sigma, t_out_meas=t_meas, ts_now=s.ts_calc,
+            ts_now_kind="calculated", offset_now=float(s.offset), t_out_f_now=s.tf_pump if self.oracle else self.tf,
+            dm_now=s.dm, heater_kw_now=s.heater_kw, hw_now=s.hw, t_adj_now=None,
+            prices=w.price_series(s.now, self.oracle), weather=weather, comfort=w.comfort(slot0), model=self.fit,
+            settings=self.settings, hw_share=tuple(self.fit.hw_profile[h] for h in hours), hw_blocks=(),
+            tariff=None, lead_margin=lead, p_ref=w.p_ref(s.now), prev_plan_offsets=prev,
+        )  # fmt: skip
+
+    def decide(self, s: Snapshot) -> int:
+        w = self.world
+        if self.last is None or s.now - self.last.created >= w.sc.replan_min * 60:
+            inp = self._inputs(s)
+            self.last = plan(inp, ControlTier.MPC)
+            solve_ms = self.last.solve_ms
+        else:
+            inp, solve_ms = None, math.nan
+        r = self.last
+        block = next((b for b in r.blocks if b.start <= s.now < b.end), r.blocks[0])
+        c = w.comfort(s.now - s.now % SLOT_S)
+        t_in = inp.t_in if inp is not None else self.t_last
+        floor = c.floor[0]
+        self.records.append(
+            TickRecord(
+                s.now, block.offset, block.base_offset, c.quiet[0], str(block.reason), solve_ms, str(r.tier)
+            )
+        )
+        g = GuardInputs(
+            now=s.now, mode=Mode.LIVE, tier=r.tier, requested=block.offset, current=float(s.offset),
+            output_available=True, entity_min=OFFSETS[0], entity_max=OFFSETS[-1], entity_step=1.0,
+            settings=self.settings, limits=LIMITS, last_write_ts=self.writes[-1][0] if self.writes else None,
+            last_write_value=self.writes[-1][1] if self.writes else None,
+            writes_last_24h=sum(1 for t, _ in self.writes if t > s.now - 86400),
+            ready_since=w.start - LIMITS.startup_grace_s, lockout_until=None, external_hold_until=None,
+            override_value=None, base_now=block.base_offset, t_in=t_in,
+            t_in_sigma=inp.t_in_sigma if inp is not None else 0.0, floor_now=floor, dm=s.dm,
+            heater_start=self.fit.dm.heater_start, dm_guard_margin=d.DM_GUARD_MARGIN,
+            heater_on=s.heater_kw > d.HEATER_ON_AUX_KW, ts_pred_for=self._ts_pred(s),
+        )  # fmt: skip
+        dec = decide_write(g)
+        if not dec.write or dec.value is None:
+            return s.offset
+        self.writes.append((s.now, dec.value))
+        return dec.value
+
+    def _ts_pred(self, s: Snapshot) -> dict[int, float]:
+        """Predicted supply per candidate offset now, as the coordinator builds it for the guard."""
+        if self.tf is None:
+            return {}
+        c = self.fit.curve
+        bias = bias_now(c, s.ts_calc, self.tf, float(s.offset))
+        row = supply(c, np.array([self.tf]), np.array(OFFSETS, dtype=float), bias, np.array([0.0]))[0]
+        return {o: float(v) for o, v in zip(OFFSETS, row, strict=True)}

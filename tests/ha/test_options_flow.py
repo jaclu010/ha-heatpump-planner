@@ -1,0 +1,218 @@
+"""Options flow: every menu step merges into the options, one reload per save, cleared optional fields."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterator
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+
+from custom_components.heatpump_planner.config_flow import OPTIONS_MENU
+from custom_components.heatpump_planner.const import DOMAIN
+
+from .flow_helpers import (
+    EMPTY_HP,
+    INDOOR,
+    NORDPOOL_URL,
+    OM_FORECAST,
+    OUTDOOR,
+    OUTPUT,
+    SUPPLY,
+    configure,
+    set_inputs,
+)
+from .runtime_helpers import price_attrs
+
+OPTIONS = {
+    "name": "Planner", "pump_type": "exhaust_air", "indoor_entities": [INDOOR], "outdoor_entity": OUTDOOR,
+    "supply_entity": SUPPLY, "supply_kind": "calculated", "price_source": "nordpool", "nordpool_area": "SE3",
+    "nordpool_currency": "SEK", "vat_pct": 25.0, "weather_source": "open_meteo", "day_target": 20.0,
+}  # fmt: skip
+
+
+@pytest.fixture
+def setup_calls() -> Iterator[AsyncMock]:
+    """Count entry setups (each reload sets the entry up once) without starting a planner."""
+    with (
+        patch("custom_components.heatpump_planner.async_setup_entry", return_value=True) as setup,
+        patch("custom_components.heatpump_planner.async_unload_entry", return_value=True),
+    ):
+        yield setup
+
+
+@pytest.fixture
+async def entry(hass: HomeAssistant, setup_calls: AsyncMock) -> AsyncIterator[MockConfigEntry]:
+    set_inputs(hass)
+    e = MockConfigEntry(domain=DOMAIN, unique_id=OUTPUT, data={"output_entity": OUTPUT}, options=OPTIONS,
+                        title="Planner")  # fmt: skip
+    e.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(e.entry_id)
+    await hass.async_block_till_done()
+    setup_calls.reset_mock()
+    yield e
+    await hass.config_entries.async_unload(e.entry_id)  # while the unload patch is active
+
+
+async def open_step(hass: HomeAssistant, entry: MockConfigEntry, step: str) -> Any:
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] == FlowResultType.MENU and list(result["menu_options"]) == list(OPTIONS_MENU)
+    return await configure(hass, result["flow_id"], {"next_step_id": step}, "options")
+
+
+async def save(hass: HomeAssistant, result: Any, data: dict[str, Any]) -> Any:
+    result = await configure(hass, result["flow_id"], data, "options")
+    await hass.async_block_till_done()
+    return result
+
+
+STEPS = [
+    ("outputs", {"offset_min": -2, "offset_max": 2.0, "fallback_offset": -1, "daily_write_budget": 12},
+     {"offset_min": -2, "offset_max": 2, "fallback_offset": -1, "daily_write_budget": 12}),
+    ("comfort_advanced", {"band_below": 0.5, "morning_ramp_h": 1.5, "workday_entity": "binary_sensor.workday"},
+     {"band_below": 0.5, "morning_ramp_h": 1.5, "workday_entity": "binary_sensor.workday"}),
+    ("learning", {"training_since": "2026-11-01 12:00:00", "fit_hour": "04:00:00", "prior_tau_h": 60},
+     {"training_since": "2026-11-01 12:00:00", "fit_hour": "04:00:00", "prior_tau_h": 60}),
+    ("safety", {"lease_enabled": True, "lease_kind": "mqtt"}, {"lease_enabled": True, "lease_kind": "mqtt"}),
+    ("advanced", {"horizon_h": 24, "fine_block_min": "60", "stale": {"stale_outdoor_min": 45}},
+     {"horizon_h": 24, "fine_block_min": 60, "stale_outdoor_min": 45}),
+    ("heat_pump", {**EMPTY_HP, "state": {"dm_entity": "sensor.dm"}, "prior": {"design_heat_kw": 6.0}},
+     {"dm_entity": "sensor.dm", "design_heat_kw": 6.0}),
+    ("price_fallback", {"fallback_source": "none"}, {"fallback_source": "none"}),
+    ("price_model", {"vat_pct": 25, "grid": {"grid_winter_months": ["1", "2"]}},
+     {"vat_pct": 25, "grid_winter_months": [1, 2]}),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("step", "data", "expected"), STEPS, ids=[s[0] for s in STEPS])
+async def test_step_merges_and_reloads_once(
+    hass: HomeAssistant, entry: MockConfigEntry, setup_calls: AsyncMock, step: str, data: dict[str, Any],
+    expected: dict[str, Any],
+) -> None:  # fmt: skip
+    result = await open_step(hass, entry, step)
+    assert result["type"] == FlowResultType.FORM and result["step_id"] == step
+    result = await save(hass, result, data)
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert {k: entry.options[k] for k in expected} == expected
+    assert {k: entry.options[k] for k in OPTIONS if k not in expected} == {
+        k: v for k, v in OPTIONS.items() if k not in expected
+    }
+    assert setup_calls.call_count == 1
+
+
+async def test_prefilled_and_cleared_optional_entity(
+    hass: HomeAssistant, entry: MockConfigEntry, setup_calls: AsyncMock
+) -> None:
+    result = await open_step(hass, entry, "sensors")
+    shown = {str(k): (k.description or {}).get("suggested_value") for k in result["data_schema"].schema}
+    assert shown["outdoor_entity"] == OUTDOOR and shown["indoor_entities"] == [INDOOR]
+    await save(hass, result, {"indoor_entities": [INDOOR], "supply_entity": SUPPLY, "indoor_stale_h": 12})
+    assert "outdoor_entity" not in entry.options
+    assert entry.options["indoor_stale_h"] == 12 and entry.options["supply_entity"] == SUPPLY
+    assert setup_calls.call_count == 1
+
+
+async def test_validation_errors(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    result = await open_step(hass, entry, "outputs")
+    result = await configure(hass, result["flow_id"], {"offset_min": 2, "offset_max": -2}, "options")
+    assert result["errors"] == {"base": "offset_range"}
+    result = await open_step(hass, entry, "power_tariff")
+    tariff = {"tariff_enabled": True, "day": {}, "night": {}}
+    result = await configure(hass, result["flow_id"], tariff, "options")
+    assert result["errors"] == {"meter_entity": "meter_required"}
+    result = await configure(hass, result["flow_id"], {**tariff, "meter_entity": "sensor.meter"}, "options")
+    assert result["errors"] == {"base": "rate_required"}
+    result = await open_step(hass, entry, "hot_water")
+    result = await configure(hass, result["flow_id"], {"hw_enabled": True}, "options")
+    assert result["errors"] == {"hw_output_entity": "hw_output_required"}
+
+
+async def test_power_tariff_sections(
+    hass: HomeAssistant, entry: MockConfigEntry, setup_calls: AsyncMock
+) -> None:
+    result = await open_step(hass, entry, "power_tariff")
+    await save(hass, result, {
+        "tariff_enabled": True, "meter_entity": "sensor.meter", "interval_min": "15",
+        "day": {"day_rate_entity": "sensor.day_rate", "day_weekdays": ["0", "1", "2", "3", "4"]},
+        "night": {"night_enabled": False},
+    })  # fmt: skip
+    o = entry.options
+    assert o["tariff_enabled"] is True and o["interval_min"] == 15 and o["day_weekdays"] == [0, 1, 2, 3, 4]
+    assert o["day_rate_entity"] == "sensor.day_rate" and o["night_enabled"] is False and o["day_top_n"] == 1
+    assert setup_calls.call_count == 1
+
+
+async def test_hot_water_select_options(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    hass.states.async_set("select.hw_mode", "Normal", {"options": ["Normal", "Engångshöjning", "3 timmar"]})
+    result = await open_step(hass, entry, "hot_water")
+    result = await configure(hass, result["flow_id"], {"hw_enabled": True, "hw_output_entity": "select.hw_mode"},
+                             "options")  # fmt: skip
+    assert result["step_id"] == "hw_boost_option"
+    options = result["data_schema"].schema
+    boost = next(v for k, v in options.items() if str(k) == "hw_boost_option")
+    assert [o["value"] for o in boost.config["options"]] == ["Normal", "Engångshöjning", "3 timmar"]
+    await save(hass, result, {"hw_boost_option": "Engångshöjning", "hw_normal_option": "Normal"})
+    assert entry.options["hw_boost_option"] == "Engångshöjning" and entry.options["hw_enabled"] is True
+
+
+async def test_price_and_weather_menus(
+    hass: HomeAssistant, entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker, setup_calls: AsyncMock
+) -> None:
+    now = int(dt_util.utcnow().timestamp())
+    hass.states.async_set("sensor.prices", "1.0", price_attrs(now - now % 900 - 3600, days=2))
+    result = await open_step(hass, entry, "price")
+    assert result["type"] == FlowResultType.MENU
+    result = await configure(hass, result["flow_id"], {"next_step_id": "price_entity"}, "options")
+    result = await configure(hass, result["flow_id"], {"price_entity": "sensor.prices", "price_kind": "total"},
+                             "options")  # fmt: skip
+    assert result["step_id"] == "price_entity_details"
+    await save(hass, result, {"price_attribute": "prices"})
+    assert entry.options["price_source"] == "entity" and entry.options["price_attribute"] == "prices"
+    assert entry.options["nordpool_area"] == "SE3"  # other source settings stay for a later switch back
+
+    aioclient_mock.get(OM_FORECAST, status=500)
+    result = await open_step(hass, entry, "weather")
+    result = await configure(hass, result["flow_id"], {"next_step_id": "weather_open_meteo"}, "options")
+    data = {"om_model": "metno_seamless", "lat_override": 59.33, "lon_override": 18.07}
+    result = await configure(hass, result["flow_id"], data, "options")
+    assert result["errors"] == {"base": "cannot_connect"}
+    await save(hass, result, {**data, "skip_validation": True})
+    assert entry.options["lat_override"] == 59.33 and entry.options["om_model"] == "metno_seamless"
+    assert "skip_validation" not in entry.options
+    assert setup_calls.call_count == 2
+
+    aioclient_mock.get(NORDPOOL_URL, json={})
+    result = await open_step(hass, entry, "price")
+    result = await configure(hass, result["flow_id"], {"next_step_id": "price_nordpool"}, "options")
+    await save(hass, result, {"nordpool_area": "SE4"})
+    assert entry.options["price_source"] == "nordpool" and entry.options["nordpool_currency"] == "SEK"
+
+
+async def test_learning_shows_regime_breaks(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    result = await open_step(hass, entry, "learning")
+    assert result["description_placeholders"] == {"breaks": "-"}
+
+
+async def test_first_spot_source_asks_for_price_model(
+    hass: HomeAssistant, entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker, setup_calls: AsyncMock
+) -> None:
+    """Total entity → Nord Pool: VAT, tax and markup are asked for before saving (never silently 0)."""
+    total = {k: v for k, v in OPTIONS.items() if k != "vat_pct"}
+    total |= {"price_source": "entity", "price_entity": "sensor.prices", "price_kind": "total"}
+    hass.config_entries.async_update_entry(entry, options=total)
+    await hass.async_block_till_done()
+    setup_calls.reset_mock()
+    aioclient_mock.get(NORDPOOL_URL, json={})
+    result = await open_step(hass, entry, "price")
+    result = await configure(hass, result["flow_id"], {"next_step_id": "price_nordpool"}, "options")
+    result = await configure(hass, result["flow_id"], {"nordpool_area": "SE3"}, "options")
+    assert result["type"] == FlowResultType.FORM and result["step_id"] == "price_model"
+    assert entry.options["price_source"] == "entity"  # nothing saved yet
+    await save(hass, result, {"vat_pct": 25, "energy_tax": 0.45, "grid": {}})
+    assert entry.options["price_source"] == "nordpool"
+    assert entry.options["vat_pct"] == 25 and entry.options["energy_tax"] == 0.45

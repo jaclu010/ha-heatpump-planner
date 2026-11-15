@@ -1,0 +1,419 @@
+# Heat Pump Planner
+
+A Home Assistant custom integration that plans a heat pump's **heating-curve offset** ahead of time. It uses
+electricity prices, the weather forecast and a model of your house that it learns as it runs.
+
+It heats a little more before cheap hours and coasts through expensive ones. It always keeps the indoor
+temperature above the minimum you set. Cold is worse than cost: the planner never lowers your minimum to save
+money, and when it has no information it never lowers the offset.
+
+- **One output:** a `number` or `input_number` entity that shifts the heating curve, e.g. NIBE register 47011
+  "heating curve offset", exposed through nibepi, MyUplink or Modbus.
+- **Plans from day 1:** it starts with a cautious starting model calibrated to your current operating point, and
+  takes larger steps only as the learned model proves it predicts well.
+- **Shadow first:** a new planner starts in *shadow* mode. It plans and shows what it *would* write, but makes no
+  state-changing calls at all. Going live is your decision.
+- **Explains itself:** every decision has a reason and a sentence of explanation.
+
+Requires Home Assistant **2026.10** or newer.
+
+## Contents
+
+- [How it works](#how-it-works)
+- [Installation](#installation)
+- [Setup walkthrough](#setup-walkthrough)
+- [Price sources and the price model](#price-sources-and-the-price-model)
+- [Weather](#weather)
+- [From shadow to live](#from-shadow-to-live)
+- [Migrating from nibepi price or indoor control](#migrating-from-nibepi-price-or-indoor-control)
+- [Heartbeat lease and the Node-RED revert flow](#heartbeat-lease-and-the-node-red-revert-flow)
+- [Entities](#entities)
+- [Actions (services)](#actions-services)
+- [Options](#options)
+- [FAQ](#faq)
+- [Data sources and attribution](#data-sources-and-attribution)
+- [Credits and license](#credits-and-license)
+
+## How it works
+
+Every 15 minutes the planner:
+
+1. reads your sensors (indoor, outdoor, supply temperature, optionally power, degree minutes and hot water);
+2. builds the price curve for the next 36 hours (known prices, then an estimate) and the weather forecast;
+3. estimates the indoor temperature (it handles sparse sensors that only report on change);
+4. solves for the cheapest sequence of offsets that keeps the house inside your comfort band. Decisions are
+   30-minute blocks for the first 6 hours, then hourly;
+5. passes the first block through a **write guard** that holds every safety limit: offset range, at most +1 / −2
+   steps per write, at least 30 minutes between writes, 24 writes per day, a 5-minute startup grace, and a
+   degree-minute guard that stops increases near the immersion-heater threshold;
+6. writes the value (live mode only) and records a decision.
+
+When inputs are missing it degrades step by step instead of stopping: **planning → simple rules → hold →
+release to the fallback offset**.
+
+Each night it refits the house model (heat loss, thermal mass, sun, curve response, compressor capacity, degree
+minutes) on up to 60 days of data. It also checks the fit against data it was not trained on. Trust rises only
+when the model predicts well, and with it the *authority*: how far from the plain curve the planner may move.
+
+## Installation
+
+### HACS (custom repository)
+
+1. In HACS, open the menu → **Custom repositories**.
+2. Add `https://github.com/jaclu010/ha-heatpump-planner` with type **Integration**.
+3. Install **Heat Pump Planner** and restart Home Assistant.
+
+The integration is not yet in the HACS default list or the Home Assistant Marketplace. Until it is, use the
+custom repository above.
+
+### Manual
+
+Copy `custom_components/heatpump_planner` into your `config/custom_components/` folder and restart Home
+Assistant.
+
+The only dependency is `numpy`, which Home Assistant already ships.
+
+## Setup walkthrough
+
+**Settings → Devices & services → Add integration → Heat Pump Planner.**
+
+1. **Name, output and pump type.** Pick the offset entity. It needs `min`, `max` and `step` attributes and a range
+   of at least 4 steps. Exhaust-air pumps (NIBE F750/F730/F470/S735) are detected and suggested.
+2. **Temperatures.**
+   - 1–4 indoor sensors in the zone this circuit heats.
+   - The pump's outdoor sensor.
+   - The **calculated** supply temperature (the curve target). This gives the best model; without any supply
+     sensor, trust is capped at MEDIUM.
+   - Suggestions are taken from the output entity's device (or from entities sharing its name prefix).
+   - A validity attribute (e.g. `valid`) makes readings count only while that attribute is truthy.
+3. **Price source.** Built-in Nord Pool, Home Assistant's Nord Pool integration, or any price entity. See
+   [below](#price-sources-and-the-price-model).
+4. **Fallback prices** (optional): a second source that fills hours the first one lacks.
+5. **Price composition.** For spot prices: VAT, markup, energy tax and grid fees. For total prices: only an
+   optional grid fee.
+6. **Weather.** Open-Meteo (recommended, no account) or a weather entity with hourly forecasts.
+7. **Comfort.** These are starting values; afterwards they are entities you change day to day.
+   - Comfort target.
+   - Minimum temperature: a hard floor, day and night.
+   - Quiet night: no extra heating during the night, with its start, workday end and weekend end times, a setback
+     and a night floor.
+8. **Heat-pump signals** (all optional):
+   - total, compressor and immersion-heater power;
+   - degree minutes, compressor frequency and max frequency;
+   - hot-water state and hot-water temperature;
+   - a neighbouring zone, ventilation and defrost;
+   - the measured supply temperature, and a few starting-model hints.
+9. **Pump-side functions checklist.** Before you go live, turn off everything else that acts on the curve:
+   - the pump's own price control (NIBE Smart Price Adaption, MyUplink price control);
+   - heating schedules and holiday setbacks;
+   - room-sensor compensation (NIBE 47394);
+   - any other controller writing the offset (e.g. nibepi indoor or price control).
+
+The planner starts in **shadow** mode. Power tariff, hot-water boosts and the heartbeat lease are configured
+later under **Configure** (options), and all are off by default.
+
+To point an existing planner at a different output entity, use **Reconfigure**. The curve model is reset to its
+starting values and the write history is cleared; the house model is kept.
+
+## Price sources and the price model
+
+| Source | Notes |
+|---|---|
+| **Nord Pool (built in)** | Day-ahead prices for one bidding area from Nord Pool's public data portal. Tomorrow's prices are fetched from 12:50 CET until they appear. Preliminary days are re-fetched up to twice. Several planners share one set of requests. |
+| **Nord Pool integration** | Reads Home Assistant's core `nordpool` integration through its `get_prices_for_date` action. Shown only when that integration is set up. |
+| **Price entity** | Any `sensor` or `event` entity with a price list in an attribute. Detected formats: `prices`, `raw_today`/`raw_tomorrow` (Nord Pool HACS), `prices_today`/`prices_tomorrow`, `rates` (Octopus), `data`, `today`/`tomorrow` (dicts or plain lists of 24/96 numbers), Tibber, Energi Data Service and ENTSO-e style lists. Units per kWh, MWh or cents are recognised. The setup step shows what it found. |
+
+**Spot → total.** For spot prices the planner computes what you pay per kWh:
+
+```
+spot_part = spot × (1 + markup %) + fixed markup             (excl. VAT)
+supplier  = spot_part × (1 + VAT %)                          (optionally no VAT on negative prices)
+total     = supplier + energy tax + other fees + grid fee(t) (tax, fees and grid fee incl. VAT)
+```
+
+The grid fee has a day and a night rate with a day window (default 06:00–23:00). In the winter months the fees are
+multiplied by a winter factor. Swedish areas get Swedish defaults (25 % VAT, energy tax 0.45 SEK/kWh, winter
+months November–March). Other countries' defaults are not verified, so check them.
+
+An optional **grid fee sensor** is used only as a check. If it disagrees with the configured fee for 3 days, a
+repair issue appears. Tick "sensor includes energy tax" if your grid company's sensor shows tax + fee.
+
+Beyond the known prices, the planner estimates the rest of the 36-hour horizon from the last weeks' price profile.
+Estimated hours are marked, and hot-water boosts are never planned on them.
+
+> **Nord Pool note.** The built-in client uses Nord Pool's public data portal API. It is unauthenticated, and its
+> terms of use are not documented. The planner keeps its use small: about 3–8 requests per day per area, shared
+> by all planners, with a descriptive User-Agent. If you prefer, use Home Assistant's Nord Pool integration or
+> any other price entity instead.
+
+## Weather
+
+- **Open-Meteo** (default): hourly temperature, wind, cloud cover and solar radiation. Your location is rounded to
+  0.01° before it is sent. One request per hour. An optional API key uses Open-Meteo's commercial service.
+- **Weather entity:** any weather entity with hourly forecasts. Solar radiation then comes from Open-Meteo
+  (default), from an estimate based on cloud cover, or is left out.
+
+The outdoor forecast is corrected toward your own outdoor sensor, but only at night, because pump sensors read
+high in sunshine. If the forecast is unavailable, the planner holds the last values for up to 12 hours before it
+falls back to simple rules.
+
+## From shadow to live
+
+**Shadow** (the default) plans every quarter hour and shows the result in `sensor.<name>_requested_offset`
+(attributes `plan`, `trajectory`) and in the status sensor's `would_write`. It never writes, publishes or switches
+anything. Run it for at least a week:
+
+- compare `requested_offset` with the offset your current controller sets (`observed_offset` attribute);
+- check that `price_now` matches what you actually pay;
+- read the `reason` sensor's explanations;
+- look at `expected_savings_24h`, and at `model_confidence` as trust grows.
+
+**Going live:**
+
+1. Turn off every other controller that writes the offset (see the checklist and the nibepi section below).
+2. Optionally set up the [heartbeat lease](#heartbeat-lease-and-the-node-red-revert-flow).
+3. Set **Mode** to **Live**. The first write comes after a 5-minute grace period.
+4. Watch **External override** for a day. If something else still writes the offset, the planner pauses for an hour.
+   After three such changes in six hours it locks itself out and raises a repair issue. Press **Resume** once the
+   other controller is off.
+
+**Rolling back:** set Mode to **Off** or **Shadow**. When leaving live, the planner writes the fallback offset
+(default 0) if the output still holds its last value.
+
+Further protection:
+
+- **Off:** stops planning.
+- **Disabling or removing the entry while live:** writes the fallback offset.
+- **Home Assistant stopping:** the planner tries to write the fallback if the offset is negative. This is best effort
+  only, because MQTT may already be gone; the lease below is the real protection.
+
+## Migrating from nibepi price or indoor control
+
+If nibepi (Node-RED for NIBE pumps) controls your curve offset today:
+
+1. **Shadow first.** Leave nibepi running and add the planner in shadow mode. Its `observed_offset` shows what
+   nibepi writes, so you can compare the two.
+2. **Mark known regime changes.** Learning treats data before and after a change separately. If you changed pump
+   settings recently (curve, room setpoint, room-sensor factor), call `heatpump_planner.add_regime_break` with
+   that time.
+3. **Before going live, in nibepi:** turn off price control, weather control and indoor regulation, so nothing
+   but the planner writes register 47011. nibepi stays as the Modbus/MQTT gateway that the planner writes
+   through.
+4. **In Home Assistant:** disable automations that write the room setpoint (47398) or feed nibepi's indoor
+   control. Leave 47398 at a constant value.
+5. **Install the lease revert flow** (next section) in nibepi's Node-RED.
+6. Switch to live in the evening and watch it.
+7. **After two weeks**, remove the helpers and automations the planner replaced (quiet-night helpers, the desired
+   room-temperature sensor and similar).
+
+Useful extra NIBE registers to poll, if you can:
+
+- 43123 (allowed max compressor frequency): improves night-capacity modelling;
+- BT7 (40013): needed for hot-water boosts;
+- 48072 (diff start addition, read once): tells you the immersion-heater threshold.
+
+## Heartbeat lease and the Node-RED revert flow
+
+Nothing inside Home Assistant can protect the house while Home Assistant is down. If it stops while the offset
+is negative, the house keeps heating less than the plain curve.
+
+The **lease** lets the pump gateway undo that. Enable it under **Configure → Safety**. In live mode the planner then
+publishes a retained MQTT message every 15 minutes:
+
+```json
+{"ts": 1763300000, "offset": -2, "fallback": 0, "expires": 1763301800}
+```
+
+- The topic is `heatpump_planner/<entry_id>/heartbeat` by default.
+- When the planner leaves live mode it publishes `{"ts": ..., "expires": 0}`, which tells the gateway to stop
+  enforcing.
+- Alternatively, the lease can update an `input_datetime`, `input_number` or `counter` helper.
+
+The flow below is for nibepi's Node-RED. It remembers the last heartbeat and the current 47011 value. Once a
+minute it checks the lease. If the lease has expired (no heartbeat for 30 minutes) and 47011 is below the fallback,
+it sets 47011 to the fallback, once per expired lease.
+
+**Adjust before deploying:**
+
+- the broker settings;
+- the two nibepi topics. They are shown as `homeassistant/nibe/modbus/47011` (state) and `.../47011/set`
+  (command); use your nibepi MQTT prefix.
+
+The payload handling accepts a plain number or a JSON object with `data` or `value`. Test the flow once: stop Home
+Assistant on a mild day while live at a negative offset, and check that 47011 reverts after about 30 minutes.
+
+```json
+[
+  {"id": "hpp_lease_in", "type": "mqtt in", "name": "planner heartbeat", "topic": "heatpump_planner/+/heartbeat",
+   "qos": "1", "datatype": "json", "broker": "hpp_broker", "wires": [["hpp_lease_store"]]},
+  {"id": "hpp_lease_store", "type": "function", "name": "remember lease",
+   "func": "flow.set('lease', msg.payload);\nreturn null;", "outputs": 1, "wires": [[]]},
+  {"id": "hpp_offset_in", "type": "mqtt in", "name": "47011 state", "topic": "homeassistant/nibe/modbus/47011",
+   "qos": "0", "datatype": "auto-detect", "broker": "hpp_broker", "wires": [["hpp_offset_store"]]},
+  {"id": "hpp_offset_store", "type": "function", "name": "remember 47011",
+   "func": "const p = msg.payload;\nconst v = Number(typeof p === 'object' && p !== null ? (p.data ?? p.value) : p);\nif (Number.isFinite(v)) flow.set('offset', v);\nreturn null;",
+   "outputs": 1, "wires": [[]]},
+  {"id": "hpp_tick", "type": "inject", "name": "every minute", "repeat": "60", "once": true, "onceDelay": "30",
+   "topic": "", "payload": "", "payloadType": "date", "wires": [["hpp_check"]]},
+  {"id": "hpp_check", "type": "function", "name": "revert when the lease expired",
+   "func": "const lease = flow.get('lease');\nconst offset = flow.get('offset');\nconst now = Date.now() / 1000;\nif (!lease || !lease.expires || now < lease.expires) return null;\nif (offset === undefined || offset >= lease.fallback) return null;\nif (flow.get('reverted') === lease.ts) return null;\nflow.set('reverted', lease.ts);\nnode.warn('Heat Pump Planner lease expired: setting 47011 to ' + lease.fallback);\nreturn {topic: 'homeassistant/nibe/modbus/47011/set', payload: String(lease.fallback)};",
+   "outputs": 1, "wires": [["hpp_set"]]},
+  {"id": "hpp_set", "type": "mqtt out", "name": "set 47011", "topic": "", "qos": "1", "retain": "false",
+   "broker": "hpp_broker", "wires": []},
+  {"id": "hpp_broker", "type": "mqtt-broker", "name": "broker", "broker": "localhost", "port": "1883",
+   "clientid": "", "usetls": false, "keepalive": "60", "cleansession": true}
+]
+```
+
+If you prefer a Home Assistant-side watchdog, the diagnostic `heartbeat` sensor holds the time of the last
+completed planning round.
+
+## Entities
+
+All entities belong to one device per planner. "(diag)" marks diagnostic entities.
+
+**Sensors**
+
+| Entity | State | Notable attributes |
+|---|---|---|
+| Status | `off`, `shadow_mpc`, `shadow_rule`, `live_mpc`, `live_rule`, `hold`, `idle`, `override`, `lockout`, `stalled` | `tier`, `trust`, `authority`, `guard_reason`, `would_write`, `health`, `last_records`, `warnings` |
+| Requested offset | the offset the planner wants now | `base_offset`, `neutral`, `observed_offset`, `next_change`, `plan`, `trajectory` |
+| Reason | why (e.g. `preheat_cheap`, `coast_expensive`, `quiet_night`, `floor_protect`) | `explanation` |
+| Indoor estimate | estimated indoor °C | `sigma`, `d`, `sensors` |
+| Effective target | target °C now | `lower`, `upper`, `floor`, `quiet` |
+| Price now | total price per kWh | `spot`, `known_until`, `source`, `p_ref`, `prices` |
+| Expected savings 24 h | planned saving against holding the plain curve | costs, comfort cost, heater kWh |
+| Savings today / this month | realised saving (a model estimate) | predicted saving, degree-hours below the band |
+| Model confidence (diag) | % | the learned parameters, fit metrics, regime breaks |
+| Month peak, day / night | the month's peak level per tariff group, kW (only with the power tariff) | `peaks`, `rate`, `planned_peak`, `cap_used` |
+| Next hot-water boost | time (only with hot water) | `blocks`, `last_boost`, `skipped_reason` |
+| Last write (diag), Heartbeat (diag) | times | `value`, `reason`, `writes_24h` |
+
+Large attributes (`plan`, `trajectory`, `prices`, `health`, `last_records`, `blocks`, `events`) are not stored in
+the recorder.
+
+For a chart, the `plan` attribute holds one entry per decision block: start, offset, base, supply temperature,
+indoor temperature at the end, kWh, price and reason. The `trajectory` attribute holds the predicted indoor
+temperature per quarter hour. Both work with apexcharts-card, or use the `get_plan` action.
+
+**Binary sensors:**
+- Quiet night active (`ends`, `early`);
+- External override (problem): another writer changed the offset (`events`);
+- Input problem (problem, diag): lists inputs that are stale, missing or implausible;
+- Prices for tomorrow.
+
+**Controls.** These are stored by the planner; changing them replans within about a minute, without a reload.
+
+| Entity | Range |
+|---|---|
+| Mode (select) | off / shadow / live |
+| Comfort target | 15–25 °C |
+| Minimum temperature | 10–24 °C |
+| Flexibility | 0–100 % (50 = balanced; lower = comfort first, higher = money first) |
+| Max authority (config) | 0–5 offset steps from the plain curve once the model is trusted |
+| Quiet night (switch); No boosting at night (switch, config) | |
+| Night setback, Night floor | 0–4 °C, 10–24 °C |
+| Quiet night start / end on workdays / end on weekends (time) | start 18:00–23:59, end 00:00–12:00 |
+| Hot-water boosting (switch) | only when a hot-water output is set |
+| Power tariff (switch, config) | only when the power tariff is configured |
+
+The night setback never takes the target below the night floor. Flexibility never touches the minimum temperature.
+
+**Buttons:**
+- Plan now;
+- Refit model;
+- Resume: clears an external-change pause or lockout.
+
+## Actions (services)
+
+All actions take an optional `config_entry_id`, which is needed only when you have several planners.
+
+| Action | What it does |
+|---|---|
+| `heatpump_planner.replan` | Plan now (write limits still apply). |
+| `heatpump_planner.refit_model` | Fit the model now. |
+| `heatpump_planner.reset_model` | Start learning over from the starting model, using data from `since` (default now). |
+| `heatpump_planner.add_regime_break` | Mark a change in the house or pump at `at` (with an optional `note`). |
+| `heatpump_planner.remove_regime_break` | Remove the regime break within 10 minutes of `at`. |
+| `heatpump_planner.set_override` | Hold `offset` for `duration` (10 min – 24 h); written in live mode. |
+| `heatpump_planner.clear_override` | End the override. |
+| `heatpump_planner.boost_hot_water` | Start a hot-water boost now (live mode only). |
+| `heatpump_planner.get_plan` | Returns the plan, trajectory, explanation, input health, model and prices. |
+
+## Options
+
+**Configure** on the integration opens a menu:
+
+| Menu | What it sets |
+|---|---|
+| Output and write limits | Offset range, fallback offset, release behaviour, minimum write interval, step limits, daily write budget, pause times, max supply temperature (use about 40 °C for floor heating). |
+| Temperatures, Heat pump signals | As in setup, plus indoor staleness. |
+| Price source, Price composition, Fallback prices, Weather source | As in setup. Weather also takes an Open-Meteo API key and a location override. |
+| Comfort, advanced | Comfort band, morning ramp, early quiet night (e.g. a night-mode boolean, from a time on), a workday sensor (holidays count as weekends) and the summer-idle temperature. |
+| Power tariff | A monthly charge per kW of peak power: a property meter (power or energy), a 60 or 15 min interval, and day/night groups. Each group has a rate (or rate sensor), a window, weekdays, months, the number of peaks averaged, one peak per day, and a weight. The planner avoids new peaks when that is cheaper than the extra energy. |
+| Hot water | Boost hot water in cheap hours through a select (e.g. a one-time increase) or a switch, with limits (per day, gap, price spread, not at night, not in the day tariff window). Off by default: an extra cycle may use the immersion heater. |
+| Learning | Learn-from date, nightly fit time, starting time constant. Shows the regime breaks. |
+| Safety | Heartbeat lease (MQTT topic or helper) and the degree-minute margin. |
+| Advanced | Horizon, decision block length, switching cost, cold-case check, stale thresholds per input. |
+
+Saving a menu reloads the planner once. Its state (model, history, limits, mode) is stored, so a reload only costs
+one planning round.
+
+## FAQ
+
+**Will it make my house cold?**
+The minimum temperature is a hard constraint with a large penalty, and the planner never trades it for money. A
+check against a colder-than-forecast case adds margin. If the indoor temperature drops below the minimum, the
+write guard raises the offset, bypassing the normal write interval.
+
+**Why does it not move the offset much in the first days?**
+Trust starts at NONE, so the authority is 1 step around the plain curve. Larger moves come when the nightly fit
+predicts well on data it has not seen: authority 2 at MEDIUM and up to *max authority* at HIGH. This usually takes
+one to two weeks, and it is faster if the planner varies the offset (live) and you have a precise indoor sensor.
+
+**My indoor sensor only reports when the value changes. Is that a problem?**
+No. The estimator treats "no new report" as "still within the sensor's resolution". It learns each sensor's
+resolution and report interval. A 0.1 K sensor that reports at least every 10 minutes improves the model the
+most.
+
+**Does it control hot water?**
+Only if you enable it under Configure → Hot water. Then it boosts at most once a day by default, in the cheapest
+window, and only when the price spread is large enough.
+
+**Why is there a "Locked out" status?**
+Something else changed the offset three times within six hours, usually another price or indoor controller still
+running. Turn it off and press **Resume**.
+
+**What does "savings" compare against?**
+A plain curve held at the neutral offset that keeps the target, i.e. a well-tuned curve without price control.
+All savings figures are model estimates.
+
+**Can I run several planners?**
+Yes, one per heating output. Price and weather requests are shared between them.
+
+**Where are the diagnostics?**
+On the integration page, use **Download diagnostics**. Coordinates, the API key and the lease topic are redacted.
+
+## Data sources and attribution
+
+- **Weather data by [Open-Meteo.com](https://open-meteo.com/)**, licensed under CC BY 4.0. The free API is for
+  non-commercial use; with an API key the planner uses Open-Meteo's commercial service instead.
+- **Electricity prices** from the [Nord Pool](https://www.nordpoolgroup.com/) data portal (day-ahead market), from
+  Home Assistant's Nord Pool integration, or from any price entity you choose. Nord Pool data remains Nord
+  Pool's; see the note above.
+- Solar position and clear-sky radiation are computed locally (Haurwitz clear-sky model, Kasten–Czeplak cloud
+  correction).
+
+## Credits and license
+
+MIT, see [LICENSE](LICENSE).
+
+Ideas are adapted, not copied, from these MIT-licensed projects, with thanks:
+
+- [greberg/nibepi-ha](https://github.com/greberg/nibepi-ha): NIBE offset planning and the lease idea for gateway
+  writes;
+- [TAW-V/heat-planner](https://github.com/TAW-V/heat-planner): price-driven heat planning;
+- [Bankaifan/heatpump_optimizer](https://github.com/Bankaifan/heatpump_optimizer): MPC for heat pumps and the
+  treatment of Swedish power tariffs.
+
+No code from AGPL-licensed projects is included.

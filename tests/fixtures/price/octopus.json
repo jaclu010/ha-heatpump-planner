@@ -1,0 +1,340 @@
+{
+ "rates": [
+  {
+   "start": "2026-11-13T23:00:00Z",
+   "end": "2026-11-13T23:30:00Z",
+   "value_inc_vat": 0.25,
+   "value_exc_vat": 0.24,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-13T23:30:00Z",
+   "end": "2026-11-14T00:00:00Z",
+   "value_inc_vat": 0.251,
+   "value_exc_vat": 0.241,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T00:00:00Z",
+   "end": "2026-11-14T00:30:00Z",
+   "value_inc_vat": 0.252,
+   "value_exc_vat": 0.242,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T00:30:00Z",
+   "end": "2026-11-14T01:00:00Z",
+   "value_inc_vat": 0.253,
+   "value_exc_vat": 0.243,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T01:00:00Z",
+   "end": "2026-11-14T01:30:00Z",
+   "value_inc_vat": 0.254,
+   "value_exc_vat": 0.244,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T01:30:00Z",
+   "end": "2026-11-14T02:00:00Z",
+   "value_inc_vat": 0.255,
+   "value_exc_vat": 0.245,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T02:00:00Z",
+   "end": "2026-11-14T02:30:00Z",
+   "value_inc_vat": 0.256,
+   "value_exc_vat": 0.246,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T02:30:00Z",
+   "end": "2026-11-14T03:00:00Z",
+   "value_inc_vat": 0.257,
+   "value_exc_vat": 0.247,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T03:00:00Z",
+   "end": "2026-11-14T03:30:00Z",
+   "value_inc_vat": 0.258,
+   "value_exc_vat": 0.248,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T03:30:00Z",
+   "end": "2026-11-14T04:00:00Z",
+   "value_inc_vat": 0.259,
+   "value_exc_vat": 0.249,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T04:00:00Z",
+   "end": "2026-11-14T04:30:00Z",
+   "value_inc_vat": 0.26,
+   "value_exc_vat": 0.25,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T04:30:00Z",
+   "end": "2026-11-14T05:00:00Z",
+   "value_inc_vat": 0.261,
+   "value_exc_vat": 0.251,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T05:00:00Z",
+   "end": "2026-11-14T05:30:00Z",
+   "value_inc_vat": 0.262,
+   "value_exc_vat": 0.252,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T05:30:00Z",
+   "end": "2026-11-14T06:00:00Z",
+   "value_inc_vat": 0.263,
+   "value_exc_vat": 0.253,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T06:00:00Z",
+   "end": "2026-11-14T06:30:00Z",
+   "value_inc_vat": 0.264,
+   "value_exc_vat": 0.254,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T06:30:00Z",
+   "end": "2026-11-14T07:00:00Z",
+   "value_inc_vat": 0.265,
+   "value_exc_vat": 0.255,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T07:00:00Z",
+   "end": "2026-11-14T07:30:00Z",
+   "value_inc_vat": 0.266,
+   "value_exc_vat": 0.256,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T07:30:00Z",
+   "end": "2026-11-14T08:00:00Z",
+   "value_inc_vat": 0.267,
+   "value_exc_vat": 0.257,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T08:00:00Z",
+   "end": "2026-11-14T08:30:00Z",
+   "value_inc_vat": 0.268,
+   "value_exc_vat": 0.258,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T08:30:00Z",
+   "end": "2026-11-14T09:00:00Z",
+   "value_inc_vat": 0.269,
+   "value_exc_vat": 0.259,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T09:00:00Z",
+   "end": "2026-11-14T09:30:00Z",
+   "value_inc_vat": 0.27,
+   "value_exc_vat": 0.26,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T09:30:00Z",
+   "end": "2026-11-14T10:00:00Z",
+   "value_inc_vat": 0.271,
+   "value_exc_vat": 0.261,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T10:00:00Z",
+   "end": "2026-11-14T10:30:00Z",
+   "value_inc_vat": 0.272,
+   "value_exc_vat": 0.262,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T10:30:00Z",
+   "end": "2026-11-14T11:00:00Z",
+   "value_inc_vat": 0.273,
+   "value_exc_vat": 0.263,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T11:00:00Z",
+   "end": "2026-11-14T11:30:00Z",
+   "value_inc_vat": 0.274,
+   "value_exc_vat": 0.264,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T11:30:00Z",
+   "end": "2026-11-14T12:00:00Z",
+   "value_inc_vat": 0.275,
+   "value_exc_vat": 0.265,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T12:00:00Z",
+   "end": "2026-11-14T12:30:00Z",
+   "value_inc_vat": 0.276,
+   "value_exc_vat": 0.266,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T12:30:00Z",
+   "end": "2026-11-14T13:00:00Z",
+   "value_inc_vat": 0.277,
+   "value_exc_vat": 0.267,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T13:00:00Z",
+   "end": "2026-11-14T13:30:00Z",
+   "value_inc_vat": 0.278,
+   "value_exc_vat": 0.268,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T13:30:00Z",
+   "end": "2026-11-14T14:00:00Z",
+   "value_inc_vat": 0.279,
+   "value_exc_vat": 0.269,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T14:00:00Z",
+   "end": "2026-11-14T14:30:00Z",
+   "value_inc_vat": 0.28,
+   "value_exc_vat": 0.27,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T14:30:00Z",
+   "end": "2026-11-14T15:00:00Z",
+   "value_inc_vat": 0.281,
+   "value_exc_vat": 0.271,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T15:00:00Z",
+   "end": "2026-11-14T15:30:00Z",
+   "value_inc_vat": 0.282,
+   "value_exc_vat": 0.272,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T15:30:00Z",
+   "end": "2026-11-14T16:00:00Z",
+   "value_inc_vat": 0.283,
+   "value_exc_vat": 0.273,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T16:00:00Z",
+   "end": "2026-11-14T16:30:00Z",
+   "value_inc_vat": 0.284,
+   "value_exc_vat": 0.274,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T16:30:00Z",
+   "end": "2026-11-14T17:00:00Z",
+   "value_inc_vat": 0.285,
+   "value_exc_vat": 0.275,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T17:00:00Z",
+   "end": "2026-11-14T17:30:00Z",
+   "value_inc_vat": 0.286,
+   "value_exc_vat": 0.276,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T17:30:00Z",
+   "end": "2026-11-14T18:00:00Z",
+   "value_inc_vat": 0.287,
+   "value_exc_vat": 0.277,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T18:00:00Z",
+   "end": "2026-11-14T18:30:00Z",
+   "value_inc_vat": 0.288,
+   "value_exc_vat": 0.278,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T18:30:00Z",
+   "end": "2026-11-14T19:00:00Z",
+   "value_inc_vat": 0.289,
+   "value_exc_vat": 0.279,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T19:00:00Z",
+   "end": "2026-11-14T19:30:00Z",
+   "value_inc_vat": 0.29,
+   "value_exc_vat": 0.28,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T19:30:00Z",
+   "end": "2026-11-14T20:00:00Z",
+   "value_inc_vat": 0.291,
+   "value_exc_vat": 0.281,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T20:00:00Z",
+   "end": "2026-11-14T20:30:00Z",
+   "value_inc_vat": 0.292,
+   "value_exc_vat": 0.282,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T20:30:00Z",
+   "end": "2026-11-14T21:00:00Z",
+   "value_inc_vat": 0.293,
+   "value_exc_vat": 0.283,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T21:00:00Z",
+   "end": "2026-11-14T21:30:00Z",
+   "value_inc_vat": 0.294,
+   "value_exc_vat": 0.284,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T21:30:00Z",
+   "end": "2026-11-14T22:00:00Z",
+   "value_inc_vat": 0.295,
+   "value_exc_vat": 0.285,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T22:00:00Z",
+   "end": "2026-11-14T22:30:00Z",
+   "value_inc_vat": 0.296,
+   "value_exc_vat": 0.286,
+   "is_capped": false
+  },
+  {
+   "start": "2026-11-14T22:30:00Z",
+   "end": "2026-11-14T23:00:00Z",
+   "value_inc_vat": 0.297,
+   "value_exc_vat": 0.287,
+   "is_capped": false
+  }
+ ]
+}

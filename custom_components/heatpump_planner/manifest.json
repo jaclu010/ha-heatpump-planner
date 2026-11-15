@@ -1,0 +1,14 @@
+{
+  "domain": "heatpump_planner",
+  "name": "Heat Pump Planner",
+  "after_dependencies": ["logbook", "mqtt", "nordpool", "recorder"],
+  "categories": ["climate.heat_pumps_air_conditioning", "energy.energy_prices"],
+  "codeowners": ["@jaclu010"],
+  "config_flow": true,
+  "documentation": "https://github.com/jaclu010/ha-heatpump-planner",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/jaclu010/ha-heatpump-planner/issues",
+  "requirements": ["numpy>=2.0"],
+  "version": "0.1.0"
+}

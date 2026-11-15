@@ -1,0 +1,371 @@
+"""plan(PlanInputs) -> PlanResult: builds the DP problem and orchestrates solve, polish, repair and reporting.
+
+Deterministic: wall-clock time is used only for the deadline (`truncated`) and `solve_ms`.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import replace
+
+import numpy as np
+
+from .baseline import BIG, SimCost, first_hours, neutral_hold
+from .comfort import schedule_arrays
+from .curve import neutral_offset, supply
+from .defaults import LOWER_MARGIN_MAX, SIGMA_MARGIN_MAX, TARIFF_BIND_MARGIN, W_QUIET, W_WINDOW
+from .explain import CHEAP_PCT, DEAR_PCT, block_reason, explain, explain_vars, render
+from .heatpump import heater_risk
+from .local_search import ROBUST_H, dm_repair, polish, robustness_bump
+from .optimizer import DpProblem, DpSolution, TariffArrays, solve
+from .rule_policy import prices_known_h, rule_offset
+from .thermal import SlotDrivers, drivers, neutral_u, simulate
+from .timegrid import align_down
+from .types import HOUR_S, SLOT_S, ControlTier, PlanInputs, PlannedBlock, PlanResult, Reason
+
+POLISH_PASSES = 2
+P_TERM_Q = 25
+INDOOR_SIGMA_MAX = 1.0  # RULE treats the indoor value as known up to this σ
+DAY_H = 24.0
+
+
+def plan(inp: PlanInputs, tier_hint: ControlTier) -> PlanResult:
+    """MPC plan (or a RULE result when `tier_hint` is not MPC). Never raises: failures give a RULE result
+    with warning `solver_fallback`."""
+    t0 = time.monotonic()
+    try:
+        if tier_hint != ControlTier.MPC:
+            return _rule_result(inp, t0, ())
+        return _mpc(inp, t0)
+    except Exception:  # noqa: BLE001 - the planner must always answer
+        try:
+            return _rule_result(inp, t0, ("solver_fallback",))
+        except Exception:  # noqa: BLE001
+            return _last_resort(inp, t0)
+
+
+# --- problem construction ---------------------------------------------------------------------------------
+
+
+def block_edges(now: int, n_slots: int, fine_zone_h: float, fine_block_min: int) -> list[int]:
+    """Slot index where each decision block starts: to the next fine boundary, fine blocks until the
+    first full hour ≥ now + fine_zone_h, then hourly."""
+    slot0 = align_down(now)
+    end = slot0 + n_slots * SLOT_S
+    fine = max(SLOT_S, fine_block_min * 60)
+    coarse_from = -(-(now + int(fine_zone_h * HOUR_S)) // HOUR_S) * HOUR_S
+    edges, t = [slot0], align_down(slot0, fine) + fine
+    while t < end:
+        edges.append(t)
+        t = min(t + fine, coarse_from) if t < coarse_from else align_down(t, HOUR_S) + HOUR_S
+    return [(e - slot0) // SLOT_S for e in edges]
+
+
+def _aligned(values: tuple, start: int, slot0: int, n: int, fill: float) -> np.ndarray:
+    """Series on the slot grid from `slot0`; gaps and edges hold the nearest earlier value, else `fill`."""
+    src = np.asarray(values, dtype=float)
+    idx = (slot0 - start) // SLOT_S + np.arange(n)
+    out = np.full(n, np.nan)
+    ok = (idx >= 0) & (idx < len(src))
+    out[ok] = src[idx[ok]]
+    last = fill
+    for i in range(n):
+        if math.isfinite(out[i]):
+            last = out[i]
+        else:
+            out[i] = last
+    return out
+
+
+def _neutral(inp: PlanInputs, d: SlotDrivers, target: np.ndarray, hw: np.ndarray, sl: slice) -> float:
+    c = inp.model.curve
+    tgt = float(target[sl].mean())
+    u = neutral_u(tgt, float(d.t_out[sl].mean()), float(d.ghi[sl].mean()), float(d.wind[sl].mean()), d.t_adj,
+                  float(hw[sl].mean()), inp.model.house)  # fmt: skip
+    bias = d.bias * math.exp(-float(d.dt_from_now_h[sl].mean()) / c.bias_tau_h)
+    return neutral_offset(c, tgt + u, float(d.t_out_f[sl].mean()), bias)
+
+
+def _hw(inp: PlanInputs, d: SlotDrivers, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """(natural share, share incl. planned boosts) per slot."""
+    natural = np.clip(np.nan_to_num(_aligned(inp.hw_share, align_down(inp.now), d.start[0], n, 0.0)), 0, 1)
+    full = natural.copy()
+    for b in inp.hw_blocks:
+        overlap = np.minimum(d.start + SLOT_S, b.end) - np.maximum(d.start, b.start)
+        full = np.maximum(full, np.clip(overlap / SLOT_S, 0.0, 1.0))
+    if inp.hw_now:
+        full[0] = 1.0
+    return natural, full
+
+
+def _rho(inp: PlanInputs, d: SlotDrivers, hw: np.ndarray, base_slots: np.ndarray) -> np.ndarray:
+    """Heater risk per slot from the DM proxy under the reference plan (previous plan if < 1 h old, else base)."""
+    dm_p = inp.model.dm
+    if not dm_p.enabled or inp.dm_now is None:
+        return np.full(len(hw), float(heater_risk(math.nan, dm_p)))
+    ref = base_slots.astype(float)
+    prev = dict(inp.prev_plan_offsets)
+    if prev and min(prev) >= d.start[0] - HOUR_S:
+        for i, ts in enumerate(d.start.tolist()):
+            if ts in prev:
+                ref[i] = prev[ts]
+    tr = simulate(inp.t_in, ref, inp, hw)
+    return np.asarray(heater_risk(np.concatenate([[inp.dm_now], tr.dm[:-1]]), dm_p), dtype=float)
+
+
+def _tariff_arrays(inp: PlanInputs, d: SlotDrivers, n: int) -> TariffArrays | None:
+    ctx = inp.tariff
+    if ctx is None or not ctx.free_cap:
+        return None
+    names = tuple(sorted(ctx.free_cap))
+    groups = [ctx.group_of_slot[i] if i < len(ctx.group_of_slot) else None for i in range(n)]
+    base = _aligned(ctx.base_kw, d.start[0], d.start[0], n, 0.0)
+    return TariffArrays(
+        names=names,
+        group=np.array([names.index(g) if g in names else -1 for g in groups]),
+        interval=d.start // ctx.interval_s,
+        base_kw=base,
+        free=np.array([ctx.free_cap[k] for k in names]),
+        rate=np.array([ctx.rate[k] for k in names]),
+        top_n=np.array([ctx.top_n[k] for k in names], dtype=float),
+        weight=np.array([ctx.weight[k] for k in names]),
+    )
+
+
+def _switch_matrix(actions: np.ndarray, start: int, inp: PlanInputs) -> np.ndarray:
+    s = inp.settings
+
+    def cost(delta: np.ndarray) -> np.ndarray:
+        c = inp.p_ref * (s.switch_cost + s.switch_cost_per_step * np.abs(delta)) * (delta != 0)
+        return np.where((delta > s.up_per_block) | (-delta > s.down_per_block), BIG, c)
+
+    sw = np.vstack([cost(actions[None, :] - actions[:, None]), cost(actions - start)[None, :]])
+    if np.all(sw[-1] >= BIG / 2):  # current value far outside the set: allow the nearest action
+        a = int(np.argmin(np.abs(actions - start)))
+        sw[-1, a] = inp.p_ref * (s.switch_cost + s.switch_cost_per_step * abs(int(actions[a]) - start))
+    return sw
+
+
+def build_problem(inp: PlanInputs) -> DpProblem:
+    """Slot drivers, blocks, base offsets, action set and every cost table."""
+    s, model = inp.settings, inp.model
+    n = max(1, int(s.horizon_h * HOUR_S // SLOT_S))
+    d = drivers(inp, n)
+    slot0 = int(d.start[0])
+    lo = np.array(block_edges(inp.now, n, s.fine_zone_h, s.fine_block_min))
+    slot_block = np.repeat(np.arange(len(lo)), np.diff(np.append(lo, n)))
+    natural, hw = _hw(inp, d, n)
+    c = schedule_arrays(inp.comfort, slot0, n)
+    lead = np.nan_to_num(_aligned(inp.lead_margin, slot0, slot0, n, 0.0))
+    lower_eff = c["lower"] + np.minimum(LOWER_MARGIN_MAX, min(SIGMA_MARGIN_MAX, inp.t_in_sigma) + lead)
+    price = _aligned(inp.prices.total, inp.prices.start, slot0, n, inp.p_ref)
+    est_src = np.asarray(inp.prices.estimated, dtype=float) if inp.prices.estimated else np.ones(1)
+    price_est = _aligned(tuple(est_src), inp.prices.start, slot0, n, 1.0) > 0.5
+
+    bounds = [slice(int(a), int(b)) for a, b in zip(lo, np.append(lo[1:], n), strict=True)]
+    neutral = np.array([_neutral(inp, d, c["target"], natural, sl) for sl in bounds])
+    base = np.clip(np.round(neutral), s.offset_min, s.offset_max).astype(np.int64)
+    auth = max(0, s.authority)
+    actions = np.arange(
+        max(s.offset_min, int(base.min()) - auth), min(s.offset_max, int(base.max()) + auth) + 1
+    )
+    start = round(inp.offset_now)
+    ts = supply(model.curve, d.t_out_f, actions, d.bias, d.dt_from_now_h)
+    base_slots = base[slot_block]
+
+    lifted = np.zeros(len(lo), dtype=bool)
+    quiet_blocks = np.array([bool(c["quiet"][sl].any()) for sl in bounds])
+    n6 = max(1, min(n, int(np.searchsorted(d.start, inp.now + ROBUST_H * HOUR_S))))
+    if s.quiet_no_boost and quiet_blocks[slot_block[:n6]].any():
+        pess = simulate(
+            inp.t_in - inp.t_in_sigma, base_slots[:n6].astype(float), inp, hw[:n6], pessimistic=True
+        )
+        breach = np.zeros(n, dtype=bool)
+        breach[:n6] = pess.T < c["floor"][:n6]
+        lifted = quiet_blocks & np.array([bool(breach[sl].any()) for sl in bounds])
+    over = np.abs(actions[None, :] - base[:, None]) - auth
+    block_cost = W_WINDOW * inp.p_ref * np.maximum(0, over).astype(float)
+    if s.quiet_no_boost:
+        capped = (quiet_blocks & ~lifted)[:, None]
+        block_cost += np.where(
+            capped, W_QUIET * inp.p_ref * np.maximum(0, actions[None, :] - base[:, None]), 0.0
+        )
+    too_hot = np.array([(ts[sl] > s.max_supply_c).any(axis=0) for sl in bounds])
+    too_hot[:, 0] = False  # the lowest offset is always allowed
+    block_cost = np.where(too_hot, BIG, block_cost)
+
+    known = price[~price_est]
+    p_term = float(np.percentile(known if len(known) else price, P_TERM_Q))
+    return DpProblem(
+        inp=inp, drv=d, hw=hw, slot_block=slot_block, block_lo=lo, actions=actions, start=start, base=base,
+        neutral=neutral, ts=ts, rho=_rho(inp, d, hw, base_slots), price=price, price_est=price_est,
+        target=c["target"], lower=c["lower"], lower_eff=lower_eff, upper=c["upper"], floor=c["floor"],
+        quiet=c["quiet"].astype(bool), ramp=c["ramp"].astype(bool), block_cost=block_cost, quiet_lifted=lifted,
+        sw=_switch_matrix(actions, start, inp), p_ref=inp.p_ref, flex=s.flex_scale, p_term=p_term,
+        e_k=model.elec.k_e / model.house.b, tariff=_tariff_arrays(inp, d, n),
+    )  # fmt: skip
+
+
+# --- MPC ----------------------------------------------------------------------------------------------------
+
+
+def _mpc(inp: PlanInputs, t0: float) -> PlanResult:
+    if not (math.isfinite(inp.t_in) and math.isfinite(inp.t_in_sigma)):
+        return _rule_result(inp, t0, ("solver_fallback",))  # never plan blind
+    deadline = t0 + inp.deadline_s
+    prob = build_problem(inp)
+    sol, solves, truncated = solve(
+        prob, inp.caps_hint, lambda x: polish(prob, x, POLISH_PASSES, deadline), deadline
+    )
+    sol, heater0, warnings = dm_repair(prob, sol, inp.settings.dm_margin, deadline)
+    bumped = False
+    if inp.settings.robust_check:
+        sol, bumped = robustness_bump(prob, sol)
+    truncated = truncated or time.monotonic() > deadline
+    base_sim = neutral_hold(prob)
+    if prob.quiet_lifted[0] and sol.offsets[0] > prob.base[0]:
+        marker = Reason.FLOOR_PROTECT
+    elif bumped:
+        marker = Reason.ROBUSTNESS_BUMP
+    elif heater0:
+        marker = Reason.HEATER_AVOID
+    elif _tariff_binding(prob, sol):
+        marker = Reason.TARIFF_CAP
+    else:
+        marker = None
+    return _result(prob, sol, base_sim, marker, solves, truncated, warnings, t0)
+
+
+def _tariff_binding(prob: DpProblem, sol: DpSolution) -> bool:
+    """The cap of block 0's interval is (nearly) reached by the plan."""
+    t = prob.tariff
+    if t is None or not sol.caps or t.group[0] < 0 or t.names[t.group[0]] not in sol.caps:
+        return False
+    g = int(t.group[0])
+    sel = t.interval == t.interval[0]
+    h = prob.drv.h[sel]
+    load = t.weight[g] * ((t.base_kw[sel] + sol.sim.trace.p_el[sel]) * h).sum() / h.sum()
+    return bool(load >= sol.caps[t.names[g]] - TARIFF_BIND_MARGIN)
+
+
+def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason | None, solves: int,
+            truncated: bool, warnings: tuple[str, ...], t0: float) -> PlanResult:  # fmt: skip
+    inp, sim = prob.inp, sol.sim
+    tr, h = sim.trace, prob.drv.h
+    starts = prob.drv.start
+    blocks = []
+    for k in range(prob.N):
+        sl = prob.slots_of(k)
+        sel = slice(sl.start, sl.stop)
+        blocks.append(
+            PlannedBlock(
+                start=int(starts[sl.start]), end=int(starts[sl.stop - 1]) + SLOT_S, offset=int(sol.offsets[k]),
+                base_offset=int(prob.base[k]), ts=float(tr.ts[sel].mean()), t_in_end=float(tr.T[sl.stop - 1]),
+                t_in_min=float(tr.T[sel].min()), e_kwh=float((tr.p_el[sel] * h[sel]).sum()),
+                heater_kwh=float((tr.heater_kw[sel] * h[sel]).sum()),
+                dm_end=None if tr.dm is None else float(tr.dm[sl.stop - 1]), price=float(prob.price[sel].mean()),
+                price_estimated=bool(prob.price_est[sel].any()), cost=float(sim.slot_money[sel].sum()),
+                target=float(prob.target[sel].mean()), lower=float(prob.lower[sel].mean()),
+                quiet=bool(prob.quiet[sel].any()), hw=bool((prob.hw[sel] >= 0.999).any()),
+                reason=Reason.HOLD_TARGET,
+            )
+        )  # fmt: skip
+    prices = np.array([b.price for b in blocks])
+    cheap, dear = np.percentile(prices, CHEAP_PCT), np.percentile(prices, DEAR_PCT)
+    for k in range(1, prob.N):
+        sl = prob.slots_of(k)
+        b = blocks[k]
+        lifted = Reason.FLOOR_PROTECT if prob.quiet_lifted[k] and b.offset > b.base_offset else None
+        floor_hit = bool((tr.T[sl.start : sl.stop] < prob.floor[sl.start : sl.stop]).any())
+        upper = float(prob.upper[sl.stop - 1])
+        ramp = bool(prob.ramp[sl.start : sl.stop].any())
+        blocks[k] = replace(
+            b, reason=block_reason(b, lifted, None, upper, floor_hit, b.hw, ramp, cheap, dear)
+        )
+    blocks[0] = replace(blocks[0], reason=marker or Reason.HOLD_TARGET)
+
+    money24, stored24 = first_hours(sim, prob, DAY_H)
+    bmoney24, bstored24 = first_hours(base_sim, prob, DAY_H)
+    result = PlanResult(
+        created=inp.now, tier=ControlTier.MPC, blocks=tuple(blocks),
+        trajectory=tuple((int(t) + SLOT_S, float(v)) for t, v in zip(starts, tr.T, strict=True)),
+        requested_offset=int(sol.offsets[0]), neutral_offset=float(prob.neutral[0]),
+        authority=inp.settings.authority, reason=Reason.HOLD_TARGET, explanation="", explain_vars={},
+        expected_cost=sim.money + sim.charge + sim.terminal,
+        baseline_cost=base_sim.money + base_sim.charge + base_sim.terminal, comfort_cost=sim.comfort,
+        tariff_cost=sim.charge, expected_cost_24h=money24 + stored24 + sim.charge,
+        baseline_cost_24h=bmoney24 + bstored24 + base_sim.charge,
+        degree_hours_below=float((np.maximum(0.0, prob.lower - tr.T) * h).sum()),
+        heater_kwh=float((tr.heater_kw * h).sum()), min_dm=None if tr.dm is None else float(tr.dm.min()),
+        caps=dict(sol.caps), solves=solves, solve_ms=(time.monotonic() - t0) * 1000.0, truncated=truncated,
+        warnings=warnings,
+    )  # fmt: skip
+    reason, text, values = explain(result, inp)
+    blocks[0] = replace(blocks[0], reason=reason)
+    return replace(result, blocks=tuple(blocks), reason=reason, explanation=text, explain_vars=values)
+
+
+# --- degraded results -------------------------------------------------------------------------------------
+
+
+def _rule_base(inp: PlanInputs) -> tuple[int, float]:
+    """(base, neutral) for the current slot from the curve, or the fallback offset if that is not usable."""
+    s = inp.settings
+    try:
+        d = drivers(inp, 1)
+        c = schedule_arrays(inp.comfort, int(d.start[0]), 1)
+        natural, _ = _hw(inp, d, 1)
+        neutral = _neutral(inp, d, c["target"], natural, slice(0, 1))
+        if (inp.ts_now is None and inp.model.curve.prior_only) or not math.isfinite(neutral):
+            raise ValueError("no usable supply")
+    except (ValueError, IndexError, ZeroDivisionError):
+        return s.fallback_offset, float(s.fallback_offset)
+    return int(np.clip(round(neutral), s.offset_min, s.offset_max)), neutral
+
+
+def _rule_result(inp: PlanInputs, t0: float, warnings: tuple[str, ...]) -> PlanResult:
+    base, neutral = _rule_base(inp)
+    indoor_known = math.isfinite(inp.t_in) and inp.t_in_sigma <= INDOOR_SIGMA_MAX
+    offset, reason = rule_offset(inp, base, indoor_known, prices_known_h(inp))
+    return _single(inp, t0, ControlTier.RULE, offset, base, neutral, reason, warnings)
+
+
+def _last_resort(inp: PlanInputs, t0: float) -> PlanResult:
+    """Never lower the offset when even the rule policy failed."""
+    s = inp.settings
+    now = round(inp.offset_now) if math.isfinite(inp.offset_now) else s.fallback_offset
+    offset = max(now, s.fallback_offset)
+    return _single(inp, t0, ControlTier.RULE, offset, s.fallback_offset, float(s.fallback_offset),
+                   Reason.SOLVER_FALLBACK, ("solver_fallback",))  # fmt: skip
+
+
+def _single(inp: PlanInputs, t0: float, tier: ControlTier, offset: int, base: int, neutral: float,
+            reason: Reason, warnings: tuple[str, ...]) -> PlanResult:  # fmt: skip
+    slot0 = align_down(inp.now)
+    i = (slot0 - inp.prices.start) // SLOT_S
+    price = inp.prices.total[i] if 0 <= i < len(inp.prices.total) else inp.p_ref
+    try:
+        c = {k: float(v[0]) for k, v in schedule_arrays(inp.comfort, slot0, 1).items()}
+    except (IndexError, ValueError):
+        c = {"target": math.nan, "lower": math.nan, "quiet": 0.0}
+    block = PlannedBlock(
+        start=slot0, end=slot0 + SLOT_S, offset=offset, base_offset=base, ts=math.nan, t_in_end=inp.t_in,
+        t_in_min=inp.t_in, e_kwh=0.0, heater_kwh=0.0, dm_end=inp.dm_now, price=float(price),
+        price_estimated=False, cost=0.0, target=c["target"], lower=c["lower"], quiet=bool(c["quiet"]),
+        hw=False, reason=reason,
+    )  # fmt: skip
+    result = PlanResult(
+        created=inp.now, tier=tier, blocks=(block,), trajectory=(), requested_offset=offset,
+        neutral_offset=neutral, authority=inp.settings.authority, reason=reason, explanation="",
+        explain_vars={}, expected_cost=0.0, baseline_cost=0.0, comfort_cost=0.0, tariff_cost=0.0,
+        expected_cost_24h=0.0, baseline_cost_24h=0.0, degree_hours_below=0.0, heater_kwh=0.0,
+        min_dm=inp.dm_now, caps={}, solves=0, solve_ms=(time.monotonic() - t0) * 1000.0, truncated=False,
+        warnings=warnings,
+    )  # fmt: skip
+    try:
+        values = explain_vars(result, inp, reason, np.array([block.price]))
+        text = render(reason, values)
+    except Exception:  # noqa: BLE001
+        values, text = {"reason": str(reason)}, str(reason)
+    return replace(result, explanation=text, explain_vars=values)

@@ -1,0 +1,66 @@
+replan:
+  fields:
+    config_entry_id: &entry
+      selector:
+        config_entry:
+          integration: heatpump_planner
+
+refit_model:
+  fields:
+    config_entry_id: *entry
+
+reset_model:
+  fields:
+    config_entry_id: *entry
+    since:
+      selector:
+        datetime:
+
+add_regime_break:
+  fields:
+    config_entry_id: *entry
+    at:
+      required: true
+      selector:
+        datetime:
+    note:
+      selector:
+        text:
+
+remove_regime_break:
+  fields:
+    config_entry_id: *entry
+    at:
+      required: true
+      selector:
+        datetime:
+
+set_override:
+  fields:
+    config_entry_id: *entry
+    offset:
+      required: true
+      selector:
+        number:
+          min: -10
+          max: 10
+          step: 1
+          mode: box
+    duration:
+      required: true
+      default:
+        hours: 1
+      selector:
+        duration:
+
+clear_override:
+  fields:
+    config_entry_id: *entry
+
+boost_hot_water:
+  fields:
+    config_entry_id: *entry
+
+get_plan:
+  fields:
+    config_entry_id: *entry

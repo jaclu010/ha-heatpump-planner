@@ -1,0 +1,297 @@
+"""InputReader: entity states -> InputSnapshot with per-input health.
+
+Every mapped input becomes a `Reading`. Short unavailable/unknown spells and short zero blanks on power
+inputs hold the last value (the same rules the sampler applies to the bins); units are converted to °C/kW.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, STATE_ON, UnitOfPower, UnitOfTemperature
+from homeassistant.core import HomeAssistant, State
+from homeassistant.util.unit_conversion import EnergyConverter, PowerConverter, TemperatureConverter
+
+from .const import (
+    CONF_ADJACENT_ENTITY,
+    CONF_AUX_POWER_ENTITY,
+    CONF_COMPRESSOR_POWER_ENTITY,
+    CONF_DAY_RATE,
+    CONF_DAY_RATE_ENTITY,
+    CONF_DEFROST_ENTITY,
+    CONF_DEFROST_STATES,
+    CONF_DM_ENTITY,
+    CONF_EARLY_START_ENTITY,
+    CONF_GRID_FEE_ENTITY,
+    CONF_HW_ACTIVE_ENTITY,
+    CONF_HW_ACTIVE_STATES,
+    CONF_HW_TEMP_ENTITY,
+    CONF_INDOOR_ENTITIES,
+    CONF_INDOOR_STALE_H,
+    CONF_INDOOR_VALIDITY_ATTRIBUTE,
+    CONF_LARGE_LOAD_ENTITY,
+    CONF_MAX_FREQ_ENTITY,
+    CONF_METER_ENTITY,
+    CONF_NIGHT_RATE,
+    CONF_NIGHT_RATE_ENTITY,
+    CONF_OUTDOOR_ENTITY,
+    CONF_OUTPUT_ENTITY,
+    CONF_POWER_ENTITY,
+    CONF_SUPPLY_ENTITY,
+    CONF_SUPPLY_MEASURED_ENTITY,
+    CONF_VENTILATION_ENTITY,
+    CONF_VENTILATION_OK_MAX,
+    CONF_VENTILATION_OK_MIN,
+    CONF_VENTILATION_OK_STATES,
+    CONF_WORKDAY_ENTITY,
+    OPTION_DEFAULTS,
+    STALE_OPTION_KEYS,
+)
+from .core.defaults import INDOOR_STALE_H
+from .core.health import (
+    DEFAULT_RULES,
+    HealthRule,
+    evaluate,
+    hold_through_blank,
+    is_blank_state,
+    is_zero_blank,
+    validity_ok,
+)
+from .core.types import HOUR_S, Health, Reading
+
+_DEFROST_STATES = ("on", "defrost", "defrosting")
+_ANY = HealthRule(None, -math.inf, math.inf)
+NOT_CONFIGURED = Reading(None, Health.NOT_CONFIGURED, None, None)
+
+
+@dataclass(frozen=True, slots=True)
+class InputSnapshot:
+    """All live inputs at one tick; `Reading.value` is in °C / kW (meter: kW, or kWh for energy meters)."""
+
+    indoor: tuple[Reading, ...]
+    outdoor: Reading
+    supply: Reading
+    output: Reading
+    output_min: float
+    output_max: float
+    output_step: float
+    power: Reading
+    compressor: Reading
+    aux: Reading
+    dm: Reading
+    max_freq: Reading
+    hw_active: bool | None
+    hw_temp: Reading
+    meter: Reading
+    adjacent: Reading
+    vent_ok: bool | None
+    early_start: bool
+    workday_today: bool | None
+    workday_tomorrow: bool | None
+    rate_entities: dict[str, float | None]
+    supply_measured: Reading = NOT_CONFIGURED
+    grid_fee: float | None = None
+    large_load: bool = False
+    missing: tuple[str, ...] = field(default=())  # configured entity ids without a state
+
+    def health(self) -> dict[str, Health]:
+        """Health per input name (indoor as the best of its sensors)."""
+        out = {
+            name: getattr(self, name).health
+            for name in ("outdoor", "supply", "output", "power", "compressor", "aux", "dm", "max_freq",
+                         "hw_temp", "meter", "adjacent")
+        }  # fmt: skip
+        if self.indoor:
+            out["indoor"] = (
+                Health.OK if any(r.health == Health.OK for r in self.indoor) else self.indoor[0].health
+            )
+        else:
+            out["indoor"] = Health.NOT_CONFIGURED
+        return out
+
+
+def _float(value: Any) -> float | None:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+class InputReader:
+    """Reads the mapped entities synchronously (event loop, no I/O) and remembers last values for blanks."""
+
+    def __init__(self, hass: HomeAssistant, options: Mapping[str, Any]) -> None:
+        self.hass = hass
+        self.options = options
+        self._last: dict[str, tuple[float, float]] = {}  # entity -> (last good value, its last_reported)
+        self.rules = {name: self._rule(name) for name in DEFAULT_RULES}
+
+    def _rule(self, name: str) -> HealthRule:
+        rule = DEFAULT_RULES[name]
+        if name == "indoor":
+            stale_h = float(self.options.get(CONF_INDOOR_STALE_H) or INDOOR_STALE_H)
+            return dataclasses.replace(rule, max_age_s=stale_h * HOUR_S)
+        key = STALE_OPTION_KEYS.get(name)
+        if key and self.options.get(key) not in (None, ""):
+            return dataclasses.replace(rule, max_age_s=float(self.options[key]) * 60)
+        return rule
+
+    def _opt(self, key: str) -> Any:
+        value = self.options.get(key)
+        return None if value in (None, "") else value
+
+    def read(self, now: int) -> InputSnapshot:
+        """Snapshot of every input at `now`."""
+        opt = self._opt
+        output = self._state(opt(CONF_OUTPUT_ENTITY))
+        attrs = output.attributes if output else {}
+        out_min = _float(attrs.get("min"))
+        out_max = _float(attrs.get("max"))
+        out_rule = HealthRule(
+            None, out_min if out_min is not None else -math.inf, out_max if out_max is not None else math.inf
+        )
+        rates = {
+            "day": self._rate(CONF_DAY_RATE_ENTITY, CONF_DAY_RATE),
+            "night": self._rate(CONF_NIGHT_RATE_ENTITY, CONF_NIGHT_RATE),
+        }
+        indoor_ids = list(self.options.get(CONF_INDOOR_ENTITIES) or [])
+        configured = [
+            *indoor_ids,
+            *(
+                opt(k)
+                for k in (CONF_OUTPUT_ENTITY, CONF_OUTDOOR_ENTITY, CONF_SUPPLY_ENTITY, CONF_POWER_ENTITY,
+                          CONF_DM_ENTITY, CONF_AUX_POWER_ENTITY, CONF_COMPRESSOR_POWER_ENTITY, CONF_METER_ENTITY)
+                if opt(k)
+            ),
+        ]  # fmt: skip
+        return InputSnapshot(
+            indoor=tuple(self._indoor(eid, now) for eid in indoor_ids),
+            outdoor=self._reading(opt(CONF_OUTDOOR_ENTITY), now, self.rules["outdoor"], "temp"),
+            supply=self._reading(opt(CONF_SUPPLY_ENTITY), now, self.rules["supply"], "temp"),
+            output=self._reading(opt(CONF_OUTPUT_ENTITY), now, out_rule, "plain"),
+            output_min=out_min if out_min is not None else -math.inf,
+            output_max=out_max if out_max is not None else math.inf,
+            output_step=_float(attrs.get("step")) or 1.0,
+            power=self._reading(opt(CONF_POWER_ENTITY), now, self.rules["power"], "power"),
+            compressor=self._reading(
+                opt(CONF_COMPRESSOR_POWER_ENTITY), now, self.rules["compressor"], "power"
+            ),
+            aux=self._reading(opt(CONF_AUX_POWER_ENTITY), now, self.rules["aux"], "power"),
+            dm=self._reading(opt(CONF_DM_ENTITY), now, self.rules["dm"], "plain"),
+            max_freq=self._reading(opt(CONF_MAX_FREQ_ENTITY), now, self.rules["max_freq"], "plain"),
+            hw_active=self._hw_active(),
+            hw_temp=self._reading(opt(CONF_HW_TEMP_ENTITY), now, self.rules["hw_temp"], "temp"),
+            meter=self._reading(opt(CONF_METER_ENTITY), now, self.rules["meter"], "meter"),
+            adjacent=self._reading(opt(CONF_ADJACENT_ENTITY), now, self.rules["adjacent"], "temp"),
+            vent_ok=self._vent_ok(),
+            early_start=self._is_on(opt(CONF_EARLY_START_ENTITY)) is True,
+            workday_today=self._is_on(opt(CONF_WORKDAY_ENTITY)),
+            workday_tomorrow=None,
+            rate_entities=rates,
+            supply_measured=self._reading(
+                opt(CONF_SUPPLY_MEASURED_ENTITY), now, self.rules["supply"], "temp"
+            ),
+            grid_fee=self._number(opt(CONF_GRID_FEE_ENTITY)),
+            large_load=self._is_on(opt(CONF_LARGE_LOAD_ENTITY)) is True,
+            missing=tuple(eid for eid in configured if self.hass.states.get(eid) is None),
+        )
+
+    # --- helpers --------------------------------------------------------------------------------------------
+
+    def _state(self, eid: str | None) -> State | None:
+        return self.hass.states.get(eid) if eid else None
+
+    def _number(self, eid: str | None) -> float | None:
+        st = self._state(eid)
+        return None if st is None else _float(st.state)
+
+    def _rate(self, entity_key: str, value_key: str) -> float | None:
+        if eid := self._opt(entity_key):
+            return self._number(eid)
+        return _float(self._opt(value_key))
+
+    def _is_on(self, eid: str | None) -> bool | None:
+        st = self._state(eid)
+        if st is None or is_blank_state(st.state):
+            return None
+        return st.state == STATE_ON
+
+    def _convert(self, st: State, kind: str) -> tuple[float | None, HealthRule | None]:
+        """(value in °C/kW, rule override) of a numeric state."""
+        value = _float(st.state)
+        if value is None:
+            return None, None
+        unit = st.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
+        if kind == "temp" and unit in TemperatureConverter.VALID_UNITS and unit != UnitOfTemperature.CELSIUS:
+            return TemperatureConverter.convert(value, unit, UnitOfTemperature.CELSIUS), None
+        if kind in ("power", "meter") and unit in PowerConverter.VALID_UNITS:
+            return PowerConverter.convert(value, unit, UnitOfPower.KILO_WATT), None
+        if kind == "meter" and unit in EnergyConverter.VALID_UNITS:
+            return value, _ANY  # energy meter: cumulative kWh, only staleness applies
+        return value, None
+
+    def _reading(self, eid: str | None, now: int, rule: HealthRule, kind: str) -> Reading:
+        if not eid:
+            return NOT_CONFIGURED
+        st = self._state(eid)
+        if st is None:
+            return Reading(None, Health.MISSING, None, eid)
+        value, override = self._convert(st, kind)
+        rule = override or rule
+        held_s = now - st.last_changed_timestamp
+        last = self._last.get(eid)
+        blank = value is None or (
+            kind in ("power", "meter") and is_zero_blank(last[0] if last else None, value, held_s)
+        )
+        if blank:
+            held = hold_through_blank(last[0] if last else None, held_s, rule) if last else None
+            if held is None or last is None:
+                return Reading(None, Health.MISSING, now - st.last_reported_timestamp, eid)
+            age = now - last[1]
+            return Reading(held, evaluate(held, age, rule), age, eid)
+        self._last[eid] = (value, st.last_reported_timestamp)
+        age = now - st.last_reported_timestamp
+        return Reading(value, evaluate(value, age, rule), age, eid)
+
+    def _indoor(self, eid: str, now: int) -> Reading:
+        """Indoor reading; a state failing the validity attribute counts as MISSING."""
+        st = self._state(eid)
+        validity = self._opt(CONF_INDOOR_VALIDITY_ATTRIBUTE)
+        if st is not None and not is_blank_state(st.state) and not validity_ok(st.attributes, validity):
+            return Reading(None, Health.MISSING, now - st.last_reported_timestamp, eid)
+        return self._reading(eid, now, self.rules["indoor"], "temp")
+
+    def _hw_active(self) -> bool | None:
+        st = self._state(self._opt(CONF_HW_ACTIVE_ENTITY))
+        if st is None or is_blank_state(st.state):
+            return None
+        states = self.options.get(CONF_HW_ACTIVE_STATES) or OPTION_DEFAULTS[CONF_HW_ACTIVE_STATES]
+        return st.state.casefold() in {str(s).casefold() for s in states}
+
+    def _vent_ok(self) -> bool | None:
+        """Ventilation within its normal range and no defrost; None when neither is mapped or known."""
+        vent: bool | None = None
+        if (st := self._state(self._opt(CONF_VENTILATION_ENTITY))) is not None and not is_blank_state(
+            st.state
+        ):
+            ok_states = {str(s).casefold() for s in self.options.get(CONF_VENTILATION_OK_STATES) or []}
+            if ok_states:
+                vent = st.state.casefold() in ok_states
+            elif (value := _float(st.state)) is not None:
+                lo, hi = (
+                    _float(self._opt(CONF_VENTILATION_OK_MIN)),
+                    _float(self._opt(CONF_VENTILATION_OK_MAX)),
+                )
+                vent = (lo is None or value >= lo) and (hi is None or value <= hi)
+        defrost: bool | None = None
+        if (st := self._state(self._opt(CONF_DEFROST_ENTITY))) is not None and not is_blank_state(st.state):
+            states = self.options.get(CONF_DEFROST_STATES) or _DEFROST_STATES
+            defrost = st.state.casefold() in {str(s).casefold() for s in states}
+        if vent is False or defrost is True:
+            return False
+        return None if vent is None and defrost is None else True
