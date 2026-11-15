@@ -17,7 +17,7 @@ from .core.bins import BinAccumulator, TrainingBuffer
 from .core.defaults import BUFFER_DAYS
 from .core.estimator import IndoorEstimator
 from .core.timegrid import zone
-from .core.types import HOUR_S, EstimatorState, Health, WeatherSeries
+from .core.types import HOUR_S, CurveParams, EstimatorState, Health, WeatherSeries
 from .core.weather_parse import merge
 from .history import HistoryLoader
 from .hotwater_ha import HotWaterExecutor
@@ -73,7 +73,12 @@ class PlannerRuntime:
     @callback
     def async_start(self) -> None:
         """Start listeners and timers; no network or recorder access."""
-        self._unsubs += [self.writer.async_start(), self.hw.async_start(), self.sampler.async_start()]
+        self._unsubs += [
+            self.writer.async_start(),
+            self.hw.async_start(),
+            self.sampler.async_start(),
+            self.inputs.async_start(),
+        ]
         self.coordinator.async_start()
 
     async def async_shutdown(self) -> None:
@@ -220,6 +225,7 @@ async def async_build_runtime(hass: HomeAssistant, entry: ConfigEntry) -> Planne
     rt.learner = Learner(hass, entry, options, buf, weather=lambda: rt.weather_backfill,
                          on_update=lambda: rt.coordinator.on_model_update())  # fmt: skip
     rt.learner.restore(stored.get("learner") or {})
+    inputs.supply_clamps = lambda: _supply_clamps(rt.learner.model.curve)
     rt.tariff.restore(stored.get("tariff") or {})
     rt.coordinator = PlannerCoordinator(hass, rt, stored)
     rt.writer.mode = rt.coordinator.mode
@@ -234,3 +240,8 @@ async def async_build_runtime(hass: HomeAssistant, entry: ConfigEntry) -> Planne
     }
     rt.estimator.restart(now, current)
     return rt
+
+
+def _supply_clamps(curve: CurveParams) -> tuple[float, float]:
+    """The learned heating curve's supply clamps (ts_min, ts_max)."""
+    return curve.ts_min, curve.ts_max

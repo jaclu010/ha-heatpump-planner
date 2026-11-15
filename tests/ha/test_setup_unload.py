@@ -94,6 +94,31 @@ async def test_unload_writes_nothing_and_saves(
     assert f"{DOMAIN}.{entry.entry_id}.history" in hass_storage
 
 
+async def test_unload_removes_the_registry_listener(
+    hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Input liveness follows entity-registry changes while loaded; an unload (every options save reloads)
+    removes that listener, so no old InputReader stays subscribed. The reader uses the learned curve's
+    supply clamps."""
+    await prepare(hass, freezer, aioclient_mock)
+    listeners = hass.bus.async_listeners
+    before = listeners().get(er.EVENT_ENTITY_REGISTRY_UPDATED, 0)
+    entry = await setup_entry(hass)
+    rt = entry.runtime_data
+    curve = rt.learner.model.curve
+    assert rt.inputs.supply_clamps() == (curve.ts_min, curve.ts_max)
+    liveness = rt.inputs.liveness
+    liveness.newest("sensor.outdoor", {})  # builds the source groups
+    assert liveness._keys is not None and listeners().get(er.EVENT_ENTITY_REGISTRY_UPDATED, 0) > before
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert listeners().get(er.EVENT_ENTITY_REGISTRY_UPDATED, 0) == before
+    liveness.newest("sensor.outdoor", {})
+    er.async_get(hass).async_get_or_create("sensor", "test", "late", suggested_object_id="late")
+    await hass.async_block_till_done()
+    assert liveness._keys is not None  # nothing invalidates the unloaded reader any more
+
+
 async def test_reload_restores_mode(
     hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker
 ) -> None:

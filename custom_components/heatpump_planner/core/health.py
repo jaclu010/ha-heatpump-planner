@@ -7,11 +7,21 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .defaults import BLANK_TOLERANCE_S, HEALTH_RULES, ZERO_BLANK_PREV_KW
-from .types import Health
+from .defaults import (
+    BLANK_TOLERANCE_S,
+    CONSTANT_IDLE_KW,
+    CONSTANT_MAX_H,
+    CURVE_CLAMP_MARGIN,
+    HEALTH_RULES,
+    HEATING_SETTLE_S,
+    ZERO_BLANK_PREV_KW,
+)
+from .types import HOUR_S, Health
 
 BLANK_STATES = frozenset({"unavailable", "unknown"})
 _TRUE_STRINGS = frozenset({"on", "true", "yes"})
+_IDLE_AT_REST = frozenset({"power", "compressor", "aux"})  # an idle reading may hold for weeks
+_WHILE_HEATING = frozenset({"supply", "dm"})  # only move while the pump heats the house
 
 
 @dataclass(frozen=True)
@@ -36,6 +46,55 @@ def evaluate(value: float | None, age_s: float | None, rule: HealthRule) -> Heal
     if not rule.lo <= value <= rule.hi:
         return Health.IMPLAUSIBLE
     return Health.OK
+
+
+def effective_age(own_s: float, source_s: float | None, constant_max_s: float | None) -> float:
+    """Age that staleness is judged on.
+
+    `own_s` is the time since the entity's own last report, `source_s` the time since the newest report of any
+    sensor of the same source (device), None when unknown. A value that holds steady while its source keeps
+    reporting is current, so the younger of the two counts; once the value has not changed for longer than
+    `constant_max_s` (None = no limit, see `constant_max_s()`) the own age counts again, so a register that
+    stopped updating on a live source still goes stale. A silent source makes both ages grow.
+    """
+    if source_s is None or (constant_max_s is not None and own_s > constant_max_s):
+        return own_s
+    return min(own_s, source_s)
+
+
+def space_heating(compressor_kw: float | None, hw_off_s: float | None, outdoor_c: float | None,
+                  summer_idle_c: float) -> bool:  # fmt: skip
+    """The pump visibly heats the house: the compressor runs, hot water has been off for HEATING_SETTLE_S and
+    it is colder than the summer-idle temperature. Degree minutes and the calculated supply move all the time
+    then; a blocked heating season (summer, a hot-water run, cooling) may hold them still for weeks. None
+    (unknown) never counts as heating."""
+    return (
+        compressor_kw is not None
+        and compressor_kw > CONSTANT_IDLE_KW
+        and hw_off_s is not None
+        and hw_off_s >= HEATING_SETTLE_S
+        and outdoor_c is not None
+        and outdoor_c < summer_idle_c
+    )
+
+
+def constant_max_s(name: str, value: float | None, *, heating: bool, supply_clamps: tuple[float, float]
+                   ) -> float | None:  # fmt: skip
+    """Longest unchanged spell (s) of a sourced input on a live source before its own age counts again
+    (CONSTANT_MAX_H); None = no limit. A value at rest has none: power inputs at or below CONSTANT_IDLE_KW, a
+    supply within CURVE_CLAMP_MARGIN of `supply_clamps` (ts_min, ts_max), and supply and degree minutes while the
+    pump is not `heating` (space_heating)."""
+    hours = CONSTANT_MAX_H.get(name)
+    if hours is None or value is None:
+        return None
+    if name in _IDLE_AT_REST and value <= CONSTANT_IDLE_KW:
+        return None
+    if name in _WHILE_HEATING and not heating:
+        return None
+    lo, hi = supply_clamps
+    if name == "supply" and not lo + CURVE_CLAMP_MARGIN < value < hi - CURVE_CLAMP_MARGIN:
+        return None
+    return hours * HOUR_S
 
 
 def is_blank_state(state: str | None) -> bool:

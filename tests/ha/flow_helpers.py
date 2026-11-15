@@ -59,3 +59,15 @@ def suggested(result: dict[str, Any], key: str) -> Any:
         if str(marker) == key:
             return (marker.description or {}).get("suggested_value")
     raise KeyError(key)
+
+
+def suggested_section(result: dict[str, Any], name: str) -> dict[str, Any]:
+    """Suggested values of the fields inside a form section (fields without one are left out)."""
+    for marker, value in result["data_schema"].schema.items():
+        if str(marker) == name and isinstance(value, section):
+            return {
+                str(m): m.description["suggested_value"]
+                for m in value.schema.schema
+                if (getattr(m, "description", None) or {}).get("suggested_value") is not None
+            }
+    raise KeyError(name)

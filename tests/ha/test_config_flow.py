@@ -35,6 +35,7 @@ from .flow_helpers import (
     configure,
     set_inputs,
     suggested,
+    suggested_section,
 )
 from .runtime_helpers import price_attrs
 
@@ -376,33 +377,182 @@ async def test_duplicate_output_aborts(hass: HomeAssistant) -> None:
     assert result["type"] == FlowResultType.ABORT and result["reason"] == "already_configured"
 
 
-def _nibe_device(hass: HomeAssistant) -> None:
+_C = {"unit_of_measurement": "°C", "device_class": "temperature", "state_class": "measurement"}
+_W = {"unit_of_measurement": "W", "device_class": "power", "state_class": "measurement"}
+_KW = {"unit_of_measurement": "kW", "device_class": "power", "state_class": "measurement"}
+_HZ = {"unit_of_measurement": "Hz", "state_class": "measurement"}
+_KWH = {"unit_of_measurement": "kWh", "device_class": "energy", "state_class": "total_increasing"}
+_HOURS = {"unit_of_measurement": "h", "device_class": "duration", "state_class": "total_increasing"}
+# A NIBE exhaust-air pump over MQTT as it really reports: (domain, object id, name, state, attributes)
+_HP1 = (
+    ("number", "hp1_heating_curve_offset", "Heating curve offset", "0", {"min": -10, "max": 10, "step": 1}),
+    ("sensor", "hp1_bt1_outdoor_temperature", "BT1 Outdoor Temperature", "2.6", _C),
+    ("sensor", "hp1_mean_outdoor_temperature", "Mean Outdoor Temperature", "2.2", _C),
+    ("sensor", "hp1_calculated_supply_temperature_s1", "Calculated Supply Temperature S1", "27.9", _C),
+    ("sensor", "hp1_bt2_supply_line_temperature", "BT2 Supply Line Temperature", "unknown", _C),
+    ("sensor", "hp1_bt61_supply_radiator_temperature", "BT61 Supply Radiator Temperature", "29.5", _C),
+    ("sensor", "hp1_bt62_return_radiator_temperature", "BT62 Return Radiator Temperature", "27.1", _C),
+    ("sensor", "hp1_bt50_room_temperature", "BT50 Room Temperature", "22.6", _C),
+    ("sensor", "hp1_bt6_hot_water_load", "BT6 Hot Water Load", "50.4", _C),
+    ("sensor", "hp1_bt7_hot_water_top", "BT7 Hot Water Top", "unknown", _C),  # register not polled
+    ("sensor", "hp1_compressor_input_power", "Compressor Input Power", "380", _W),
+    ("sensor", "hp1_compressor_frequency", "Compressor Frequency", "24.9", _HZ),
+    ("sensor", "hp1_compressor_current_max_frequency", "Compressor Current Max Frequency", "97", _HZ),
+    ("sensor", "hp1_max_compressor_frequency", "Max Compressor Frequency", "120", {"unit_of_measurement": "Hz"}),
+    ("sensor", "hp1_min_compressor_frequency", "Min Compressor Frequency", "20", {"unit_of_measurement": "Hz"}),
+    ("sensor", "hp1_degree_minutes", "Degree Minutes", "-233.1", {"state_class": "measurement"}),
+    ("sensor", "hp1_dm_start_heating", "DM Start Heating", "-60", {}),
+    ("sensor", "hp1_dm_diff_start_addition", "DM Diff Start Addition", "640", {}),
+    ("sensor", "hp1_priority", "Priority", "Heating", {}),
+    ("sensor", "hp1_compressor_energy_total", "Compressor Energy Total", "25000.5", _KWH),
+    ("sensor", "hp1_compressor_starts", "Compressor Starts", "15000", {"state_class": "total_increasing"}),
+    ("sensor", "hp1_compressor_operating_time", "Compressor Operating Time", "30000", _HOURS),
+    ("sensor", "hp1_int_el_add_operating_time", "Int. el.add. Operating Time", "812.5", _HOURS),
+    ("sensor", "hp1_int_el_add_power", "Int. el.add. Power", "0", _KW),
+    ("sensor", "hp1_max_int_add_power_setting", "Max Int. Add. Power Setting", "6.5",
+     {"unit_of_measurement": "kW", "device_class": "power"}),
+    ("sensor", "hp1_heat_meter_heating", "Heat Meter Heating", "unknown", _KWH),
+    ("sensor", "hp1_eb100_be1_current", "EB100-BE1 Current", "4.7", {"unit_of_measurement": "A"}),
+    ("sensor", "hp1_fan_mode", "Fan Mode", "Normal", {}),
+    ("sensor", "hp1_alarm", "Alarm", "No alarm", {}),
+    ("sensor", "hp1_fuse_size", "Fuse Size", "20", {"unit_of_measurement": "A"}),
+)  # fmt: skip
+# Template sensors without a device that share the device's prefix
+_HP1_LOOSE = (
+    ("sensor", "hp1_eleffekt", "HP1 Eleffekt", "380", _W),
+    ("sensor", "hp1_total_electrical_power", "House power", "1368", _W),
+    ("sensor", "hp1_elpatron_energi", "HP1 Elpatron energi", "1.13", _KWH),
+    ("sensor", "hp1_outdoor_temperature_filtered", "HP1 outdoor filtered", "2.5", _C),
+)
+HP1_OUTPUT = "number.hp1_heating_curve_offset"
+
+
+def _hp1(hass: HomeAssistant) -> None:
+    """The pump above: an MQTT device with its entities and states, plus device-less template sensors."""
     host = MockConfigEntry(domain="mqtt")
     host.add_to_hass(hass)
     device = dr.async_get(hass).async_get_or_create(
         config_entry_id=host.entry_id, identifiers={("mqtt", "hp1")}, manufacturer="NIBE", model="F730"
     )
     ent_reg = er.async_get(hass)
-    for domain, object_id, name in (
-        ("number", "nibe_hp_heating_curve_offset", "Heating curve offset"),
-        ("sensor", "nibe_hp_bt1_outdoor_temperature", "BT1 Outdoor temperature"),
-        ("sensor", "nibe_hp_bt1_average", "BT1 average"),
-        ("sensor", "nibe_hp_calculated_supply_temperature_s1", "Calculated supply S1"),
-        ("sensor", "nibe_hp_bt61_supply", "BT61 Supply"),
-        ("sensor", "nibe_hp_eleffekt", "Eleffekt"),
-        ("sensor", "nibe_hp_total_electrical_power", "Total electrical power"),
-        ("sensor", "nibe_hp_compressor_input_power", "Compressor input power"),
-        ("sensor", "nibe_hp_int_el_add_power", "Int el add power"),
-        ("sensor", "nibe_hp_degree_minutes", "Degree minutes"),
-        ("sensor", "nibe_hp_compressor_frequency", "Compressor frequency"),
-        ("sensor", "nibe_hp_max_compressor_frequency", "Max compressor frequency"),
-        ("sensor", "nibe_hp_priority", "Priority"),
-        ("sensor", "nibe_hp_bt7_hot_water_top", "BT7 Hot water top"),
-        ("sensor", "nibe_hp_bt50_room_temperature", "BT50 Room temperature"),
-        ("sensor", "nibe_hp_bt12_condenser_out", "BT12 Condenser out"),
+    for rows, platform, device_id in ((_HP1, "mqtt", device.id), (_HP1_LOOSE, "template", None)):
+        for domain, object_id, name, state, attrs in rows:
+            ent_reg.async_get_or_create(domain, platform, object_id, suggested_object_id=object_id,
+                                        device_id=device_id, original_name=name,
+                                        config_entry=host if device_id else None)  # fmt: skip
+            hass.states.async_set(f"{domain}.{object_id}", state, {**attrs, "friendly_name": name})
+
+
+async def test_autodetect_real_device(hass: HomeAssistant) -> None:
+    """Units, counters, settings and unknown states as a real pump reports them (the v0.1.0 symptoms: the
+    heater's operating-time counter as its power, the unpolled BT7 as hot water, no power sensor)."""
+    _hp1(hass)
+    assert suggest_inputs(hass, HP1_OUTPUT) == {
+        "outdoor_entity": "sensor.hp1_bt1_outdoor_temperature",  # device first, not the mean or a template
+        "supply_entity": "sensor.hp1_calculated_supply_temperature_s1",
+        "supply_kind": "calculated",
+        "supply_measured_entity": "sensor.hp1_bt61_supply_radiator_temperature",  # BT2 is unknown
+        "power_entity": "sensor.hp1_eleffekt",  # template without a device; not the house total
+        "compressor_power_entity": "sensor.hp1_compressor_input_power",
+        "aux_power_entity": "sensor.hp1_int_el_add_power",  # not the hours counter, the setting or the kWh
+        "dm_entity": "sensor.hp1_degree_minutes",
+        "compressor_freq_entity": "sensor.hp1_compressor_frequency",
+        "max_freq_entity": "sensor.hp1_compressor_current_max_frequency",  # the live limit, not the setting
+        "hw_active_entity": "sensor.hp1_priority",
+        "hw_temp_entity": "sensor.hp1_bt6_hot_water_load",  # BT7 is unknown
+        "adjacent_entity": "sensor.hp1_bt50_room_temperature",
+    }
+    # with values everywhere the preferred keyword wins; without a live limit the static setting is next
+    hass.states.async_set("sensor.hp1_bt7_hot_water_top", "51.0", _C)
+    hass.states.async_set("sensor.hp1_bt2_supply_line_temperature", "30.1", _C)
+    hass.states.async_set("sensor.hp1_compressor_current_max_frequency", "unavailable", _HZ)
+    out = suggest_inputs(hass, HP1_OUTPUT)
+    assert out["hw_temp_entity"] == "sensor.hp1_bt7_hot_water_top"
+    assert out["supply_measured_entity"] == "sensor.hp1_bt2_supply_line_temperature"
+    assert out["max_freq_entity"] == "sensor.hp1_max_compressor_frequency"
+    # no heater power sensor at all: nothing rather than a counter, setting or energy sensor
+    er.async_get(hass).async_remove("sensor.hp1_int_el_add_power")
+    hass.states.async_remove("sensor.hp1_int_el_add_power")
+    assert "aux_power_entity" not in suggest_inputs(hass, HP1_OUTPUT)
+
+
+async def test_autodetect_real_device_in_flow(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The sensors step and the sectioned heat-pump step show the corrected suggestions (where v0.1.0 showed
+    the heater's hours counter, the unpolled BT7 and no power sensor)."""
+    _hp1(hass)
+    set_inputs(hass)
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    fid = result["flow_id"]
+    result = await configure(
+        hass, fid, {"name": "x", "output_entity": HP1_OUTPUT, "pump_type": "exhaust_air"}
+    )
+    assert suggested(result, "outdoor_entity") == "sensor.hp1_bt1_outdoor_temperature"
+    assert suggested(result, "supply_entity") == "sensor.hp1_calculated_supply_temperature_s1"
+    aioclient_mock.get(NORDPOOL_URL, json={})
+    aioclient_mock.get(OM_FORECAST, json={})
+    sensors = {"indoor_entities": [INDOOR], "outdoor_entity": "sensor.hp1_bt1_outdoor_temperature",
+               "supply_entity": "sensor.hp1_calculated_supply_temperature_s1", "supply_kind": "calculated"}  # fmt: skip
+    for data in (sensors, {"next_step_id": "price_nordpool"}, {"nordpool_area": "FI"}, {"fallback_source": "none"},
+                 {"grid": {}}, {"next_step_id": "weather_open_meteo"}, {}, {}):  # fmt: skip
+        result = await configure(hass, fid, data)
+    assert result["step_id"] == "heat_pump"
+    assert suggested_section(result, "power") == {
+        "power_entity": "sensor.hp1_eleffekt",
+        "compressor_power_entity": "sensor.hp1_compressor_input_power",
+        "aux_power_entity": "sensor.hp1_int_el_add_power",
+    }
+    assert suggested_section(result, "state") == {
+        "dm_entity": "sensor.hp1_degree_minutes",
+        "compressor_freq_entity": "sensor.hp1_compressor_frequency",
+        "max_freq_entity": "sensor.hp1_compressor_current_max_frequency",
+        "hw_active_entity": "sensor.hp1_priority",
+        "hw_temp_entity": "sensor.hp1_bt6_hot_water_load",
+    }
+    assert suggested_section(result, "zone") == {"adjacent_entity": "sensor.hp1_bt50_room_temperature"}
+    assert suggested_section(result, "supply") == {
+        "supply_measured_entity": "sensor.hp1_bt61_supply_radiator_temperature"
+    }
+
+
+async def test_autodetect_after_a_rename(hass: HomeAssistant) -> None:
+    """One renamed entity on the pump's device does not hide the device-less template power sensor."""
+    _hp1(hass)
+    er.async_get(hass).async_update_entity("sensor.hp1_fan_mode", new_entity_id="sensor.ventilation_mode")
+    assert suggest_inputs(hass, HP1_OUTPUT)["power_entity"] == "sensor.hp1_eleffekt"
+
+
+def _nibe_device(hass: HomeAssistant) -> None:
+    """Registry entries only (no states yet): units and device classes come from the registry."""
+    host = MockConfigEntry(domain="mqtt")
+    host.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=host.entry_id, identifiers={("mqtt", "hp1")}, manufacturer="NIBE", model="F730"
+    )
+    ent_reg = er.async_get(hass)
+    temp, power, hz = ("°C", "temperature"), ("W", "power"), ("Hz", None)
+    for domain, object_id, name, unit in (
+        ("number", "nibe_hp_heating_curve_offset", "Heating curve offset", (None, None)),
+        ("sensor", "nibe_hp_bt1_outdoor_temperature", "BT1 Outdoor temperature", temp),
+        ("sensor", "nibe_hp_bt1_average", "BT1 average", temp),
+        ("sensor", "nibe_hp_calculated_supply_temperature_s1", "Calculated supply S1", temp),
+        ("sensor", "nibe_hp_bt61_supply", "BT61 Supply", temp),
+        ("sensor", "nibe_hp_eleffekt", "Eleffekt", power),
+        ("sensor", "nibe_hp_total_electrical_power", "Total electrical power", power),
+        ("sensor", "nibe_hp_compressor_input_power", "Compressor input power", power),
+        ("sensor", "nibe_hp_int_el_add_power", "Int el add power", ("kW", "power")),
+        ("sensor", "nibe_hp_degree_minutes", "Degree minutes", (None, None)),
+        ("sensor", "nibe_hp_compressor_frequency", "Compressor frequency", hz),
+        ("sensor", "nibe_hp_max_compressor_frequency", "Max compressor frequency", hz),
+        ("sensor", "nibe_hp_priority", "Priority", (None, None)),
+        ("sensor", "nibe_hp_bt7_hot_water_top", "BT7 Hot water top", temp),
+        ("sensor", "nibe_hp_bt50_room_temperature", "BT50 Room temperature", temp),
+        ("sensor", "nibe_hp_bt12_condenser_out", "BT12 Condenser out", temp),
     ):
         ent_reg.async_get_or_create(domain, "mqtt", object_id, suggested_object_id=object_id,
-                                    device_id=device.id, original_name=name)  # fmt: skip
+                                    device_id=device.id, original_name=name, unit_of_measurement=unit[0],
+                                    original_device_class=unit[1])  # fmt: skip
 
 
 async def test_autodetect_fake_registry(hass: HomeAssistant) -> None:

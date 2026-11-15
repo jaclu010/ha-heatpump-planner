@@ -151,6 +151,29 @@ HEALTH_RULES: dict[str, tuple[float | None, float, float]] = {
     "adjacent": (7200, 5.0, 35.0),
     "ventilation": (1800, -math.inf, math.inf),
 }
+# An unchanged value is not a stale one: MQTT sensors do not re-write an unchanged state, so `last_reported`
+# stops while the source is alive. Staleness therefore uses the newest report of any sensor on the input's
+# device (core.health.effective_age); the whole device going silent still turns its inputs stale. An input whose
+# value always moves counts on its own report again after this many hours without a change: a register that
+# stopped updating on a live device. Real NIBE data held outdoor, hot water and room temperatures under 1 h, the
+# calculated supply under 3.1 h and DM under 0.4 h. Values at rest may hold for weeks and have no limit then
+# (core.health.constant_max_s): power, compressor and heater at or below CONSTANT_IDLE_KW, the supply within
+# CURVE_CLAMP_MARGIN of a clamp, and supply and degree minutes unless the pump visibly heats the house
+# (core.health.space_heating). None = never (a fixed max frequency). Indoor and output keep their own rules.
+CONSTANT_MAX_H: dict[str, float | None] = {
+    "outdoor": 6.0,
+    "supply": 12.0,
+    "power": 24.0,
+    "compressor": 24.0,
+    "aux": 12.0,
+    "dm": 6.0,
+    "max_freq": None,
+    "hw_temp": 6.0,
+    "meter": 24.0,
+    "adjacent": 6.0,
+}
+CONSTANT_IDLE_KW = 0.1  # a power input at or below this is idle (HEATER_ON_AUX_KW)
+HEATING_SETTLE_S = 900  # hot water off this long before a running compressor counts as space heating
 SUPPLY_EXTRAPOLATE_H = 6.0  # last valid + s·ΔTf, then the absolute curve
 SUPPLY_TRUST_CAP_H = 24.0  # supply missing this long caps trust at MEDIUM
 OUTPUT_ISSUE_S = 1800  # output unavailable this long while live raises an issue

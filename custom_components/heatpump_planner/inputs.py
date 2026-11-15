@@ -2,18 +2,21 @@
 
 Every mapped input becomes a `Reading`. Short unavailable/unknown spells and short zero blanks on power
 inputs hold the last value (the same rules the sampler applies to the bins); units are converted to °C/kW.
+Staleness of the heat-pump inputs follows their source: a value that holds steady while its device keeps
+reporting is current (liveness.SourceLiveness, core.health.effective_age) until it has been unchanged longer
+than its kind allows (core.health.constant_max_s); indoor sensors keep their own age.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, STATE_ON, UnitOfPower, UnitOfTemperature
-from homeassistant.core import HomeAssistant, State
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, State, callback
 from homeassistant.util.unit_conversion import EnergyConverter, PowerConverter, TemperatureConverter
 
 from .const import (
@@ -41,6 +44,7 @@ from .const import (
     CONF_OUTDOOR_ENTITY,
     CONF_OUTPUT_ENTITY,
     CONF_POWER_ENTITY,
+    CONF_SUMMER_IDLE_TEMP,
     CONF_SUPPLY_ENTITY,
     CONF_SUPPLY_MEASURED_ENTITY,
     CONF_VENTILATION_ENTITY,
@@ -51,21 +55,29 @@ from .const import (
     OPTION_DEFAULTS,
     STALE_OPTION_KEYS,
 )
-from .core.defaults import INDOOR_STALE_H
+from .core.defaults import CURVE_TS_MAX, CURVE_TS_MIN, INDOOR_STALE_H
 from .core.health import (
     DEFAULT_RULES,
     HealthRule,
+    constant_max_s,
+    effective_age,
     evaluate,
     hold_through_blank,
     is_blank_state,
     is_zero_blank,
+    space_heating,
     validity_ok,
 )
 from .core.types import HOUR_S, Health, Reading
+from .liveness import SourceLiveness
 
 _DEFROST_STATES = ("on", "defrost", "defrosting")
 _ANY = HealthRule(None, -math.inf, math.inf)
 NOT_CONFIGURED = Reading(None, Health.NOT_CONFIGURED, None, None)
+# inputs whose staleness follows their source (`_sourced`); indoor and output keep their own age
+_SOURCED_KEYS = (CONF_OUTDOOR_ENTITY, CONF_SUPPLY_ENTITY, CONF_SUPPLY_MEASURED_ENTITY, CONF_POWER_ENTITY,
+                 CONF_COMPRESSOR_POWER_ENTITY, CONF_AUX_POWER_ENTITY, CONF_DM_ENTITY, CONF_MAX_FREQ_ENTITY,
+                 CONF_HW_TEMP_ENTITY, CONF_METER_ENTITY, CONF_ADJACENT_ENTITY)  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +142,18 @@ class InputReader:
         self.options = options
         self._last: dict[str, tuple[float, float]] = {}  # entity -> (last good value, its last_reported)
         self.rules = {name: self._rule(name) for name in DEFAULT_RULES}
+        sourced = [self._opt(key) for key in _SOURCED_KEYS]
+        self.liveness = SourceLiveness(hass, sourced, anchor=self._opt(CONF_OUTPUT_ENTITY))
+        self._memo: dict[str, float | None] = {}  # source -> newest report, per read
+        # (ts_min, ts_max) of the heating curve; the runtime points this at the learned curve
+        self.supply_clamps: Callable[[], tuple[float, float]] = lambda: (CURVE_TS_MIN, CURVE_TS_MAX)
+        self._clamps = (CURVE_TS_MIN, CURVE_TS_MAX)
+        self._heating = False  # space_heating() of the current read
+
+    @callback
+    def async_start(self) -> CALLBACK_TYPE:
+        """Follow entity-registry changes (device membership); returns the unsubscribe callback."""
+        return self.liveness.async_start()
 
     def _rule(self, name: str) -> HealthRule:
         rule = DEFAULT_RULES[name]
@@ -148,6 +172,15 @@ class InputReader:
     def read(self, now: int) -> InputSnapshot:
         """Snapshot of every input at `now`."""
         opt = self._opt
+        self._memo, self._clamps, self._heating = {}, self.supply_clamps(), False
+        outdoor = self._sourced("outdoor", CONF_OUTDOOR_ENTITY, "temp", now)
+        compressor = self._sourced("compressor", CONF_COMPRESSOR_POWER_ENTITY, "power", now)
+        self._heating = space_heating(
+            compressor.value if compressor.health == Health.OK else None,
+            self._hw_off_s(now),
+            outdoor.value if outdoor.health == Health.OK else None,
+            float(opt(CONF_SUMMER_IDLE_TEMP) or OPTION_DEFAULTS[CONF_SUMMER_IDLE_TEMP]),
+        )
         output = self._state(opt(CONF_OUTPUT_ENTITY))
         attrs = output.attributes if output else {}
         out_min = _float(attrs.get("min"))
@@ -171,31 +204,27 @@ class InputReader:
         ]  # fmt: skip
         return InputSnapshot(
             indoor=tuple(self._indoor(eid, now) for eid in indoor_ids),
-            outdoor=self._reading(opt(CONF_OUTDOOR_ENTITY), now, self.rules["outdoor"], "temp"),
-            supply=self._reading(opt(CONF_SUPPLY_ENTITY), now, self.rules["supply"], "temp"),
+            outdoor=outdoor,
+            supply=self._sourced("supply", CONF_SUPPLY_ENTITY, "temp", now),
             output=self._reading(opt(CONF_OUTPUT_ENTITY), now, out_rule, "plain"),
             output_min=out_min if out_min is not None else -math.inf,
             output_max=out_max if out_max is not None else math.inf,
             output_step=_float(attrs.get("step")) or 1.0,
-            power=self._reading(opt(CONF_POWER_ENTITY), now, self.rules["power"], "power"),
-            compressor=self._reading(
-                opt(CONF_COMPRESSOR_POWER_ENTITY), now, self.rules["compressor"], "power"
-            ),
-            aux=self._reading(opt(CONF_AUX_POWER_ENTITY), now, self.rules["aux"], "power"),
-            dm=self._reading(opt(CONF_DM_ENTITY), now, self.rules["dm"], "plain"),
-            max_freq=self._reading(opt(CONF_MAX_FREQ_ENTITY), now, self.rules["max_freq"], "plain"),
+            power=self._sourced("power", CONF_POWER_ENTITY, "power", now),
+            compressor=compressor,
+            aux=self._sourced("aux", CONF_AUX_POWER_ENTITY, "power", now),
+            dm=self._sourced("dm", CONF_DM_ENTITY, "plain", now),
+            max_freq=self._sourced("max_freq", CONF_MAX_FREQ_ENTITY, "plain", now),
             hw_active=self._hw_active(),
-            hw_temp=self._reading(opt(CONF_HW_TEMP_ENTITY), now, self.rules["hw_temp"], "temp"),
-            meter=self._reading(opt(CONF_METER_ENTITY), now, self.rules["meter"], "meter"),
-            adjacent=self._reading(opt(CONF_ADJACENT_ENTITY), now, self.rules["adjacent"], "temp"),
+            hw_temp=self._sourced("hw_temp", CONF_HW_TEMP_ENTITY, "temp", now),
+            meter=self._sourced("meter", CONF_METER_ENTITY, "meter", now),
+            adjacent=self._sourced("adjacent", CONF_ADJACENT_ENTITY, "temp", now),
             vent_ok=self._vent_ok(),
             early_start=self._is_on(opt(CONF_EARLY_START_ENTITY)) is True,
             workday_today=self._is_on(opt(CONF_WORKDAY_ENTITY)),
             workday_tomorrow=None,
             rate_entities=rates,
-            supply_measured=self._reading(
-                opt(CONF_SUPPLY_MEASURED_ENTITY), now, self.rules["supply"], "temp"
-            ),
+            supply_measured=self._sourced("supply", CONF_SUPPLY_MEASURED_ENTITY, "temp", now),
             grid_fee=self._number(opt(CONF_GRID_FEE_ENTITY)),
             large_load=self._is_on(opt(CONF_LARGE_LOAD_ENTITY)) is True,
             missing=tuple(eid for eid in configured if self.hass.states.get(eid) is None),
@@ -235,7 +264,12 @@ class InputReader:
             return value, _ANY  # energy meter: cumulative kWh, only staleness applies
         return value, None
 
-    def _reading(self, eid: str | None, now: int, rule: HealthRule, kind: str) -> Reading:
+    def _sourced(self, name: str, key: str, kind: str, now: int) -> Reading:
+        """A heat-pump input whose staleness follows its source (see `_age`)."""
+        return self._reading(self._opt(key), now, self.rules[name], kind, name)
+
+    def _reading(self, eid: str | None, now: int, rule: HealthRule, kind: str, source: str | None = None
+                 ) -> Reading:  # fmt: skip
         if not eid:
             return NOT_CONFIGURED
         st = self._state(eid)
@@ -252,11 +286,22 @@ class InputReader:
             held = hold_through_blank(last[0] if last else None, held_s, rule) if last else None
             if held is None or last is None:
                 return Reading(None, Health.MISSING, now - st.last_reported_timestamp, eid)
-            age = now - last[1]
+            age = self._age(eid, source, held, last[1], now)
             return Reading(held, evaluate(held, age, rule), age, eid)
         self._last[eid] = (value, st.last_reported_timestamp)
-        age = now - st.last_reported_timestamp
+        age = self._age(eid, source, value, st.last_reported_timestamp, now)
         return Reading(value, evaluate(value, age, rule), age, eid)
+
+    def _age(self, eid: str, source: str | None, value: float, reported: float, now: int) -> float:
+        """Seconds since `reported`; for a sourced input the younger of that and its source's newest report,
+        until `value` has been unchanged longer than its kind allows (core.health.constant_max_s)."""
+        own = now - reported
+        if source is None:
+            return own
+        newest = self.liveness.newest(eid, self._memo)
+        source_age = None if newest is None else max(0.0, now - newest)
+        cap = constant_max_s(source, value, heating=self._heating, supply_clamps=self._clamps)
+        return effective_age(own, source_age, cap)
 
     def _indoor(self, eid: str, now: int) -> Reading:
         """Indoor reading; a state failing the validity attribute counts as MISSING."""
@@ -272,6 +317,14 @@ class InputReader:
             return None
         states = self.options.get(CONF_HW_ACTIVE_STATES) or OPTION_DEFAULTS[CONF_HW_ACTIVE_STATES]
         return st.state.casefold() in {str(s).casefold() for s in states}
+
+    def _hw_off_s(self, now: int) -> float | None:
+        """Seconds since the hot-water entity last changed while it shows no hot water; None while hot water
+        runs or is unknown."""
+        st = self._state(self._opt(CONF_HW_ACTIVE_ENTITY))
+        if st is None or self._hw_active() is not False:
+            return None
+        return now - st.last_changed_timestamp
 
     def _vent_ok(self) -> bool | None:
         """Ventilation within its normal range and no defrost; None when neither is mapped or known."""

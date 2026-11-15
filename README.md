@@ -84,7 +84,9 @@ The only dependency is `numpy`, which Home Assistant already ships.
    - The pump's outdoor sensor.
    - The **calculated** supply temperature (the curve target). This gives the best model; without any supply
      sensor, trust is capped at MEDIUM.
-   - Suggestions are taken from the output entity's device (or from entities sharing its name prefix).
+   - Suggestions are taken from the output entity's device and from entities without a device that share its
+     name prefix (e.g. a template power sensor). Only sensors with a fitting unit count, and one with a current
+     value wins over one that is `unknown`. Check them; they are only suggestions.
    - A validity attribute (e.g. `valid`) makes readings count only while that attribute is truthy.
 3. **Price source.** Built-in Nord Pool, Home Assistant's Nord Pool integration, or any price entity. See
    [below](#price-sources-and-the-price-model).
@@ -299,7 +301,13 @@ temperature per quarter hour. Both work with apexcharts-card, or use the `get_pl
 **Binary sensors:**
 - Quiet night active (`ends`, `early`);
 - External override (problem): another writer changed the offset (`events`);
-- Input problem (problem, diag): lists inputs that are stale, missing or implausible;
+- Input problem (problem, diag): lists inputs that are stale, missing or implausible. A heat-pump input is
+  stale when its device has stopped reporting, or when a value that should move has not changed for hours on
+  a device that still reports (a register no longer read): outdoor, hot-water and neighbouring-zone
+  temperatures after 6 h; degree minutes after 6 h and the calculated supply after 12 h, both only while the
+  compressor heats the house; a running heater after 12 h; compressor and pump power while running after 24 h.
+  A value at rest may hold for weeks: the immersion heater or compressor at 0 kW, a fixed max frequency, the
+  supply at its minimum. A short MQTT reload does not count;
 - Prices for tomorrow.
 
 **Controls.** These are stored by the planner; changing them replans within about a minute, without a reload.

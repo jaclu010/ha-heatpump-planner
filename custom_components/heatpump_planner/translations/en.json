@@ -846,7 +846,7 @@
         "sections": {
           "stale": {
             "name": "Input staleness",
-            "description": "Minutes without a report before an input counts as stale.",
+            "description": "Minutes without a report from the input's device before the input counts as stale. A steady value is not stale while its device keeps reporting, unless a value that should move has held for hours.",
             "data": {
               "stale_outdoor_min": "Outdoor",
               "stale_supply_min": "Supply",

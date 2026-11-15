@@ -846,7 +846,7 @@
         "sections": {
           "stale": {
             "name": "Inaktuella givare",
-            "description": "Minuter utan rapport innan en givare räknas som inaktuell.",
+            "description": "Minuter utan rapport från givarens enhet innan givaren räknas som inaktuell. Ett oförändrat värde är inte inaktuellt så länge enheten rapporterar, om inte ett värde som borde ändras har stått still i flera timmar.",
             "data": {
               "stale_outdoor_min": "Ute",
               "stale_supply_min": "Framledning",

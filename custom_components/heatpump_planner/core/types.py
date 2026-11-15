@@ -84,7 +84,7 @@ class Reason(StrEnum):
 class Reading:
     value: float | None
     health: Health
-    age_s: float | None  # now - last_reported (fallback last_changed)
+    age_s: float | None  # since last_reported, or the source's newest report (health.effective_age)
     entity_id: str | None
 
 
