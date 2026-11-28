@@ -123,10 +123,53 @@ def delete_prices_unavailable(hass: HomeAssistant, entry_id: str) -> None:
     _delete(hass, entry_id, "prices_unavailable")
 
 
+# {detail} of price_source_error, composed in the HA language (Swedish, else English)
+_PRICE_DETAIL = {
+    "sv": {
+        "primary": "Huvudkällan",
+        "fallback": "Reservkällan",
+        "failing": "{role} har inte fungerat på mer än 6 timmar. Senaste fel: {error}.",
+        "diff": "Reservkällans pris minus huvudkällans är i median {diff} {unit}.",
+        "double": "Det motsvarar nätavgiften, så nätavgiften räknas troligen två gånger eller saknas i den ena källan.",
+        "unknown": "Priskällorna har problem.",
+    },
+    "en": {
+        "primary": "The main source",
+        "fallback": "The fallback source",
+        "failing": "{role} has not worked for more than 6 hours. Last error: {error}.",
+        "diff": "The fallback price minus the main price is {diff} {unit} (median).",
+        "double": "That equals the grid fee, so the grid fee is probably counted twice or missing from one source.",
+        "unknown": "The price sources have a problem.",
+    },
+}
+_ERROR_MAX = 200
+
+
+def price_source_detail(language: str | None, *, failing: tuple[str, str] | None = None,
+                        diff: float | None = None, double_fee: bool = False, currency: str = "") -> str:  # fmt: skip
+    """{detail} for price_source_error: the failing role and its last error, and/or the signed median difference
+    (fallback − primary) with a hint when it equals the grid fee."""
+    sv = (language or "").lower().startswith("sv")
+    text = _PRICE_DETAIL["sv" if sv else "en"]
+    parts: list[str] = []
+    if failing is not None:
+        role, error = failing
+        error = error if len(error) <= _ERROR_MAX else error[: _ERROR_MAX - 1] + "…"
+        parts.append(text["failing"].format(role=text.get(role, role), error=error.rstrip(".")))
+    if diff is not None:
+        number = f"{diff:+.3f}"
+        if sv:
+            number = number.replace(".", ",").replace("-", "−")
+        parts.append(text["diff"].format(diff=number, unit=f"{currency}/kWh" if currency else "per kWh"))
+        if double_fee:
+            parts.append(text["double"])
+    return " ".join(parts) or text["unknown"]
+
+
 @callback
-def create_price_source_error(hass: HomeAssistant, entry_id: str) -> None:
-    """Provider error for more than 6 h, or primary/fallback disagreement."""
-    _create(hass, entry_id, "price_source_error", WARNING)
+def create_price_source_error(hass: HomeAssistant, entry_id: str, detail: str) -> None:
+    """Provider error for more than 6 h, or primary/fallback disagreement for 24 h; `detail` says which."""
+    _create(hass, entry_id, "price_source_error", WARNING, detail=detail)
 
 
 @callback

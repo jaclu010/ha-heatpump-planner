@@ -92,7 +92,7 @@ The only dependency is `numpy`, which Home Assistant already ships.
    [below](#price-sources-and-the-price-model).
 4. **Fallback prices** (optional): a second source that fills hours the first one lacks.
 5. **Price composition.** For spot prices: VAT, markup, energy tax and grid fees. For total prices: only an
-   optional grid fee.
+   optional grid fee, added only when no source is spot.
 6. **Weather.** Open-Meteo (recommended, no account) or a weather entity with hourly forecasts.
 7. **Comfort.** These are starting values; afterwards they are entities you change day to day.
    - Comfort target.
@@ -139,6 +139,16 @@ months November–March). Other countries' defaults are not verified, so check t
 
 An optional **grid fee sensor** is used only as a check. If it disagrees with the configured fee for 3 days, a
 repair issue appears. Tick "sensor includes energy tax" if your grid company's sensor shows tax + fee.
+
+**Total prices** are everything you pay per kWh and are used as they are. The grid fee is added to them only when
+no source is spot (neither the main nor the fallback source); with a spot source the grid fee belongs to the spot
+composition.
+
+**Consistency check.** With a fallback source, its totals are compared with the main source's wherever both have
+prices (per hour when either source is hourly). If the median difference stays above 0.02 per kWh for 24 hours, the
+repair "Price source problem" appears with the signed difference, and a hint when it equals the grid fee. It clears
+after 2 hours at or below 0.01. A source that has not worked for more than 6 hours raises the same repair, naming
+the source and its last error. Both clocks survive restarts; changing the price options starts them over.
 
 Beyond the known prices, the planner estimates the rest of the 36-hour horizon from the last weeks' price profile.
 Estimated hours are marked, and hot-water boosts are never planned on them.

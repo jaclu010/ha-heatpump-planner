@@ -90,14 +90,14 @@ from .core.hotwater import HwSettings, plan_boosts
 from .core.nowcast import ForecastErrorStats, NowcastState, correct, lead_margins
 from .core.planner import plan
 from .core.price_model import (
-    DISAGREE_HOLD_S,
-    DISAGREE_TOL,
     GridFeeCheck,
+    PriceCheck,
     PriceHistory,
+    SourceComparison,
     build_series,
+    compare_sources,
     grid_entity_expected,
     p_ref,
-    source_disagreement,
 )
 from .core.timegrid import NORDPOOL_TZ, align_down, day_bounds, interp_linear, local_parts, zone
 from .core.trust import authority
@@ -127,7 +127,7 @@ from .core.types import (
 )
 from .core.weather_parse import extend_persistence
 from .inputs import InputSnapshot
-from .providers.price_chain import price_model_from_options
+from .providers.price_chain import price_model_from_options, price_options_digest
 from .storage import SAVE_DELAY_S
 from .writer import ExternalState, now_ts
 
@@ -233,6 +233,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self.nowcast = NowcastState(nc.get("night_bias"), nc.get("night_bias_ts"))
         self.fc_err = ForecastErrorStats.from_dict(stored.get("forecast_err") or {})
         self.grid_check = GridFeeCheck(**(stored.get("grid_check") or {}))
+        pc = stored.get("price_check")
+        self.price_check = PriceCheck.from_dict(pc if isinstance(pc, dict) else {})
         cf = stored.get("curve_filter") or {}
         self._tf: float | None = cf.get("tf")
         self._tf_ts: int | None = cf.get("tf_ts")
@@ -261,9 +263,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self._hw_planned: tuple[int, int] | None = None  # (hour, known_until) of the last boost selection
         self._fc_hour: int | None = None
         self._grid_hour: int | None = None
-        self._disagree_since: int | None = None
         self._short_since: int | None = None
-        self._fail_since: dict[str, int] = {}
         self._backfill_day: int | None = None
         self._refresh_task: asyncio.Task | None = None
         self._last_refresh: int | None = None
@@ -429,6 +429,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "nowcast": {"night_bias": self.nowcast.night_bias, "night_bias_ts": self.nowcast.night_bias_ts},
             "forecast_err": self.fc_err.to_dict(),
             "grid_check": asdict(self.grid_check),
+            "price_check": self.price_check.to_dict(),
             "savings": self.savings,
             "last_plan": serialize.dump(self.last_plan) if self.last_plan else None,
             "records": serialize.dump(list(self.records)),
@@ -1136,18 +1137,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 lambda: issues.create_prices_unavailable(hass, eid),
                 issues.delete_prices_unavailable,
             )
-        statuses = rt.chain.status
-        for role, st in statuses.items():
-            if st.ok:
-                self._fail_since.pop(role, None)
-            else:
-                self._fail_since.setdefault(role, now)
-        failing = any(now - t > PRICE_ERROR_ISSUE_S for t in self._fail_since.values())
-        toggle(
-            failing or self._disagreement(now),
-            lambda: issues.create_price_source_error(hass, eid),
-            issues.delete_price_source_error,
-        )
+        self._price_source_check(now)
         guess = any(
             "assumed_mwh" in p.warnings for p in (rt.chain.primary, rt.chain.fallback) if p is not None
         )
@@ -1197,19 +1187,36 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         toggle(bool(missing), lambda: issues.create_config_entity_missing(hass, eid, snap.missing[0]),
                issues.delete_config_entity_missing)  # fmt: skip
 
-    def _disagreement(self, now: int) -> bool:
-        """Primary and fallback totals disagree by > 0.02/kWh (median) for 24 h; checked hourly."""
+    def _price_source_check(self, now: int) -> None:
+        """price_source_error from the persisted PriceCheck: a role failing with its last success more than 6 h
+        ago, or primary and fallback disagreeing by > 0.02/kWh (median) for 24 h. Price option changes reset it."""
+        hass, eid, check = self.hass, self.rt.entry.entry_id, self.price_check
+        if (cfg := price_options_digest(self.options)) != check.cfg:
+            check.reset(cfg)
+        check.observe_sources(now, self.rt.chain.status, self._created)
+        check.observe_diff(now, self._compare_sources(now))
+        role = check.failing(now, PRICE_ERROR_ISSUE_S)
+        disagreeing = check.disagreeing(now)
+        if role is None and not disagreeing:
+            issues.delete_price_source_error(hass, eid)
+            return
+        detail = issues.price_source_detail(
+            hass.config.language,
+            failing=(role, check.errors.get(role, "")) if role is not None else None,
+            diff=check.diff if disagreeing else None,
+            double_fee=disagreeing and check.double_fee(),
+            currency=self.options.get(CONF_NORDPOOL_CURRENCY) or hass.config.currency,
+        )
+        issues.create_price_source_error(hass, eid, detail)
+
+    def _compare_sources(self, now: int) -> SourceComparison | None:
+        """Primary vs fallback totals on their coarsest common resolution; None without fallback or overlap."""
         chain = self.rt.chain
         if chain.fallback is None:
-            return False
+            return None
         primary, kind, fallback, fb_kind = chain.raw()
-        diff = source_disagreement(primary, fallback, kind, fb_kind, price_model_from_options(self.options),
-                                   self.hass.config.time_zone, now, int(self.options[CONF_HORIZON_H]))  # fmt: skip
-        if diff is None or diff <= DISAGREE_TOL:
-            self._disagree_since = None
-            return False
-        self._disagree_since = self._disagree_since or now
-        return now - self._disagree_since >= DISAGREE_HOLD_S
+        return compare_sources(primary, fallback, kind, fb_kind, price_model_from_options(self.options),
+                               self.hass.config.time_zone, now, int(self.options[CONF_HORIZON_H]))  # fmt: skip
 
     def _grid_fee(self, now: int, snap: InputSnapshot) -> None:
         """Hourly grid_fee_entity validation."""

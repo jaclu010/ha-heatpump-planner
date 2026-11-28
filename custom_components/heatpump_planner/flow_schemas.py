@@ -148,7 +148,6 @@ from .const import (
     CONF_PRICE_END_KEY,
     CONF_PRICE_ENTITY,
     CONF_PRICE_KIND,
-    CONF_PRICE_SOURCE,
     CONF_PRICE_START_KEY,
     CONF_PRICE_UNIT,
     CONF_PRICE_VALUE_KEY,
@@ -209,6 +208,7 @@ from .core.nordpool_parse import dayahead_url
 from .core.openmeteo_parse import forecast_url
 from .core.price_parse import describe, detect, parse
 from .core.timegrid import cet_date
+from .providers.price_chain import has_spot_source
 from .providers.registry import price_list_spec
 
 CONF_SKIP_VALIDATION = "skip_validation"
@@ -638,12 +638,9 @@ def price_model_schema(spot: bool, defaults: Mapping[str, Any]) -> vol.Schema:
     return vol.Schema(schema)
 
 
-def any_spot(options: Mapping[str, Any]) -> bool:
-    """A spot-kind source needs the price composition (Nord Pool sources always deliver spot)."""
-    primary = options.get(CONF_PRICE_SOURCE) != "entity" or options.get(CONF_PRICE_KIND) == "spot"
-    source = options.get(CONF_FALLBACK_SOURCE) or "none"
-    fallback = source == "ha_nordpool" or (source == "entity" and options.get(CONF_FALLBACK_KIND) == "spot")
-    return primary or fallback
+# A spot-kind source needs the full price composition (Nord Pool sources always deliver spot). The same rule
+# decides whether the grid fee is added to `total` sources, so there is one definition.
+any_spot = has_spot_source
 
 
 # --- weather --------------------------------------------------------------------------------------------------

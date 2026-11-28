@@ -21,6 +21,7 @@ STATUS = ["off", "shadow_mpc", "shadow_rule", "live_mpc", "live_rule", "hold", "
           "stalled"]  # fmt: skip
 ISSUE_PLACEHOLDERS = {"output_unavailable": {"entity_id"}, "output_write_failed": {"variant"},
                       "external_writer": {"entity_id"}, "weather_unavailable": {"detail"},
+                      "price_source_error": {"detail"},
                       "model_rejected": {"reasons"}, "config_entity_missing": {"entity_id"}}  # fmt: skip
 
 

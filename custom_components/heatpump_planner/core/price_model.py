@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import math
-from collections import defaultdict
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections import Counter, defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from statistics import fmean, median
 
 from .defaults import PRICE_HISTORY_DAYS
 from .timegrid import align_down, in_window, local_parts, resample
-from .types import SLOT_S, PriceSeries, RawPrice
+from .types import SLOT_S, PriceSeries, ProviderStatus, RawPrice
 
 DAY_S = 86400
 ALL_MONTHS = frozenset(range(1, 13))
@@ -23,6 +23,9 @@ GRID_CHECK_DAYS = 3
 GRID_CHECK_MIN = 48
 DISAGREE_TOL = 0.02  # median |primary − fallback| per kWh; sustained 24 h -> price_source_error
 DISAGREE_HOLD_S = DAY_S
+DISAGREE_CLEAR_TOL = 0.01  # ... cleared only after 2 h at or below this (0.01–0.02 holds the state)
+DISAGREE_CLEAR_S = 2 * 3600
+DOUBLE_FEE_TOL = 0.005  # |difference| this close to the grid fee: the fee is probably counted twice
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,7 @@ class PriceModel:
     grid_fee_default: float  # incl. VAT
     grid_fee_rules: tuple[GridFeeRule, ...]
     vat_on_negative_spot: bool
+    grid_on_total: bool = True  # add the grid fee to `total` sources; False when a spot source exists
 
 
 def grid_fee(ts: int, tz: str, m: PriceModel) -> float:
@@ -69,12 +73,13 @@ def compose_total(spot: float, ts: int, tz: str, m: PriceModel) -> float:
 
 
 def to_total(value: float, kind: str, ts: int, tz: str, m: PriceModel | None) -> float:
-    """`spot` goes through the model; `total` is used as is, plus the grid fee only if grid rules were entered."""
+    """`spot` goes through the model; `total` is everything paid per kWh and used as is, plus the grid fee only
+    in a total-only setup (`grid_on_total`: no spot source, so the grid fee was entered for the totals)."""
     if m is None:
         return value
     if kind == "spot":
         return compose_total(value, ts, tz, m)
-    if m.grid_fee_rules or m.grid_fee_default:
+    if m.grid_on_total and (m.grid_fee_rules or m.grid_fee_default):
         return value + grid_fee(ts, tz, m)
     return value
 
@@ -287,12 +292,175 @@ def p_ref(history: PriceHistory, now: int, known: Sequence[float]) -> float:
     return max(ref, 0.05 * max(1.0, history.mean_abs_7d(now) or 0.0))
 
 
+@dataclass(frozen=True)
+class SourceComparison:
+    """Primary vs fallback totals over the slots (or blocks) both cover."""
+
+    abs_median: float  # median |fallback − primary|
+    signed_median: float  # median (fallback − primary)
+    fee_median: float | None  # median grid fee over the same slots; None without a model
+    n: int  # compared slots or blocks
+    step_s: int  # comparison resolution
+
+
+def _step(points: Sequence[RawPrice], start: int, end: int) -> int:
+    """Most common duration of the points overlapping [start, end); SLOT_S when there are none."""
+    durations = Counter(
+        p.end - p.start for p in points if p.end > start and p.start < end and p.end > p.start
+    )
+    return durations.most_common(1)[0][0] if durations else SLOT_S
+
+
+def compare_sources(primary: Sequence[RawPrice], fallback: Sequence[RawPrice], kind_primary: str,
+                    kind_fallback: str, model: PriceModel | None, tz: str, now: int, horizon_h: int
+                    ) -> SourceComparison | None:  # fmt: skip
+    """Compare the totals on the coarsest common resolution, or None without overlap.
+
+    Both are composed per 15-min slot. When either source is coarser (e.g. hourly), both are averaged over
+    whole blocks of that length (aligned to the epoch, i.e. UTC hours) that both cover completely, so an hourly
+    value held over its quarters is not compared with the quarters themselves.
+    """
+    start, n = align_down(now), horizon_h * 3600 // SLOT_S
+    end = start + n * SLOT_S
+    p_tot, _ = _totals(primary, kind_primary, model, tz, start, n)
+    f_tot, _ = _totals(fallback, kind_fallback, model, tz, start, n)
+    fees = [grid_fee(start + i * SLOT_S, tz, model) if model is not None else math.nan for i in range(n)]
+    k = -(-max(_step(primary, start, end), _step(fallback, start, end), SLOT_S) // SLOT_S)  # slots per block
+    first = -(-start // (k * SLOT_S)) * k * SLOT_S  # first whole block in the window
+    pairs: list[tuple[float, float, float]] = []
+    for b in range((first - start) // SLOT_S, n - k + 1, k):
+        block = range(b, b + k)
+        if all(math.isfinite(p_tot[i]) and math.isfinite(f_tot[i]) for i in block):
+            pairs.append((fmean(p_tot[i] for i in block), fmean(f_tot[i] for i in block),
+                          fmean(fees[i] for i in block)))  # fmt: skip
+    if not pairs:
+        return None
+    diffs = [f - p for p, f, _ in pairs]
+    fee = median(fe for _, _, fe in pairs)
+    return SourceComparison(
+        abs_median=median(abs(x) for x in diffs),
+        signed_median=median(diffs),
+        fee_median=fee if math.isfinite(fee) else None,
+        n=len(pairs),
+        step_s=k * SLOT_S,
+    )
+
+
 def source_disagreement(primary: Sequence[RawPrice], fallback: Sequence[RawPrice], kind_primary: str,
                         kind_fallback: str, model: PriceModel | None, tz: str, now: int, horizon_h: int
                         ) -> float | None:  # fmt: skip
-    """Median |primary − fallback| total over the slots both cover, or None without overlap."""
-    start, n = align_down(now), horizon_h * 3600 // SLOT_S
-    p_tot, _ = _totals(primary, kind_primary, model, tz, start, n)
-    f_tot, _ = _totals(fallback, kind_fallback, model, tz, start, n)
-    diffs = [abs(p - f) for p, f in zip(p_tot, f_tot, strict=True) if math.isfinite(p) and math.isfinite(f)]
-    return median(diffs) if diffs else None
+    """Median |primary − fallback| total over what both cover (see `compare_sources`), or None without overlap."""
+    cmp = compare_sources(primary, fallback, kind_primary, kind_fallback, model, tz, now, horizon_h)
+    return cmp.abs_median if cmp is not None else None
+
+
+def _opt_float(value: object) -> float | None:
+    """A finite number from a stored value, else None."""
+    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
+        return float(value)
+    return None
+
+
+def _opt_int(value: object) -> int | None:
+    v = _opt_float(value)
+    return int(v) if v is not None else None
+
+
+@dataclass
+class PriceCheck:
+    """Persisted state behind the `price_source_error` repair; survives reloads and restarts.
+
+    Disagreement: a median |fallback − primary| above 0.02/kWh starts the clock and the repair is raised 24 h
+    later. Only 2 h in a row at or below 0.01 clears it; 0.01–0.02 holds the state, and so does a tick without
+    overlap (no evidence). Failure: a role that is failing while it was last seen working more than `hold_s`
+    ago. `cfg` is a digest of the price options; a change starts everything over.
+    """
+
+    cfg: str | None = None
+    since: int | None = None  # disagreement since
+    agree_since: int | None = None  # at or below DISAGREE_CLEAR_TOL since
+    diff: float | None = None  # last signed median, fallback − primary
+    fee: float | None = None  # median grid fee over the same slots
+    last_ok: dict[str, int] = field(default_factory=dict)  # role -> last time seen working
+    errors: dict[str, str] = field(default_factory=dict)  # role -> last error while failing
+
+    def reset(self, cfg: str | None) -> None:
+        """New price options: forget everything."""
+        self.cfg, self.since, self.agree_since, self.diff, self.fee = cfg, None, None, None, None
+        self.last_ok, self.errors = {}, {}
+
+    def observe_diff(self, now: int, cmp: SourceComparison | None) -> None:
+        """One comparison of the sources; None (no overlap) holds the state."""
+        if cmp is None:
+            return
+        self.diff, self.fee = cmp.signed_median, cmp.fee_median
+        if cmp.abs_median > DISAGREE_TOL:
+            self.agree_since = None
+            if self.since is None:
+                self.since = now
+        elif cmp.abs_median <= DISAGREE_CLEAR_TOL:
+            if self.agree_since is None:
+                self.agree_since = now
+            if now - self.agree_since >= DISAGREE_CLEAR_S:
+                self.since = None
+        else:
+            self.agree_since = None  # agreement must last 2 h in a row
+
+    def disagreeing(self, now: int) -> bool:
+        return self.since is not None and now - self.since >= DISAGREE_HOLD_S
+
+    def double_fee(self) -> bool:
+        """The difference equals the grid fee (to 0.005): the fee is probably counted twice."""
+        return (
+            self.diff is not None
+            and self.fee is not None
+            and self.fee > DISAGREE_TOL
+            and abs(abs(self.diff) - self.fee) <= DOUBLE_FEE_TOL
+        )
+
+    def observe_sources(self, now: int, statuses: Mapping[str, ProviderStatus], started: int) -> None:
+        """Provider status per role.
+
+        - ok: seen working now. A provider created by a reload reports ok before it has tried, so a role that
+          was failing stays failing until its provider has made an attempt (`last_attempt`).
+        - failing: a newly failing role counts from the last time it was seen working, but not from before this
+          run's start (`started`: HA downtime is no failure); a role already failing keeps its clock.
+        """
+        for role in [r for r in (*self.last_ok, *self.errors) if r not in statuses]:
+            self.last_ok.pop(role, None)
+            self.errors.pop(role, None)
+        for role, st in statuses.items():
+            if st.ok:
+                if st.last_attempt is not None or role not in self.errors:
+                    self.last_ok[role] = now
+                    self.errors.pop(role, None)
+                continue
+            if role not in self.errors:
+                self.last_ok[role] = max(self.last_ok.get(role, now), started)
+            self.errors[role] = st.last_error or "unknown"
+
+    def failing(self, now: int, hold_s: int) -> str | None:
+        """The first role (primary before fallback) failing with its last success more than `hold_s` ago."""
+        for role in sorted(self.errors, key=lambda r: (r != "primary", r)):
+            if now - self.last_ok.get(role, now) > hold_s:
+                return role
+        return None
+
+    def to_dict(self) -> dict:
+        return {"cfg": self.cfg, "since": self.since, "agree_since": self.agree_since, "diff": self.diff,
+                "fee": self.fee, "last_ok": dict(self.last_ok), "errors": dict(self.errors)}  # fmt: skip
+
+    @classmethod
+    def from_dict(cls, d: Mapping) -> PriceCheck:
+        """Tolerant load: missing or malformed fields fall back to their defaults."""
+        last_ok = d.get("last_ok") if isinstance(d.get("last_ok"), dict) else {}
+        errors = d.get("errors") if isinstance(d.get("errors"), dict) else {}
+        return cls(
+            cfg=str(d["cfg"]) if d.get("cfg") is not None else None,
+            since=_opt_int(d.get("since")),
+            agree_since=_opt_int(d.get("agree_since")),
+            diff=_opt_float(d.get("diff")),
+            fee=_opt_float(d.get("fee")),
+            last_ok={str(k): t for k, v in last_ok.items() if (t := _opt_int(v)) is not None},
+            errors={str(k): str(v) for k, v in errors.items()},
+        )

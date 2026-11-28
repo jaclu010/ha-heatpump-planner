@@ -58,6 +58,7 @@ async def test_every_key_has_a_pair_and_delete_all(
         "output_write_failed": ("service_failed",),
         "external_writer": ("number.offset",),
         "weather_unavailable": ("bad_request",),
+        "price_source_error": ("The fallback price minus the main price is +0.180 SEK/kWh (median).",),
         "model_rejected": ("rmse",),
         "config_entity_missing": ("sensor.x",),
     }

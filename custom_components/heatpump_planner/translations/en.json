@@ -67,7 +67,7 @@
         },
         "data_description": {
           "price_entity": "A sensor or event entity with a list of prices in an attribute.",
-          "price_kind": "Total = everything you pay per kWh. Spot = the market price only; the next steps add VAT, fees and tax."
+          "price_kind": "Total = everything you pay per kWh; the grid fee is only added when there is no spot source. Spot = the market price only; the next steps add VAT, fees and tax."
         }
       },
       "price_entity_details": {
@@ -118,7 +118,7 @@
         },
         "data_description": {
           "fallback_entity": "A sensor or event entity with a list of prices in an attribute.",
-          "fallback_kind": "Total = everything you pay per kWh. Spot = market price only; it goes through the price model."
+          "fallback_kind": "Total = everything you pay per kWh; the grid fee is only added when there is no spot source. Spot = market price only; it goes through the price model."
         }
       },
       "fallback_entity_details": {
@@ -160,7 +160,7 @@
         "sections": {
           "grid": {
             "name": "Grid fee",
-            "description": "Transfer fee per kWh including VAT, day and night. Leave at 0 to add nothing.",
+            "description": "Transfer fee per kWh including VAT, day and night. It is added to spot prices; a Total price only gets it when there is no spot source. Leave at 0 to add nothing.",
             "data": {
               "grid_fee_day": "Grid fee, day",
               "grid_fee_night": "Grid fee, night",
@@ -406,7 +406,7 @@
         },
         "data_description": {
           "price_entity": "A sensor or event entity with a list of prices in an attribute.",
-          "price_kind": "Total = everything you pay per kWh. Spot = the market price only; the next steps add VAT, fees and tax."
+          "price_kind": "Total = everything you pay per kWh; the grid fee is only added when there is no spot source. Spot = the market price only; the next steps add VAT, fees and tax."
         }
       },
       "price_entity_details": {
@@ -457,7 +457,7 @@
         },
         "data_description": {
           "fallback_entity": "A sensor or event entity with a list of prices in an attribute.",
-          "fallback_kind": "Total = everything you pay per kWh. Spot = market price only; it goes through the price model."
+          "fallback_kind": "Total = everything you pay per kWh; the grid fee is only added when there is no spot source. Spot = market price only; it goes through the price model."
         }
       },
       "fallback_entity_details": {
@@ -499,7 +499,7 @@
         "sections": {
           "grid": {
             "name": "Grid fee",
-            "description": "Transfer fee per kWh including VAT, day and night. Leave at 0 to add nothing.",
+            "description": "Transfer fee per kWh including VAT, day and night. It is added to spot prices; a Total price only gets it when there is no spot source. Leave at 0 to add nothing.",
             "data": {
               "grid_fee_day": "Grid fee, day",
               "grid_fee_night": "Grid fee, night",
@@ -1128,7 +1128,7 @@
     },
     "price_source_error": {
       "title": "Price source problem",
-      "description": "A price source has failed for more than 6 hours, or the main and fallback sources disagree. Check the price settings and the price composition."
+      "description": "{detail} This appears when a price source has failed for more than 6 hours, or the main and fallback sources have differed by more than 0.02 per kWh for a day. Check the price settings and the price composition. Total = everything you pay per kWh; the grid fee is only added when there is no spot source."
     },
     "price_unit_guess": {
       "title": "Price unit guessed",
