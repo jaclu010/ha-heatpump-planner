@@ -16,7 +16,13 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP, RESTART_EXIT_CODE
+from homeassistant.const import (
+    ATTR_DOMAIN,
+    ATTR_SERVICE,
+    EVENT_CALL_SERVICE,
+    EVENT_HOMEASSISTANT_STOP,
+    RESTART_EXIT_CODE,
+)
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later, async_track_time_change, async_track_time_interval
 from homeassistant.helpers.start import async_at_started
@@ -115,6 +121,7 @@ from .core.types import (
     ModelFit,
     PeakState,
     PlanInputs,
+    PlannedBlock,
     PlannerSettings,
     PlanResult,
     PriceSeries,
@@ -198,6 +205,14 @@ class PlannerState:
     regime_breaks: tuple[tuple[int, str, str], ...] = ()
 
 
+RESTART_CALL_WINDOW_S = 600  # a homeassistant.restart call this recent makes the stop a restart
+
+
+@callback
+def _is_restart_call(event_data: Mapping[str, Any]) -> bool:
+    return event_data.get(ATTR_DOMAIN) == "homeassistant" and event_data.get(ATTR_SERVICE) == "restart"
+
+
 def _bound(value: float, rounding: Callable[[float], int]) -> int:
     """Entity bound as an integer offset; ±inf (unknown range) passes as a very wide bound."""
     return rounding(value) if math.isfinite(value) else (10**6 if value > 0 else -(10**6))
@@ -220,6 +235,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         }
         reports = rt.learner.reports
         self.apply_indoor_options(reports[-1].get("quantisation") if reports else None)
+        self._restart_called: int | None = None
+        self._price_detail: str | None = None  # text of the price_source_error repair last written
         self.mode = Mode(stored.get("mode") or Mode.SHADOW)
         self.settings: dict[str, Any] = dict(stored["settings"])
         ov = stored.get("override")
@@ -291,6 +308,9 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             async_track_time_change(self.hass, self._on_quarter, minute=[0, 15, 30, 45], second=20),
             async_track_time_interval(self.hass, self._on_watchdog, timedelta(seconds=d.WATCHDOG_S)),
             self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._on_stop),
+            self.hass.bus.async_listen(
+                EVENT_CALL_SERVICE, self._on_service_call, event_filter=_is_restart_call
+            ),
             async_at_started(self.hass, self._on_started),
         ]
         for provider in rt.providers:
@@ -330,10 +350,23 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
     async def _on_quarter(self, _now: datetime) -> None:
         await self.async_tick(trigger="schedule")
 
+    @callback
+    def _on_service_call(self, _event: Event) -> None:
+        self._restart_called = now_ts()
+
+    def _restarting(self) -> bool:
+        """A restart, not a stop: the exit code (Core/Container installs, SIGHUP), or a homeassistant.restart
+        call shortly before (HA OS/Supervised, where the Supervisor restarts the container with SIGTERM and
+        the exit code stays 0). A Supervisor-driven restart without that call (e.g. a core update) counts as
+        a stop and releases, the safe side."""
+        if self.hass.exit_code == RESTART_EXIT_CODE:
+            return True
+        return self._restart_called is not None and now_ts() - self._restart_called <= RESTART_CALL_WINDOW_S
+
     async def _on_stop(self, _event: Event) -> None:
         """HA stop: best-effort release when live and below the fallback (not on a restart with the
         heartbeat lease enabled), then save."""
-        await self.rt.writer.async_stop_release(restart=self.hass.exit_code == RESTART_EXIT_CODE)
+        await self.rt.writer.async_stop_release(restart=self._restarting())
         await self.async_save_now()
 
     # --- public API -------------------------------------------------------------------------------------------
@@ -1034,10 +1067,20 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             dm=snap.dm.value if dm_ok else None, heater_start=model.dm.heater_start if dm_ok else None,
             dm_guard_margin=float(o[CONF_DM_GUARD_MARGIN]),
             heater_on=(snap.aux.value or 0.0) > d.HEATER_ON_AUX_KW if aux_ok else None, ts_pred_for=ts_pred,
-            hw_active=snap.hw_active, dm_forecast=block.dm_end if block is not None and dm_ok else None,
+            hw_active=snap.hw_active, dm_forecast=self._dm_forecast(result, block) if dm_ok else None,
             hw_cycle_dm=d.HW_CYCLE_DM, lower_now=cmf[1],
         )  # fmt: skip
         return decide_write(g), int(requested)
+
+    @staticmethod
+    def _dm_forecast(result: PlanResult | None, block: PlannedBlock | None) -> float | None:
+        """Lowest DM the plan expects at the ends of the current and the next block (about the next hour)."""
+        if result is None or block is None:
+            return None
+        blocks = list(result.blocks)
+        i = next((k for k, b in enumerate(blocks) if b is block), 0)
+        ends = [b.dm_end for b in blocks[i : i + 2] if b.dm_end is not None and math.isfinite(b.dm_end)]
+        return min(ends) if ends else None
 
     def _ready_since(self) -> int | None:
         """Output available 120 s, HA running 300 s and (live) the live start."""
@@ -1222,15 +1265,18 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         disagreeing = check.disagreeing(now)
         if role is None and not disagreeing:
             issues.delete_price_source_error(hass, eid)
+            self._price_detail = None
             return
         detail = issues.price_source_detail(
             hass.config.language,
             failing=(role, check.errors.get(role, "")) if role is not None else None,
-            diff=check.diff if disagreeing else None,
+            diff=round(check.diff, 2) if disagreeing and check.diff is not None else None,
             double_fee=disagreeing and check.double_fee(),
             currency=self.options.get(CONF_NORDPOOL_CURRENCY) or hass.config.currency,
         )
-        issues.create_price_source_error(hass, eid, detail)
+        if detail != self._price_detail:  # rewrite the repair only when its text changes, not every tick
+            issues.create_price_source_error(hass, eid, detail)
+            self._price_detail = detail
 
     def _compare_sources(self, now: int) -> SourceComparison | None:
         """Primary vs fallback totals on their coarsest common resolution; None without fallback or overlap."""

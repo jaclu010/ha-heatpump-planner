@@ -857,7 +857,7 @@
           "lease_enabled": "Recommended for live mode: lets the pump gateway undo a negative offset when Home Assistant is down.",
           "lease_topic": "Retained; published every tick while live.",
           "lease_entity": "input_datetime, input_number or counter.",
-          "dm_guard_margin": "No increases closer than this to the heater start."
+          "dm_guard_margin": "No increases closer than this to the heater start. At least one hot-water cycle (270) always applies, so only larger values change anything."
         }
       },
       "advanced": {
@@ -901,6 +901,7 @@
         "menu_options": {
           "outputs": "Output and write limits",
           "sensors": "Temperatures",
+          "indoor_sensors": "Indoor sensors: offset and weight",
           "heat_pump": "Heat pump signals",
           "price": "Price source",
           "price_model": "Price composition",

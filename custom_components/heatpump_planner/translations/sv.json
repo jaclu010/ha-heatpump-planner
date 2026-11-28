@@ -857,7 +857,7 @@
           "lease_enabled": "Rekommenderas i live-läge: låter pumpens gateway återställa en negativ förskjutning när Home Assistant är nere.",
           "lease_topic": "Sparas (retain); publiceras varje körning i live-läge.",
           "lease_entity": "input_datetime, input_number eller counter.",
-          "dm_guard_margin": "Inga höjningar närmare än så till elpatronens start."
+          "dm_guard_margin": "Inga höjningar närmare än så till elpatronens start. Minst ett varmvattenpass (270) gäller alltid, så bara större värden ändrar något."
         }
       },
       "advanced": {
@@ -901,6 +901,7 @@
         "menu_options": {
           "outputs": "Utgång och skrivgränser",
           "sensors": "Temperaturer",
+          "indoor_sensors": "Inomhusgivare: justering och vikt",
           "heat_pump": "Värmepumpens signaler",
           "price": "Priskälla",
           "price_model": "Prisberäkning",

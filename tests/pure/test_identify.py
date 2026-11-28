@@ -354,3 +354,16 @@ def test_level_offsets_do_not_move_the_fit() -> None:
     b, _ = fit(shifted)
     for k in ("a", "b"):
         assert getattr(a.house, k) == pytest.approx(getattr(b.house, k), rel=0.05)
+
+
+def test_house_supply_prefers_the_calculated_supply() -> None:
+    """The measured supply after a hot-water cycle (above the curve while DM recovers) would credit the
+    repaid heat a second time; the house fit uses the calculated supply where it exists (v0.2)."""
+    from custom_components.heatpump_planner.core.identify import _supply
+
+    n = 4
+    cols = {c: np.full(n, math.nan) for c in COLUMNS}
+    cols.update(ts_calc=np.array([30.0, 30.0, np.nan, np.nan]), ts_meas=np.array([33.0, 22.0, 31.0, 23.0]),
+                hw=np.array([0.0, 1.0, 0.0, 1.0]))  # fmt: skip
+    bins = TrainingBins(t=T0 + 900 * np.arange(n), dt_h=np.full(n, 0.25), cols=cols)
+    assert list(_supply(bins)) == [30.0, 30.0, 31.0, 23.0]

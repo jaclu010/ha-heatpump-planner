@@ -177,6 +177,15 @@ def test_hysteresis_band_neither_raises_nor_clears() -> None:
     assert raised.disagreeing(NOW + 39 * Q)
 
 
+def test_band_before_raising_restarts_the_clock() -> None:
+    """One tick above 0.02, then a lasting 0.015: never raised (the repair says "above 0.02 for 24 h")."""
+    check = PriceCheck()
+    check.observe_diff(NOW, comparison(0.03))
+    for k in range(1, 120):
+        check.observe_diff(NOW + k * Q, comparison(0.015))
+    assert check.since is None and not check.disagreeing(NOW + 119 * Q)
+
+
 def test_two_hours_in_a_row_at_or_below_001_clear() -> None:
     check = PriceCheck(since=NOW - 25 * H)
     check.observe_diff(NOW, comparison(0.01))

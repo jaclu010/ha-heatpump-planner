@@ -56,6 +56,9 @@ class TruthParams:
     standby_kw: float = 0.03
     q_indoor: float = 0.3
     sun_bias: float = 0.01  # K per W/m² on BT1
+    # NIBE-like hot water (S14): DM falls (Ts_cmd − 22) per minute during a cycle and the compressor repays
+    # it afterwards (supply up to 1.5 K above the curve while DM < 0); off: 1 DM/min, no repayment (v0.1)
+    hw_realistic: bool = False
 
     def scaled(self, a: float = 1.0, b: float = 1.0, g: float = 1.0) -> TruthParams:
         """Model-mismatch variant (S3): losses × a, emitter × b, curve gain × g."""
@@ -139,9 +142,11 @@ class House:
         if hw:
             st.hw_left -= 1
             p_comp = p.p_hw
-            st.dm = max(st.dm - 1.0, -3000.0)
+            drain = max(st.ts_cmd - 22.0, 0.0) if p.hw_realistic else 1.0
+            st.dm = max(st.dm - drain, -3000.0)
         else:
-            demand = p.k_em * max(st.ts_cmd - st.t_air, 0.0)
+            boost = min(1.5, -st.dm / 100.0) if p.hw_realistic and st.dm < 0 else 0.0
+            demand = p.k_em * max(st.ts_cmd + boost - st.t_air, 0.0)
             q_comp = min(demand, cap)
             if st.heater_on:
                 st.heater_on = st.dm < p.heater_start + p.heater_hyst
@@ -152,7 +157,9 @@ class House:
                 heater = min(max(1, steps) * p.heater_step_kw, max(demand - q_comp, 0.0))
             q_heat = q_comp + heater
             ts_act = st.t_air + q_heat / p.k_em
-            if q_heat < demand - 1e-9:
+            if p.hw_realistic:
+                st.dm = min(0.0, st.dm + ts_act - st.ts_cmd)  # DM integrates actual − calculated supply
+            elif q_heat < demand - 1e-9:
                 st.dm += ts_act - st.ts_cmd  # degree minutes: one minute of supply deficit
             elif st.dm < 0:
                 st.dm = min(0.0, st.dm + 1.0)

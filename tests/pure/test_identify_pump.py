@@ -186,6 +186,16 @@ def test_heater_start_follows_a_lowered_threshold_at_once() -> None:
     assert heater_start(t, dm, aux, -700.0) == pytest.approx(-705.0)
 
 
+def test_heater_start_ignores_heater_use_during_hot_water() -> None:
+    """Legionella / luxury hot water switch the heater on at winter DM (-450): not a DM threshold."""
+    t, dm, aux = _heater_days(16, {96 * 14 + 10: -450.0})
+    dm[:] = np.where(aux > 0, dm, -450.0)
+    hw = np.zeros(len(t))
+    hw[96 * 14 + 8 : 96 * 14 + 16] = 1.0
+    assert heater_start(t, dm, aux, -700.0, hw) == pytest.approx(-700.0)
+    assert heater_start(t, dm, aux, -700.0) == pytest.approx(-450.0)  # without the hot-water column it would
+
+
 def test_heater_start_ignores_starts_near_zero_and_single_bins() -> None:
     t, dm, aux = _heater_days(10, {96 * 9 + 10: -40.0})  # hot water / legionella use of the heater
     assert heater_start(t, dm, aux, -700.0) == pytest.approx(-700.0)

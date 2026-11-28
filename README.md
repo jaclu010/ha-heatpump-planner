@@ -47,7 +47,8 @@ Every 15 minutes the planner:
 5. passes the first block through a **write guard** that holds every safety limit: offset range, at most +1 / −2
    steps per write, at least 30 minutes between writes, 24 writes per day, a 5-minute startup grace, and a
    degree-minute guard that stops increases near the immersion-heater threshold, while the pump makes hot water,
-   and while the degree minutes (now or as planned) are within one hot-water cycle (270) of that threshold;
+   and while the degree minutes (now or as planned) are within one hot-water cycle (270) of that threshold
+   (so the safety margin option only matters above 270);
 6. writes the value (live mode only) and records a decision.
 
 When inputs are missing it degrades step by step instead of stopping: **planning → simple rules → hold →
@@ -218,7 +219,10 @@ Further protection:
 - **Home Assistant stopping:** the planner tries to write the fallback if the offset is negative. This is best effort
   only, because MQTT may already be gone; the lease below is the real protection.
 - **Home Assistant restarting with the lease enabled:** nothing is written. The planner is back within minutes, and
-  the lease revert covers a restart that does not come back. (Without the lease a restart releases like a stop.)
+  the lease revert covers a restart that does not come back. A restart is recognised by its exit code (Core and
+  Container installs) or by a `homeassistant.restart` call in the last 10 minutes (HA OS and Supervised, e.g.
+  Settings → Restart). A restart the Supervisor makes on its own, such as during an update, counts as a stop.
+  Without the lease a restart releases like a stop.
 
 ## Migrating from nibepi price or indoor control
 
@@ -386,7 +390,8 @@ All actions take an optional `config_entry_id`, which is needed only when you ha
 | Menu | What it sets |
 |---|---|
 | Output and write limits | Offset range, fallback offset, release behaviour, minimum write interval, step limits, daily write budget, pause times, max supply temperature (use about 40 °C for floor heating). |
-| Temperatures, Heat pump signals | As in setup, plus indoor staleness. After Temperatures, a second page sets per indoor sensor an offset (°C added to put it on the comfort scale, default 0), a weight in the mean (default 1) and an optional stale time in minutes. |
+| Temperatures, Heat pump signals | As in setup, plus indoor staleness. |
+| Indoor sensors: offset and weight | Per indoor sensor an offset (°C added to put it on the comfort scale, default 0; the comfort target refers to sensors with offset 0), a weight in the mean (default 1) and an optional stale time in minutes. |
 | Price source, Price composition, Fallback prices, Weather source | As in setup. Weather also takes an Open-Meteo API key and a location override. |
 | Comfort, advanced | Comfort band, morning ramp, early quiet night (e.g. a night-mode boolean, from a time on), a workday sensor (holidays count as weekends) and the summer-idle temperature. |
 | Power tariff | A monthly charge per kW of peak power: a property meter (power or energy), a 60 or 15 min interval, and day/night groups. Each group has a rate (or rate sensor), a window, weekdays, months, the number of peaks averaged, one peak per day, and a weight. The planner avoids new peaks when that is cheaper than the extra energy. |

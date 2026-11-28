@@ -158,7 +158,8 @@ def no_raise_blocks(
     A block is held when hot water runs now (block 0), when its expected hot-water share reaches
     HW_NO_RAISE_SHARE somewhere (learned profile or a planned boost), or when the reference DM comes within
     one hot-water cycle (HW_CYCLE_DM) of the learned heater_start: a higher offset then mainly drains DM
-    faster during the next cycle and starts the electric heater as it ends. Lowering stays allowed.
+    faster during the next cycle and starts the electric heater as it ends. Lowering stays allowed; so does
+    the guard's floor emergency.
     """
     out = np.array([bool((hw[sl] >= HW_NO_RAISE_SHARE).any()) for sl in bounds])
     if inp.hw_now and len(out):
@@ -173,7 +174,8 @@ def _sw_hold(sw: np.ndarray, actions: np.ndarray, start: int) -> np.ndarray:
     """`sw` with every increase (over the previous action, or the current value for row A) excluded."""
     prev = np.append(actions, start)
     hold = np.where(actions[None, :] > prev[:, None], BIG, sw)
-    if np.all(hold[-1] >= BIG / 2):  # current value below the set: the lowest reachable action
+    if np.all(hold[-1] >= BIG / 2):  # current value below the set: the lowest reachable action (the guard
+        # blocks the increase itself, rule 5)
         a = int(np.argmin(np.where(sw[-1] < BIG / 2, actions, np.iinfo(np.int64).max)))
         hold[-1, a] = sw[-1, a]
     return hold

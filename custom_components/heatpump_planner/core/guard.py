@@ -96,7 +96,8 @@ def _decide_live(g: GuardInputs) -> WriteDecision:
 
     # 5. DM guard: no increase while the heater runs or DM is near its start, and none while hot water runs
     # or the current/forecast DM is within one hot-water cycle of the heater start (a higher offset drains DM
-    # faster during hot water and the heater starts as the cycle ends). Never a forced decrease.
+    # faster during hot water and the heater starts as the cycle ends); this includes coming back up to the
+    # base after coasting (the floor emergency still raises). Never a forced decrease.
     if not (emergency or override) and target_i > cur:
         if g.hw_active is True:
             return blocked(Reason.HW_GUARD)

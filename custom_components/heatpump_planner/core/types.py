@@ -455,7 +455,7 @@ class GuardInputs:
     heater_on: bool | None
     ts_pred_for: dict[int, float]  # predicted supply °C per candidate offset
     hw_active: bool | None = None  # the pump makes hot water now (hot-water priority)
-    dm_forecast: float | None = None  # lowest DM the plan expects over the current block
+    dm_forecast: float | None = None  # lowest DM the plan expects at the ends of the current and next block
     hw_cycle_dm: float = 270.0  # DM one hot-water cycle can take (defaults.HW_CYCLE_DM)
     lower_now: float | None = None  # lower edge of the comfort band now (upward recovery below it)
 

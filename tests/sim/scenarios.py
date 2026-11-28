@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from . import generators as gen
+from .truth import TruthParams
 from .world import Scenario
 
 SCENARIOS: dict[str, Scenario] = {
@@ -14,6 +15,21 @@ SCENARIOS: dict[str, Scenario] = {
     "S2": Scenario("S2_day1_prior", days=3, weather=gen.COLD, price=gen.VOLATILE, model="prior", authority=1),
     "S10": Scenario("S10_quiet_night", days=3, weather=gen.COLD, price=gen.VOLATILE, quiet=True, authority=3),
     "S12": Scenario("S12_dst", days=1, start=(2026, 10, 25), weather=gen.MILD, replan_min=60, authority=3),
+    "S14": Scenario(
+        "S14_hot_water",
+        days=3,
+        weather=gen.COLD,
+        price=gen.VOLATILE,
+        model="matched",
+        authority=3,
+        truth=TruthParams(
+            hw_realistic=True,
+            hw_rate=tuple(
+                0.3 if h in (6, 7) else 0.6 if 15 <= h <= 18 else 0.25 if 19 <= h <= 21 else 0.04
+                for h in range(24)
+            ),
+        ),
+    ),
     "S13": Scenario("S13_mild_flat", days=3, weather=gen.MILD, price=gen.FLAT, model="matched", authority=3),
 }
 

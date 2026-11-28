@@ -37,3 +37,22 @@ async def test_defaults_without_settings(
     entry = await setup_entry(hass)
     s = entry.runtime_data.estimator._sensors[INDOOR]
     assert (s.offset, s.weight, s.stale_s) == (0.0, 1.0, 24 * 3600.0)
+
+
+def test_dm_forecast_looks_one_block_ahead() -> None:
+    from dataclasses import replace
+
+    from custom_components.heatpump_planner.coordinator import PlannerCoordinator
+    from custom_components.heatpump_planner.core.planner import plan
+    from custom_components.heatpump_planner.core.types import ControlTier
+
+    from ..pure.plan_inputs import inputs
+
+    r = plan(inputs(), ControlTier.MPC)
+    blocks = list(r.blocks)
+    blocks[0] = replace(blocks[0], dm_end=-200.0)
+    blocks[1] = replace(blocks[1], dm_end=-450.0)
+    blocks[2] = replace(blocks[2], dm_end=-900.0)
+    r = replace(r, blocks=tuple(blocks))
+    assert PlannerCoordinator._dm_forecast(r, r.blocks[0]) == -450.0
+    assert PlannerCoordinator._dm_forecast(None, None) is None

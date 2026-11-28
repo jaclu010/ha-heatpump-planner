@@ -371,8 +371,8 @@ class PriceCheck:
     """Persisted state behind the `price_source_error` repair; survives reloads and restarts.
 
     Disagreement: a median |fallback − primary| above 0.02/kWh starts the clock and the repair is raised 24 h
-    later. Only 2 h in a row at or below 0.01 clears it; 0.01–0.02 holds the state, and so does a tick without
-    overlap (no evidence). Failure: a role that is failing while it was last seen working more than `hold_s`
+    later if it stays above 0.02 throughout. Once raised, only 2 h in a row at or below 0.01 clears it;
+    0.01–0.02 holds the raised state, and a tick without overlap (no evidence) holds any state. Failure: a role that is failing while it was last seen working more than `hold_s`
     ago. `cfg` is a digest of the price options; a change starts everything over.
     """
 
@@ -398,13 +398,16 @@ class PriceCheck:
             self.agree_since = None
             if self.since is None:
                 self.since = now
-        elif cmp.abs_median <= DISAGREE_CLEAR_TOL:
-            if self.agree_since is None:
-                self.agree_since = now
-            if now - self.agree_since >= DISAGREE_CLEAR_S:
-                self.since = None
         else:
-            self.agree_since = None  # agreement must last 2 h in a row
+            if not self.disagreeing(now):
+                self.since = None  # not raised yet: the 24 h above 0.02 must be in a row
+            if cmp.abs_median <= DISAGREE_CLEAR_TOL:
+                if self.agree_since is None:
+                    self.agree_since = now
+                if now - self.agree_since >= DISAGREE_CLEAR_S:
+                    self.since = None
+            else:
+                self.agree_since = None  # agreement must last 2 h in a row
 
     def disagreeing(self, now: int) -> bool:
         return self.since is not None and now - self.since >= DISAGREE_HOLD_S

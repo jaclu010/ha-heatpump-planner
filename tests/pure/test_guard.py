@@ -206,6 +206,8 @@ def test_dm_guard_blocks_increase_near_heater_start() -> None:
     _blocked(decide_write(gi(dm=-660.0, requested=1)), Reason.DM_GUARD)
     _blocked(decide_write(gi(dm=-440.0, requested=1)), Reason.DM_GUARD)
     _ok(decide_write(gi(dm=-420.0, requested=1)), 1)
+    # within one cycle also coming back up to the base after coasting waits (the heater is the costlier risk)
+    _blocked(decide_write(gi(dm=-450.0, requested=0, current=-2.0, base_now=0)), Reason.DM_GUARD)
     # v0.1 behaviour with the hot-water margin switched off: only dm_guard_margin (50) counts
     _ok(decide_write(gi(dm=-640.0, requested=1, hw_cycle_dm=0.0)), 1)
 

@@ -111,26 +111,24 @@ async def test_prefilled_and_cleared_optional_entity(
     result = await open_step(hass, entry, "sensors")
     shown = {str(k): (k.description or {}).get("suggested_value") for k in result["data_schema"].schema}
     assert shown["outdoor_entity"] == OUTDOOR and shown["indoor_entities"] == [INDOOR]
-    result = await save(
-        hass, result, {"indoor_entities": [INDOOR], "supply_entity": SUPPLY, "indoor_stale_h": 12}
-    )
-    assert result["type"] == FlowResultType.FORM and result["step_id"] == "indoor_sensors"
-    await save(hass, result, {})
+    await save(hass, result, {"indoor_entities": [INDOOR], "supply_entity": SUPPLY, "indoor_stale_h": 12})
     assert "outdoor_entity" not in entry.options
     assert entry.options["indoor_stale_h"] == 12 and entry.options["supply_entity"] == SUPPLY
-    assert entry.options["indoor_adjust"] == {INDOOR: {"offset": 0.0, "weight": 1.0, "stale_min": None}}
+    assert "indoor_adjust" not in entry.options  # the per-sensor page is its own menu entry
     assert setup_calls.call_count == 1
 
 
 async def test_indoor_sensor_offsets_weights_and_stale(
     hass: HomeAssistant, entry: MockConfigEntry, setup_calls: AsyncMock
 ) -> None:
-    """Per-sensor settings follow the sensors step, are stored by entity id and shown again prefilled."""
+    """Per-sensor settings (own menu entry) are stored by entity id and shown again prefilled."""
     second = "sensor.ceiling"
     hass.states.async_set(second, "19.4", {"unit_of_measurement": "°C", "device_class": "temperature"})
     result = await open_step(hass, entry, "sensors")
-    result = await save(hass, result, {"indoor_entities": [INDOOR, second], "outdoor_entity": OUTDOOR,
-                                       "supply_entity": SUPPLY})  # fmt: skip
+    await save(hass, result, {"indoor_entities": [INDOOR, second], "outdoor_entity": OUTDOOR,
+                              "supply_entity": SUPPLY})  # fmt: skip
+    assert setup_calls.call_count == 1  # saved by the sensors page alone
+    result = await open_step(hass, entry, "indoor_sensors")
     assert result["step_id"] == "indoor_sensors"
     assert INDOOR in result["description_placeholders"]["sensors"]
     keys = {str(k) for k in result["data_schema"].schema}
@@ -144,8 +142,9 @@ async def test_indoor_sensor_offsets_weights_and_stale(
         second: {"offset": 0.7, "weight": 0.5, "stale_min": None},
     }
     result = await open_step(hass, entry, "sensors")
-    result = await save(hass, result, {"indoor_entities": [second, INDOOR], "outdoor_entity": OUTDOOR,
-                                       "supply_entity": SUPPLY})  # fmt: skip
+    await save(hass, result, {"indoor_entities": [second, INDOOR], "outdoor_entity": OUTDOOR,
+                              "supply_entity": SUPPLY})  # fmt: skip
+    result = await open_step(hass, entry, "indoor_sensors")
     shown = {str(k): (k.description or {}).get("suggested_value") for k in result["data_schema"].schema}
     assert shown["sensor_1_offset"] == 0.7 and shown["sensor_2_weight"] == 2.0  # follows the new order
     assert shown["sensor_2_stale_min"] == 120

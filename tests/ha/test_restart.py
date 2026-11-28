@@ -203,11 +203,12 @@ async def test_hold_with_only_a_days_old_cached_forecast(
 
 
 @pytest.mark.parametrize(
-    ("exit_code", "lease", "released"), [(100, True, False), (0, True, True), (100, False, True)]
+    ("exit_code", "lease", "released", "called"),
+    [(100, True, False, False), (0, True, True, False), (100, False, True, False), (0, True, False, True)],
 )
 async def test_stop_release_skipped_on_restart_with_lease(
     hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker, hass_storage: dict[str, Any],
-    exit_code: int, lease: bool, released: bool,
+    exit_code: int, lease: bool, released: bool, called: bool,
 ) -> None:  # fmt: skip
     """HA restart (exit code RESTART_EXIT_CODE) with the heartbeat lease: the offset stays; a real stop or
     a restart without the lease releases to the fallback as before."""
@@ -222,6 +223,11 @@ async def test_stop_release_skipped_on_restart_with_lease(
         else {}
     )
     entry = await setup_entry(hass, opts)
+    if called:  # HA OS / Supervised: homeassistant.restart, then SIGTERM from the Supervisor (exit code 0)
+        hass.bus.async_fire(
+            "call_service", {"domain": "homeassistant", "service": "restart", "service_data": {}}
+        )
+        await hass.async_block_till_done()
     hass.exit_code = exit_code
     hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
     await hass.async_block_till_done()

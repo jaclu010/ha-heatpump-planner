@@ -48,7 +48,7 @@ from .storage import PlannerStore
 
 PRICE_STEPS = ("price_nordpool", "price_ha_nordpool", "price_entity")
 WEATHER_STEPS = ("weather_open_meteo", "weather_entity")
-OPTIONS_MENU = ("outputs", "sensors", "heat_pump", "price", "price_model", "price_fallback", "weather",
+OPTIONS_MENU = ("outputs", "sensors", "indoor_sensors", "heat_pump", "price", "price_model", "price_fallback", "weather",
                 "comfort_advanced", "power_tariff", "hot_water", "learning", "safety", "advanced")  # fmt: skip
 
 
@@ -404,8 +404,6 @@ class HeatpumpPlannerOptionsFlow(_SourceSteps, OptionsFlowWithReload):
                 return await self.async_step_fallback_ha_nordpool()
             if source == "entity":
                 return await self.async_step_fallback_entity()
-        if step_id == "sensors":
-            return await self.async_step_indoor_sensors()
         hw_domain = str(self._options.get(CONF_HW_OUTPUT_ENTITY, "")).partition(".")[0]
         if step_id == "hot_water" and hw_domain in fs.HW_SELECT_DOMAINS:
             return await self.async_step_hw_boost_option()
@@ -438,7 +436,7 @@ class HeatpumpPlannerOptionsFlow(_SourceSteps, OptionsFlowWithReload):
                                   lambda o: fs.validate_sensors(self.hass, o, warned=True))  # fmt: skip
 
     async def async_step_indoor_sensors(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Per indoor sensor: comfort offset, zone weight and an optional stale override (after `sensors`)."""
+        """Per indoor sensor: comfort offset, zone weight and an optional stale override."""
         indoor = list(self._options.get(CONF_INDOOR_ENTITIES) or [])
         schema = fs.indoor_adjust_schema(len(indoor))
         placeholders = {"sensors": fs.indoor_list(self.hass, indoor)}

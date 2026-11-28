@@ -199,9 +199,15 @@ def local_hours(t: np.ndarray, tz: str) -> np.ndarray:
 
 
 def _supply(bins: TrainingBins, curve: CurveParams | None = None) -> np.ndarray:
-    """Supply for the house: heating-only measured supply, else calculated, else the fitted curve."""
+    """Supply for the house: calculated, else heating-only measured supply, else the fitted curve.
+
+    Since v0.2 the calculated supply comes first: the house model credits a hot-water slot with the heating
+    demand on the calculated supply (the heat is repaid through degree minutes), so the measured supply
+    after a cycle - above the curve while DM recovers - would count that repayment a second time. It is
+    also the supply the planner plans with."""
     ts_meas, ts_calc, hw = _col(bins, "ts_meas"), _col(bins, "ts_calc"), np.nan_to_num(_col(bins, "hw"))
-    ts = np.where(np.isfinite(ts_meas) & (hw < ELEC_HW_MAX), ts_meas, ts_calc)
+    heating_meas = np.where(hw < ELEC_HW_MAX, ts_meas, np.nan)
+    ts = np.where(np.isfinite(ts_calc), ts_calc, heating_meas)
     ts = np.where(np.isfinite(ts), ts, ts_meas)
     if curve is not None and not curve.prior_only:
         tf = lowpass(_col(bins, "t_out"), _Q_H, curve.tau_f_h)
@@ -1008,7 +1014,10 @@ def fit_dm(
     if len(i) >= 24:
         d_mid = 0.5 * (deficit[i] + deficit[i + 1])
         hw_mid = 0.5 * (hw[i] + hw[i + 1])
-        ts_hw = np.nan_to_num(np.maximum(0.5 * (ts[i] + ts[i + 1]) - prior.hw_return_c, 0.0), nan=8.0)
+        # the drain counts against the calculated supply (the measured one sits near the return during hot
+        # water); without it the calibration point 8 K
+        ts_c = _col(bins, "ts_calc")
+        ts_hw = np.nan_to_num(np.maximum(0.5 * (ts_c[i] + ts_c[i + 1]) - prior.hw_return_c, 0.0), nan=8.0)
         rec = ((d_mid <= 1e-6) & (hw_mid <= 1e-6) & (dm[i] < prior.dm_max - 1.0)).astype(float)
         x = np.column_stack([-d_mid, -hw_mid * ts_hw, rec])
         y = (dm[i + 1] - dm[i]) / _Q_H
@@ -1048,8 +1057,9 @@ def heater_start(
     So a raised threshold is learned at the next nightly fit after DM has sat below the old value without
     the heater (even before a start at the new level), and a lowered one after the first start at the new
     level; a late start after hot water does not move the estimate. Starts above HEATER_START_PLAUSIBLE ×
-    prior (near DM 0: hot-water or legionella use of the heater) are ignored. `hw` (share per bin) marks the
-    bins excluded from the heater-off evidence; without it every bin counts.
+    prior (near DM 0) and starts in a bin with hot water (legionella or luxury hot water use the heater at any
+    DM) are ignored. `hw` (share per bin) also marks the bins excluded from the heater-off evidence; without
+    it every bin counts.
     """
     t = np.asarray(t)
     if not len(t):
@@ -1061,6 +1071,9 @@ def heater_start(
     on_idx = np.flatnonzero(fin[1:] & fin[:-1] & ~off[1:] & off[:-1])
     at = np.minimum(dm[on_idx], dm[on_idx + 1])
     plausible = at <= HEATER_START_PLAUSIBLE * prior
+    if hw is not None:  # a start in a hot-water bin (legionella, luxury hot water) says nothing about DM
+        hw_a = np.nan_to_num(np.asarray(hw, dtype=float), nan=0.0)
+        plausible &= (hw_a[on_idx] <= 0.0) & (hw_a[on_idx + 1] <= 0.0)
     on_idx, at = on_idx[plausible] + 1, at[plausible]  # index of the first heater-on bin
     now = float(t[-1])
 

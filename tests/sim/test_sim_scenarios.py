@@ -124,3 +124,16 @@ def test_s13_mild_flat_full() -> None:
     const, planner = m("S13", "constant", 7), m("S13", "planner", 7)
     assert planner.total_adj <= 1.005 * const.total_adj
     assert planner.writes_per_day <= 4
+
+
+def test_s14_hot_water_afternoons() -> None:
+    """Realistic hot water (DM drain ∝ supply, repayment) with heavy afternoon cycles: the planner stays
+    above the floor, uses no more heater than the constant curve and is cheaper. v0.2 3-day short run:
+    total_adj 123.2 vs constant 138.7 (v0.1 planner 128.3), heater 0.56 vs 3.72 kWh (v0.1 1.38); it runs
+    colder than v0.1 (0.6 K·h below the 0.3 K band, minimum 19.35 °C) because the repayment lags."""
+    const, planner = m("S14", "constant", 3), m("S14", "planner", 3)
+    assert planner.kh_below_floor < 0.01
+    assert planner.heater_kwh <= const.heater_kwh
+    assert planner.total_adj <= const.total_adj
+    assert planner.kh_below_lower <= const.kh_below_lower + 1.0
+    assert planner.writes_per_day <= 24
