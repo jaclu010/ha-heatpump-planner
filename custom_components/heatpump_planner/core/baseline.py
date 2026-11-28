@@ -83,13 +83,17 @@ class SimCost:
 
 
 def simulate_policy(
-    prob: DpProblem, offsets_per_block: np.ndarray, caps: Mapping[str, float] | None
+    prob: DpProblem, offsets_per_block: np.ndarray, caps: Mapping[str, float] | None, hold: bool = True
 ) -> SimCost:
-    """Exact cost of one block plan from the current estimate (thermal.simulate incl. DM and heater)."""
-    return simulate_batch(prob, np.atleast_2d(offsets_per_block), caps)[0]
+    """Exact cost of one block plan from the current estimate (thermal.simulate incl. DM and heater).
+
+    `hold=False` prices the switches without the no-raise rule (the neutral baseline follows the base)."""
+    return simulate_batch(prob, np.atleast_2d(offsets_per_block), caps, hold)[0]
 
 
-def simulate_batch(prob: DpProblem, plans: np.ndarray, caps: Mapping[str, float] | None) -> list[SimCost]:
+def simulate_batch(
+    prob: DpProblem, plans: np.ndarray, caps: Mapping[str, float] | None, hold: bool = True
+) -> list[SimCost]:
     """`simulate_policy` for a batch of plans (m, N) in one simulation pass."""
     plans = np.asarray(plans, dtype=np.int64)
     m = plans.shape[0]
@@ -106,7 +110,7 @@ def simulate_batch(prob: DpProblem, plans: np.ndarray, caps: Mapping[str, float]
     )
     idx = plans - prob.actions[0]
     prev = np.concatenate([np.full((m, 1), prob.A), idx[:, :-1]], axis=1)
-    switch = prob.sw[prev, idx].sum(axis=1)
+    switch = prob.switch_costs(prev, idx, hold).sum(axis=1)
     block = prob.block_cost[np.arange(prob.N), idx].sum(axis=1)
     term = terminal_value(prob, tr.T[:, -1])
     walls, charges, peaks = _tariff(prob, tr.p_el, caps)
@@ -169,7 +173,7 @@ def _tariff(prob: DpProblem, p_el: np.ndarray, caps: Mapping[str, float] | None
 
 def neutral_hold(prob: DpProblem) -> SimCost:
     """Baseline: the base offset per block, no price term, same model and inputs."""
-    return simulate_policy(prob, prob.base, None)
+    return simulate_policy(prob, prob.base, None, hold=False)
 
 
 def first_hours(sim: SimCost, prob: DpProblem, hours: float) -> tuple[float, float]:

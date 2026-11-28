@@ -204,7 +204,8 @@ class Planner:
             override_value=None, base_now=block.base_offset, t_in=t_in,
             t_in_sigma=inp.t_in_sigma if inp is not None else 0.0, floor_now=floor, dm=s.dm,
             heater_start=self.fit.dm.heater_start, dm_guard_margin=d.DM_GUARD_MARGIN,
-            heater_on=s.heater_kw > d.HEATER_ON_AUX_KW, ts_pred_for=self._ts_pred(s),
+            heater_on=s.heater_kw > d.HEATER_ON_AUX_KW, ts_pred_for=self._ts_pred(s), hw_active=s.hw,
+            dm_forecast=block.dm_end, hw_cycle_dm=d.HW_CYCLE_DM,
         )  # fmt: skip
         dec = decide_write(g)
         if not dec.write or dec.value is None:

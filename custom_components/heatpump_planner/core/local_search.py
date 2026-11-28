@@ -97,14 +97,24 @@ def dm_repair(prob: DpProblem, sol: DpSolution, margin: float, deadline: float
 
 
 def _lowerings(prob: DpProblem, offsets: np.ndarray, last_block: int, budget: int) -> list[np.ndarray]:
-    """Cumulative plans, each lowering one more step: the latest above-base feasible block up to `last_block`."""
+    """Cumulative plans, each lowering one more step: the latest above-base feasible block up to `last_block`.
+
+    A lowering never creates an increase into a following no-raise block: those blocks are lowered with it
+    (a cascade). Lowering is the safe direction, so the rate limits are checked but not the no-raise rule
+    itself on transitions the plan already had.
+    """
     out, cur = [], offsets.copy()
+    hold = prob.no_raise if prob.no_raise is not None else np.zeros(prob.N, dtype=bool)
     while len(out) < budget:
         for k in range(last_block, -1, -1):
             if cur[k] > prob.base[k]:
                 trial = cur.copy()
                 trial[k] -= 1
-                if prob.feasible(trial):
+                j = k + 1
+                while j < prob.N and hold[j] and trial[j] > trial[j - 1]:
+                    trial[j] -= 1
+                    j += 1
+                if prob.feasible(trial, hold=False):
                     cur = trial
                     out.append(cur)
                     break

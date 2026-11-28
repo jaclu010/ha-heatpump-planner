@@ -65,6 +65,10 @@ class DpProblem:
     e_k: float  # kWh_el per K stored
     tariff: TariffArrays | None
     grid_step: float = TEMP_GRID_K
+    # (N,) bool: no increase into this block (hot water expected/running, or DM within one hot-water cycle
+    # of heater_start); None = no such block. `sw_hold` is `sw` with every increase excluded.
+    no_raise: np.ndarray | None = None
+    sw_hold: np.ndarray | None = None
 
     @property
     def n(self) -> int:
@@ -81,14 +85,29 @@ class DpProblem:
     def slots_of(self, k: int) -> range:
         return range(int(self.block_lo[k]), int(self.block_lo[k + 1]) if k + 1 < self.N else self.n)
 
-    def feasible(self, offsets: np.ndarray) -> bool:
-        """Every offset in the action set, not excluded, and every transition within the rate limits."""
+    def sw_at(self, k: int) -> np.ndarray:
+        """Switch costs into block k: `sw`, or `sw_hold` in a no-raise block."""
+        if self.no_raise is not None and self.sw_hold is not None and self.no_raise[k]:
+            return self.sw_hold
+        return self.sw
+
+    def switch_costs(self, prev: np.ndarray, idx: np.ndarray, hold: bool = True) -> np.ndarray:
+        """Switch cost per block for (m, N) previous/next action indices; `hold=False` ignores no-raise."""
+        out = self.sw[prev, idx]
+        if hold and self.no_raise is not None and self.sw_hold is not None and self.no_raise.any():
+            out = np.where(self.no_raise, self.sw_hold[prev, idx], out)
+        return out
+
+    def feasible(self, offsets: np.ndarray, hold: bool = True) -> bool:
+        """Every offset in the action set, not excluded, and every transition within the rate limits
+        (and, with `hold`, no increase into a no-raise block)."""
         idx = np.asarray(offsets, dtype=np.int64) - self.actions[0]
         if idx.min() < 0 or idx.max() >= self.A:
             return False
         prev = np.concatenate([[self.A], idx[:-1]])
         return bool(
-            np.all(self.sw[prev, idx] < BIG / 2) and np.all(self.block_cost[np.arange(self.N), idx] < BIG / 2)
+            np.all(self.switch_costs(prev, idx, hold) < BIG / 2)
+            and np.all(self.block_cost[np.arange(self.N), idx] < BIG / 2)
         )
 
 
@@ -181,7 +200,7 @@ def solve_dp(prob: DpProblem, caps: Mapping[str, float] | None) -> DpSolution:
         stage, T_end = _block_stage(prob, k, TG, caps)
         W = stage + _interp_rows(values[k + 1], G[0], prob.grid_step, T_end, prob.p_ref)
         W = W + prob.block_cost[k][:, None]
-        values[k] = np.min(prob.sw[:A, :, None] + W[None, :, :], axis=1)
+        values[k] = np.min(prob.sw_at(k)[:A, :, None] + W[None, :, :], axis=1)
     offsets = _forward(prob, values, G, caps)
     caps_used = dict(caps or {})
     return DpSolution(offsets=offsets, caps=caps_used, sim=simulate_policy(prob, offsets, caps_used))
@@ -194,7 +213,7 @@ def _forward(prob: DpProblem, values: list, G: np.ndarray, caps: Mapping[str, fl
     for k in range(prob.N):
         stage, T_end = _block_stage(prob, k, np.full((prob.A, 1), T), caps)
         cont = _interp_rows(values[k + 1], G[0], prob.grid_step, T_end, prob.p_ref)
-        tot = prob.sw[row] + prob.block_cost[k] + (stage + cont)[:, 0]
+        tot = prob.sw_at(k)[row] + prob.block_cost[k] + (stage + cont)[:, 0]
         a = int(np.argmin(tot))
         out[k], T, row = prob.actions[a], float(T_end[a, 0]), a
     return out
@@ -206,7 +225,7 @@ def dp_model_cost(prob: DpProblem, offsets: np.ndarray, caps: Mapping[str, float
     for k, o in enumerate(np.asarray(offsets, dtype=np.int64)):
         a = int(o - prob.actions[0])
         stage, T_end = _block_stage(prob, k, np.full((prob.A, 1), T), caps)
-        total += prob.sw[row, a] + prob.block_cost[k, a] + stage[a, 0]
+        total += prob.sw_at(k)[row, a] + prob.block_cost[k, a] + stage[a, 0]
         T, row = float(T_end[a, 0]), a
     return total + float(terminal_value(prob, T))
 

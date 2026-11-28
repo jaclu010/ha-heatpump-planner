@@ -58,6 +58,7 @@ class Reason(StrEnum):
     TARIFF_CAP = "tariff_cap"
     HW_BOOST = "hw_boost"
     DM_GUARD = "dm_guard"
+    HW_GUARD = "hw_guard"
     HEATER_AVOID = "heater_avoid"
     SUPPLY_LIMIT = "supply_limit"
     RATE_LIMITED = "rate_limited"
@@ -201,6 +202,11 @@ class DmParams:
     heater_step_kw: float
     heater_steps: int
     rho_no_dm: float = 0.5  # heater share of a deficit without DM data (0.2 unless exhaust_air)
+    # Hot-water drain (v0.2): while the pump makes hot water the radiators get no flow, the supply sensor
+    # falls to about `hw_return_c` and DM falls by (Ts_calc − hw_return_c) per minute. `k_hw_ts` is that
+    # drain in DM per hour per K at hw = 1 (60 = one DM per K and minute). `k_hw` is no longer used.
+    k_hw_ts: float = 60.0
+    hw_return_c: float = 22.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,6 +449,9 @@ class GuardInputs:
     dm_guard_margin: float
     heater_on: bool | None
     ts_pred_for: dict[int, float]  # predicted supply °C per candidate offset
+    hw_active: bool | None = None  # the pump makes hot water now (hot-water priority)
+    dm_forecast: float | None = None  # lowest DM the plan expects over the current block
+    hw_cycle_dm: float = 270.0  # DM one hot-water cycle can take (defaults.HW_CYCLE_DM)
 
 
 @dataclass(frozen=True, slots=True)

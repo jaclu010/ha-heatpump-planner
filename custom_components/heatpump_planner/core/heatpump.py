@@ -47,16 +47,36 @@ def heat_kw_per_k(e: ElecParams) -> float:
     return e.cop_ref * e.k_e
 
 
-def dm_step(
-    dm: float | np.ndarray, deficit_k: float | np.ndarray, hw: float, h: float, p: DmParams
-) -> float | np.ndarray:
-    """Degree minutes after `h` hours: drain by unserved deficit and hot water, recover otherwise.
+def hw_drain(ts: float | np.ndarray, hw: float, p: DmParams) -> float | np.ndarray:
+    """DM per hour lost to hot water at share `hw`: k_hw_ts · hw · max(Ts − hw_return_c, 0).
 
-    Recovery is scaled by (1 − hw) so fractional hot-water shares behave like the binary rule.
+    The pump counts DM against its calculated supply while the supply sensor sits near the return
+    temperature, so a higher offset (higher Ts) drains faster: a 25-min cycle at Ts 30 °C costs ≈ 200 DM.
+    """
+    return p.k_hw_ts * hw * np.maximum(np.asarray(ts, dtype=float) - p.hw_return_c, 0.0)
+
+
+def dm_step(
+    dm: float | np.ndarray,
+    deficit_k: float | np.ndarray,
+    hw: float,
+    h: float,
+    p: DmParams,
+    ts: float | np.ndarray = math.nan,
+) -> float | np.ndarray:
+    """Degree minutes after `h` hours: drain by unserved heating deficit and hot water, recover otherwise.
+
+    `deficit_k` is the heating-time shortfall (`thermal.dm_deficit`); the hot-water drain depends on the
+    calculated supply `ts` (`hw_drain`); a NaN `ts` (unknown) drains at hw_return_c + 8 K, the calibration
+    point. Recovery is scaled by (1 − hw) so fractional hot-water shares behave like the binary rule. The
+    result is a smooth expected value per slot: discrete cycles at unknown minutes would put a ±200 DM
+    sawtooth at the wrong times, while the guard and the planner only need the expected low.
     """
     dm_a = np.asarray(dm, dtype=float)
     dl = np.asarray(deficit_k, dtype=float)
-    rate = -p.k_cap * dl - p.k_hw * hw
+    ts_a = np.asarray(ts, dtype=float)
+    ts_a = np.where(np.isfinite(ts_a), ts_a, p.hw_return_c + 8.0)
+    rate = -p.k_cap * dl - hw_drain(ts_a, hw, p)
     rate = rate + np.where((dl <= _EPS) & (dm_a < p.dm_max), p.k_rec * (1.0 - hw), 0.0)
     out = np.minimum(dm_a + rate * h, p.dm_max)
     return float(out) if out.ndim == 0 else out

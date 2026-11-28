@@ -55,7 +55,11 @@ from .defaults import (
     EXCITE_RANGE,
     EXCITE_STD,
     FLATLINE_H,
+    HEATER_EVIDENCE_BINS,
+    HEATER_EVIDENCE_DAYS,
+    HEATER_HALF_LIFE_D,
     HEATER_ON_AUX_KW,
+    HEATER_START_PLAUSIBLE,
     HEATER_STEP_KW,
     HEATER_STEPS,
     HOUSE_KAPPA,
@@ -66,8 +70,10 @@ from .defaults import (
     HW_PRIOR,
     HW_PRIOR_SAMPLES,
     HW_PROFILE_DAYS,
+    HW_RETURN_C,
     K_CAP,
     K_HW,
+    K_HW_TS,
     K_REC,
     LIVE_ROW_WEIGHT,
     P0_KW,
@@ -233,7 +239,7 @@ def _equilibrium(
 ) -> HouseParams:
     """House prior whose steady state matches the operating point."""
     d_o = t - t_o
-    u = (1.0 - hw) * max(t_s - t, 0.0)
+    u = max(t_s - t, 0.0) if hw < 1.0 else 0.0  # hot-water heat is repaid via DM (thermal.step_exact)
     has_adj = math.isfinite(t_adj)
     e = PRIOR_E_FRAC * k * d_o / (d_o + u) if has_adj and d_o + u > 0 else 0.0
     t_adj = t_adj if has_adj else t
@@ -287,6 +293,8 @@ def default_priors(
             heater_hyst=DM_HYST,
             k_cap=K_CAP,
             k_hw=K_HW,
+            k_hw_ts=K_HW_TS,
+            hw_return_c=HW_RETURN_C,
             k_rec=K_REC,
             dm_max=0.0,
             heater_step_kw=HEATER_STEP_KW,
@@ -506,8 +514,9 @@ def _integrands(drv: _Drv, t_hat: np.ndarray) -> np.ndarray:
     """Per-bin regressors (rates per hour) for θ = (a, b, c, d, w, e), shape (bins, 6)."""
     d_o = drv.t_out - t_hat
     du = np.maximum(drv.ts - t_hat, 0.0)
-    u_eff = (1.0 - drv.hw) * np.minimum(du, drv.ucap)
-    u_del = u_eff + drv.rho * ((1.0 - drv.hw) * du - u_eff)
+    ucap = np.where(drv.hw >= 1.0, 0.0, (1.0 - drv.hw) * np.where(drv.hw >= 1.0, 0.0, drv.ucap))
+    u_eff = np.minimum(du, ucap)  # thermal.step_exact: capacity left after hot water
+    u_del = u_eff + drv.rho * (1.0 - drv.hw) * (du - u_eff)
     adj = np.nan_to_num(drv.t_adj - t_hat)
     return np.column_stack([d_o, u_del, drv.ghi, np.ones(len(d_o)), drv.wind * d_o, adj])
 
@@ -523,11 +532,12 @@ def _step1(T: float, i: int, drv: _Drv, p: HouseParams, h: float) -> float:
         k += p.e
         r += p.e * t_adj
     if ts > T:
-        bh = p.b * (1.0 - hw)
-        if ts - T > drv.ucap[i]:
-            rho = drv.rho[i]
+        bh = p.b
+        ucap = 0.0 if hw >= 1.0 else (1.0 - hw) * drv.ucap[i]  # thermal.step_exact: capacity after hot water
+        if ts - T > ucap:
+            rho = drv.rho[i] * (1.0 - hw)
             k += rho * bh
-            r += bh * (1.0 - rho) * drv.ucap[i] + rho * bh * ts
+            r += bh * (1.0 - rho) * ucap + rho * bh * ts
         else:
             k += bh
             r += bh * ts
@@ -945,7 +955,11 @@ def fit_dm(
     prior: DmParams,
     reasons: list[str] | None = None,
 ) -> DmParams:
-    """DM proxy rates by ridge on ΔDM per bin, heater_start from on-transitions, heater steps."""
+    """DM proxy rates by ridge on ΔDM per bin, heater_start from on-transitions (`heater_start`), steps.
+
+    Rates: k_cap per K of heating shortfall, k_hw_ts per K of calculated supply above hw_return_c during
+    hot water, k_rec for the recovery.
+    """
     reasons = reasons if reasons is not None else []
     if not len(bins.t):
         return replace(prior, enabled=False)
@@ -966,39 +980,90 @@ def fit_dm(
     if len(i) >= 24:
         d_mid = 0.5 * (deficit[i] + deficit[i + 1])
         hw_mid = 0.5 * (hw[i] + hw[i + 1])
+        ts_hw = np.nan_to_num(np.maximum(0.5 * (ts[i] + ts[i + 1]) - prior.hw_return_c, 0.0), nan=8.0)
         rec = ((d_mid <= 1e-6) & (hw_mid <= 1e-6) & (dm[i] < prior.dm_max - 1.0)).astype(float)
-        x = np.column_stack([-d_mid, -hw_mid, rec])
+        x = np.column_stack([-d_mid, -hw_mid * ts_hw, rec])
         y = (dm[i + 1] - dm[i]) / _Q_H
-        theta0 = np.array([prior.k_cap, prior.k_hw, prior.k_rec])
+        theta0 = np.array([prior.k_cap, prior.k_hw_ts, prior.k_rec])
         lam = (24.0 / (len(i) * _Q_H)) * (x**2).sum(axis=0)
         lam = np.where(lam > 0, lam, 1.0)
         theta = np.linalg.solve(x.T @ x + np.diag(lam), x.T @ y + lam * theta0)
         theta = np.clip(theta, DM_K_RANGE[0] * theta0, DM_K_RANGE[1] * theta0)
-        out = replace(out, k_cap=float(theta[0]), k_hw=float(theta[1]), k_rec=float(theta[2]))
+        out = replace(out, k_cap=float(theta[0]), k_hw_ts=float(theta[1]), k_rec=float(theta[2]))
     else:
         reasons.append("dm_few_rows")
 
     aux = _col(bins, "aux_kw")
-    on = np.flatnonzero(
-        (aux[1:] > HEATER_ON_AUX_KW)
-        & (aux[:-1] <= HEATER_ON_AUX_KW)
-        & np.isfinite(dm[1:])
-        & np.isfinite(dm[:-1])
-    )
-    if len(on):
-        at = np.minimum(dm[on], dm[on + 1])
-        n = len(at)
-        out = replace(
-            out,
-            heater_start=float(
-                (DM_PRIOR_EVENTS * prior.heater_start + n * np.median(at)) / (DM_PRIOR_EVENTS + n)
-            ),
-        )
+    out = replace(out, heater_start=heater_start(bins.t, dm, aux, prior.heater_start, hw))
     step = _heater_step(aux)
     if step is not None:
         steps = max(1, round(float(np.nanmax(aux)) / step))
         out = replace(out, heater_step_kw=step, heater_steps=steps)
     return out
+
+
+def heater_start(
+    t: np.ndarray, dm: np.ndarray, aux: np.ndarray, prior: float, hw: np.ndarray | None = None
+) -> float:
+    """DM at which the electric heater starts, from 15-min bins; follows a moved pump threshold quickly.
+
+    Each heater start (off→on, the lower DM of the two bins) says threshold ≥ that DM: the heater can
+    start late (it is held back during hot water, so starts as a cycle ends overshoot by up to ~300) but
+    not early. Each sustained heater-off stretch outside hot water (HEATER_EVIDENCE_BINS bins in a row,
+    the higher DM of them) says threshold < that DM. The recent evidence (HEATER_EVIDENCE_DAYS) is read
+    newest first into an interval [lo, hi); an older piece that contradicts the newer ones means the
+    threshold was moved (the owner changed the pump's "DM start addition", or the pump's own cold-weather
+    revert did) and it and everything older are dropped. The central estimate - a recency-weighted median
+    of all plausible starts (half-life HEATER_HALF_LIFE_D) with the prior as DM_PRIOR_EVENTS pseudo-starts
+    weighted like 14-day-old ones - is then clamped into that interval.
+
+    So a raised threshold is learned at the next nightly fit after DM has sat below the old value without
+    the heater (even before a start at the new level), and a lowered one after the first start at the new
+    level; a late start after hot water does not move the estimate. Starts above HEATER_START_PLAUSIBLE ×
+    prior (near DM 0: hot-water or legionella use of the heater) are ignored. `hw` (share per bin) marks the
+    bins excluded from the heater-off evidence; without it every bin counts.
+    """
+    t = np.asarray(t)
+    if not len(t):
+        return prior
+    dm = np.asarray(dm, dtype=float)
+    aux = np.asarray(aux, dtype=float)
+    fin = np.isfinite(dm) & np.isfinite(aux)
+    off = aux <= HEATER_ON_AUX_KW
+    on_idx = np.flatnonzero(fin[1:] & fin[:-1] & ~off[1:] & off[:-1])
+    at = np.minimum(dm[on_idx], dm[on_idx + 1])
+    plausible = at <= HEATER_START_PLAUSIBLE * prior
+    on_idx, at = on_idx[plausible] + 1, at[plausible]  # index of the first heater-on bin
+    now = float(t[-1])
+
+    vals = np.append(at, prior)
+    wts = np.append(0.5 ** ((now - t[on_idx]) / _DAY_S / HEATER_HALF_LIFE_D), DM_PRIOR_EVENTS * 0.25)
+    order = np.argsort(vals)
+    cum = np.cumsum(wts[order])
+    est = float(vals[order][np.searchsorted(cum, 0.5 * cum[-1])])
+
+    # heater-off evidence: rolling max over HEATER_EVIDENCE_BINS consecutive clean bins
+    clean = fin & off
+    if hw is not None:
+        clean &= np.nan_to_num(np.asarray(hw, dtype=float), nan=1.0) <= 0.0
+    nb = HEATER_EVIDENCE_BINS
+    y = np.full(len(t), math.inf)
+    for k in range(nb - 1, len(t)):
+        if clean[k - nb + 1 : k + 1].all():
+            y[k] = float(dm[k - nb + 1 : k + 1].max())
+    recent = t >= now - HEATER_EVIDENCE_DAYS * _DAY_S
+    events = sorted(
+        [(float(t[k]), "lo", float(x)) for k, x in zip(on_idx, at, strict=True) if recent[k]]
+        + [(float(t[k]), "hi", float(y[k])) for k in np.flatnonzero(recent & np.isfinite(y))],
+        reverse=True,
+    )
+    lo, hi = -math.inf, math.inf
+    for _, kind, v in events:
+        new_lo, new_hi = (max(lo, v), hi) if kind == "lo" else (lo, min(hi, v))
+        if new_lo > new_hi:
+            break  # contradicts newer evidence: the threshold moved; older evidence no longer applies
+        lo, hi = new_lo, new_hi
+    return float(min(max(est, lo), hi))
 
 
 def _heater_step(aux: np.ndarray) -> float | None:

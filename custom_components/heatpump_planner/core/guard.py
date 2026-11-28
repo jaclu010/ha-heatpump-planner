@@ -84,12 +84,13 @@ def _decide_live(g: GuardInputs) -> WriteDecision:
     if not g.output_available or cur is None or not grid:
         return blocked(Reason.OUTPUT_UNAVAILABLE)
 
-    # 5. DM guard: no increase while the heater runs or DM is near its start. Never a forced decrease.
+    # 5. DM guard: no increase while the heater runs or DM is near its start, and none while hot water runs
+    # or the current/forecast DM is within one hot-water cycle of the heater start (a higher offset drains DM
+    # faster during hot water and the heater starts as the cycle ends). Never a forced decrease.
     if not (emergency or override) and target_i > cur:
-        near_heater = (
-            g.dm is not None and g.heater_start is not None and g.dm < g.heater_start + g.dm_guard_margin
-        )
-        if g.heater_on is True or near_heater:
+        if g.hw_active is True:
+            return blocked(Reason.HW_GUARD)
+        if g.heater_on is True or _near_heater(g, g.dm_guard_margin, g.hw_cycle_dm):
             return blocked(Reason.DM_GUARD)
 
     # 6. Lockouts; an emergency writes once per lockout and is noted (issue severity).
@@ -136,6 +137,20 @@ def _decide_live(g: GuardInputs) -> WriteDecision:
     if reason is None:
         reason = Reason.RATE_LIMITED if value != target_i else _TIER_REASON[ControlTier(g.tier)]
     return WriteDecision(True, value, target_i, reason, emergency, tuple(notes))
+
+
+def _near_heater(g: GuardInputs, margin: float, cycle: float) -> bool:
+    """DM (now) within `margin`, or DM now or forecast within `cycle`, of the learned heater start."""
+    if g.heater_start is None:
+        return False
+    if g.dm is not None and g.dm < g.heater_start + max(margin, cycle):
+        return True
+    return g.dm_forecast is not None and g.dm_forecast < g.heater_start + cycle
+
+
+def increase_blocked(g: GuardInputs) -> bool:
+    """The hot-water/DM rule forbids any increase now (rule 5 without the emergency exemption)."""
+    return g.hw_active is True or g.heater_on is True or _near_heater(g, g.dm_guard_margin, g.hw_cycle_dm)
 
 
 def _bounds(g: GuardInputs) -> tuple[float, float]:

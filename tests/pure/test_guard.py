@@ -202,8 +202,29 @@ def test_emergency_respects_grace() -> None:
 
 
 def test_dm_guard_blocks_increase_near_heater_start() -> None:
+    # heater_start -700: within one hot-water cycle (270) no increase; above it the increase goes ahead
     _blocked(decide_write(gi(dm=-660.0, requested=1)), Reason.DM_GUARD)
-    _ok(decide_write(gi(dm=-640.0, requested=1)), 1)
+    _blocked(decide_write(gi(dm=-440.0, requested=1)), Reason.DM_GUARD)
+    _ok(decide_write(gi(dm=-420.0, requested=1)), 1)
+    # v0.1 behaviour with the hot-water margin switched off: only dm_guard_margin (50) counts
+    _ok(decide_write(gi(dm=-640.0, requested=1, hw_cycle_dm=0.0)), 1)
+
+
+def test_hw_guard_no_increase_during_hot_water() -> None:
+    _blocked(decide_write(gi(dm=-100.0, requested=1, hw_active=True)), Reason.HW_GUARD)
+    _ok(decide_write(gi(dm=-100.0, requested=-1, hw_active=True)), -1)  # lowering still goes ahead
+    _ok(decide_write(gi(dm=-100.0, requested=1, hw_active=False)), 1)
+
+
+def test_dm_guard_uses_forecast_dm() -> None:
+    _blocked(decide_write(gi(dm=-100.0, dm_forecast=-500.0, requested=1)), Reason.DM_GUARD)
+    _ok(decide_write(gi(dm=-100.0, dm_forecast=-400.0, requested=1)), 1)
+    _ok(decide_write(gi(dm=None, dm_forecast=-500.0, heater_start=None, requested=1)), 1)
+
+
+def test_emergency_overrides_hw_guard() -> None:
+    dec = decide_write(gi(dm=-100.0, requested=0, hw_active=True, t_in=17.0, floor_now=18.0))
+    assert dec.write and dec.emergency and dec.value == 1
 
 
 def test_dm_guard_blocks_increase_while_heater_on() -> None:

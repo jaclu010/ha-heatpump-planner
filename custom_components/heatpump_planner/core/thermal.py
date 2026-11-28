@@ -22,7 +22,7 @@ class SimTrace:
 
     T: np.ndarray
     ts: np.ndarray
-    p_el: np.ndarray  # total electric kW: compressor·(1−hw) + hot water + heater
+    p_el: np.ndarray  # total electric kW: compressor (heating time) + hot water + heater
     heater_kw: np.ndarray  # heater electric kW (= heat, COP 1)
     dm: np.ndarray | None  # degree minutes at slot end; None without DM data
     u_eff: np.ndarray
@@ -63,16 +63,25 @@ def step_exact(
 
     `T` and `ts` broadcast (e.g. grid (G,) against actions (A, 1)). `u_cap` is the capacity before the
     hot-water share; NaN `t_adj` drops the adjacent term. The trajectory is monotone, so it crosses the
-    regime boundaries (T = Ts and T = Ts − u_cap) at most twice; each crossing is solved exactly.
+    regime boundaries (T = Ts and T = Ts − u_cap_hw) at most twice; each crossing is solved exactly.
+
+    Hot water takes compressor time, not heat: the radiators get no flow during a cycle, but the degree
+    minutes lost meanwhile make the pump repay that heat afterwards (supply above the curve until DM has
+    recovered). Per slot (a smooth expected value) the house therefore receives the heating-only demand
+    b·(Ts − T), bounded by the capacity left after hot water, `u_cap_hw = (1 − hw)·u_cap`. `deficit` is the
+    heating-time part of the demand above that bound, (1 − hw)·(Ts − T − u_cap_hw)⁺: what the heater can
+    cover (a share ρ of it), since the heater reaches the radiators only outside hot water. See `dm_deficit`
+    for the DM view.
     """
     T0, tsb = np.broadcast_arrays(np.asarray(T, dtype=float), np.asarray(ts, dtype=float))
     a1 = p.a + p.w * wind
     e = p.e if math.isfinite(t_adj) else 0.0
     k_a = a1 + e
     r_a = a1 * t_out + (e * t_adj if e else 0.0) + p.c * ghi + p.d
-    bh = p.b * (1.0 - hw)
-    rho_a = np.asarray(rho, dtype=float)
-    cap_heat = p.b * (1.0 - rho_a) * (1.0 - hw) * u_cap if math.isfinite(u_cap) else 0.0
+    u_cap = hw_capacity(u_cap, hw)
+    bh = p.b
+    rho_a = np.asarray(rho, dtype=float) * (1.0 - hw)  # the heater only reaches the house in heating time
+    cap_heat = p.b * (1.0 - rho_a) * u_cap if math.isfinite(u_cap) else 0.0
     t_lo = tsb - u_cap  # below: capacity limited
     k = (k_a, k_a + bh, k_a + rho_a * bh)  # per regime A, B, C; scalars unless ρ is an array
     E = [np.exp(-kx * h) for kx in k]
@@ -102,8 +111,8 @@ def step_exact(
 
     def drive(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         du = np.maximum(tsb - x, 0.0)
-        u_eff = (1.0 - hw) * np.minimum(du, u_cap)
-        return u_eff, (1.0 - hw) * du - u_eff
+        u_eff = np.minimum(du, u_cap)
+        return u_eff, (1.0 - hw) * (du - u_eff)
 
     u0, d0 = drive(T0)
     u1, d1 = drive(T1)
@@ -144,15 +153,39 @@ def _piecewise(T0: np.ndarray, ts: np.ndarray, t_lo: np.ndarray, h: float, k: tu
     return cur
 
 
+def hw_capacity(u_cap: float, hw: float) -> float:
+    """Capacity (K of driving difference) left for space heating at hot-water time share `hw`."""
+    if hw >= 1.0:
+        return 0.0
+    return (1.0 - max(hw, 0.0)) * u_cap if math.isfinite(u_cap) else u_cap
+
+
+def dm_deficit(T: np.ndarray, ts: np.ndarray, hw: float, u_cap: float) -> np.ndarray:
+    """Heating-time capacity shortfall (K, time-averaged over the slot) that drains degree minutes.
+
+    The hot-water part of the DM balance is `heatpump.dm_step`'s own drain; this is only the shortfall while
+    the compressor heats: (1 − hw)·max(Ts − T − u_cap, 0).
+    """
+    if not math.isfinite(u_cap):
+        return np.zeros(np.broadcast(np.asarray(T), np.asarray(ts)).shape)
+    return (1.0 - hw) * np.maximum(np.asarray(ts) - np.asarray(T) - u_cap, 0.0)
+
+
 def neutral_u(
     target: float, t_out: float, ghi: float, wind: float, t_adj: float, hw: float, p: HouseParams
 ) -> float:
-    """Supply excess Ts − target (K) that holds `target` in steady state (capacity ignored); ≥ 0."""
+    """Supply excess Ts − target (K) that holds `target` in steady state (capacity ignored); ≥ 0.
+
+    Heating-only: the hot-water share does not raise it, because the heat missed during a cycle is repaid
+    through degree minutes afterwards (see `step_exact`). Dividing by (1 − hw), as v0.1 did, lifted the
+    base about one step in the hot-water hours and so added heat in exactly the hours the pump is busy.
+    `hw` is kept in the signature for callers; it only matters as hw ≥ 1 (no heating at all).
+    """
     if hw >= 1.0:
         return 0.0
     e = p.e if math.isfinite(t_adj) else 0.0
     gains = (p.a + p.w * wind) * (t_out - target) + (e * (t_adj - target) if e else 0.0) + p.c * ghi + p.d
-    return max(0.0, -gains / p.b) / (1.0 - hw)
+    return max(0.0, -gains / p.b)
 
 
 def drivers(inp: PlanInputs, n_slots: int, t_out_shift: float = 0.0) -> SlotDrivers:
@@ -249,16 +282,18 @@ def simulate(
         ts_j = ts[:, j]
         if track_dm:
             hk, on = heater_kw(dm, on, dmp)
-            dl0 = (1.0 - hw[j]) * np.maximum(ts_j - temp - u_cap, 0.0)
+            dl0 = (1.0 - hw[j]) * np.maximum(ts_j - temp - hw_capacity(u_cap, hw[j]), 0.0)
             rho = np.where(on, np.minimum(1.0, hk / np.maximum(ke * dl0, 1e-9)), 0.0)
         else:
             rho = np.full(m, rho_fb)
+        t_prev = temp
         temp, u_eff, dl = step_exact(
             temp, d.t_out[j], ts_j, d.ghi[j], d.wind[j], d.t_adj, hw[j], u_cap, rho, house, d.h[j]
         )
         heat = rho * ke * dl
         if track_dm:
-            dm = dm_step(dm, (1.0 - rho) * dl, hw[j], d.h[j], dmp)
+            dl_dm = 0.5 * (dm_deficit(t_prev, ts_j, hw[j], u_cap) + dm_deficit(temp, ts_j, hw[j], u_cap))
+            dm = dm_step(dm, (1.0 - rho) * dl_dm, hw[j], d.h[j], dmp, ts_j)
         out["T"][:, j] = temp
         out["p_el"][:, j] = hp_kw(u_eff, ts_j, d.t_out[j], hw[j], u_cap, model.elec) + heat
         out["heater_kw"][:, j] = heat

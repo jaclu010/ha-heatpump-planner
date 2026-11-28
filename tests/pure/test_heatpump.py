@@ -15,6 +15,7 @@ from custom_components.heatpump_planner.core.heatpump import (
     heater_kw,
     heater_risk,
     hp_kw,
+    hw_drain,
     u_cap_at,
 )
 from custom_components.heatpump_planner.core.types import DmParams, ElecParams
@@ -86,11 +87,24 @@ def test_dm_crossing_time() -> None:
     assert dm == pytest.approx(-700.0)
 
 
+def test_hw_drain_depends_on_offset() -> None:
+    """A 25-min cycle at calculated supply 29-31 °C drops DM by 150-250 (observed 100-270 at -5..-9/min);
+    each K of extra supply (a higher offset) costs 25 more DM per cycle."""
+    cycle_h = 25 / 60
+    drops = [-(dm_step(0.0, 0.0, 1.0, cycle_h, DM, ts) - 0.0) for ts in (29.0, 30.0, 31.0)]
+    assert all(150.0 <= x <= 250.0 for x in drops)
+    assert drops[2] - drops[0] == pytest.approx(2 * 25.0)
+    assert hw_drain(30.0, 0.5, DM) == pytest.approx(240.0)
+
+
 def test_dm_recovery_and_hot_water() -> None:
     assert dm_step(-100.0, 0.0, 0.0, 1.0, DM) == pytest.approx(-40.0)
     assert dm_step(-10.0, 0.0, 0.0, 1.0, DM) == 0.0  # clipped at dm_max
-    assert dm_step(-100.0, 0.0, 1.0, 0.5, DM) == pytest.approx(-130.0)  # hot water drains, no recovery
-    assert dm_step(-100.0, 0.0, 0.5, 1.0, DM) == pytest.approx(-100.0 - 30.0 + 30.0)
+    # hot water drains (Ts − 22) per minute, no recovery: half an hour at Ts 32 costs 300
+    assert dm_step(-100.0, 0.0, 1.0, 0.5, DM, 32.0) == pytest.approx(-400.0)
+    assert dm_step(-100.0, 0.0, 0.5, 1.0, DM, 26.0) == pytest.approx(-100.0 - 120.0 + 30.0)
+    assert dm_step(-100.0, 0.0, 1.0, 0.5, DM, 20.0) == pytest.approx(-100.0)  # Ts below the return: none
+    assert dm_step(-100.0, 0.0, 1.0, 0.5, DM) == pytest.approx(-340.0)  # unknown Ts: 8 K above the return
     assert dm_step(-100.0, 1.0, 0.0, 1.0, DM) == pytest.approx(-160.0)  # deficit: no recovery
     arr = dm_step(np.array([-100.0, -10.0]), np.array([1.0, 0.0]), 0.0, 1.0, DM)
     assert np.allclose(arr, [-160.0, 0.0])

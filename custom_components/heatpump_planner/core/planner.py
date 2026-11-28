@@ -14,7 +14,15 @@ import numpy as np
 from .baseline import BIG, SimCost, first_hours, neutral_hold
 from .comfort import schedule_arrays
 from .curve import neutral_offset, supply
-from .defaults import LOWER_MARGIN_MAX, SIGMA_MARGIN_MAX, TARIFF_BIND_MARGIN, W_QUIET, W_WINDOW
+from .defaults import (
+    HW_CYCLE_DM,
+    HW_NO_RAISE_SHARE,
+    LOWER_MARGIN_MAX,
+    SIGMA_MARGIN_MAX,
+    TARIFF_BIND_MARGIN,
+    W_QUIET,
+    W_WINDOW,
+)
 from .explain import CHEAP_PCT, DEAR_PCT, block_reason, explain, explain_vars, render
 from .heatpump import heater_risk
 from .local_search import ROBUST_H, dm_repair, polish, robustness_bump
@@ -99,11 +107,11 @@ def _hw(inp: PlanInputs, d: SlotDrivers, n: int) -> tuple[np.ndarray, np.ndarray
     return natural, full
 
 
-def _rho(inp: PlanInputs, d: SlotDrivers, hw: np.ndarray, base_slots: np.ndarray) -> np.ndarray:
-    """Heater risk per slot from the DM proxy under the reference plan (previous plan if < 1 h old, else base)."""
+def _dm_ref(inp: PlanInputs, d: SlotDrivers, hw: np.ndarray, base_slots: np.ndarray) -> np.ndarray | None:
+    """DM at each slot start under the reference plan (previous plan if < 1 h old, else base); None without DM."""
     dm_p = inp.model.dm
     if not dm_p.enabled or inp.dm_now is None:
-        return np.full(len(hw), float(heater_risk(math.nan, dm_p)))
+        return None
     ref = base_slots.astype(float)
     prev = dict(inp.prev_plan_offsets)
     if prev and min(prev) >= d.start[0] - HOUR_S:
@@ -111,7 +119,43 @@ def _rho(inp: PlanInputs, d: SlotDrivers, hw: np.ndarray, base_slots: np.ndarray
             if ts in prev:
                 ref[i] = prev[ts]
     tr = simulate(inp.t_in, ref, inp, hw)
-    return np.asarray(heater_risk(np.concatenate([[inp.dm_now], tr.dm[:-1]]), dm_p), dtype=float)
+    return np.concatenate([[inp.dm_now], tr.dm[:-1]])
+
+
+def _rho(inp: PlanInputs, dm_ref: np.ndarray | None, n: int) -> np.ndarray:
+    """Heater risk per slot from the reference DM; the no-DM fallback without it."""
+    if dm_ref is None:
+        return np.full(n, float(heater_risk(math.nan, inp.model.dm)))
+    return np.asarray(heater_risk(dm_ref, inp.model.dm), dtype=float)
+
+
+def no_raise_blocks(
+    inp: PlanInputs, hw: np.ndarray, dm_ref: np.ndarray | None, bounds: list[slice]
+) -> np.ndarray:
+    """Blocks the plan may not raise the offset into (WP2 hot-water rule), per decision block.
+
+    A block is held when hot water runs now (block 0), when its expected hot-water share reaches
+    HW_NO_RAISE_SHARE somewhere (learned profile or a planned boost), or when the reference DM comes within
+    one hot-water cycle (HW_CYCLE_DM) of the learned heater_start: a higher offset then mainly drains DM
+    faster during the next cycle and starts the electric heater as it ends. Lowering stays allowed.
+    """
+    out = np.array([bool((hw[sl] >= HW_NO_RAISE_SHARE).any()) for sl in bounds])
+    if inp.hw_now and len(out):
+        out[0] = True
+    if dm_ref is not None:
+        near = dm_ref < inp.model.dm.heater_start + HW_CYCLE_DM
+        out |= np.array([bool(near[sl].any()) for sl in bounds])
+    return out
+
+
+def _sw_hold(sw: np.ndarray, actions: np.ndarray, start: int) -> np.ndarray:
+    """`sw` with every increase (over the previous action, or the current value for row A) excluded."""
+    prev = np.append(actions, start)
+    hold = np.where(actions[None, :] > prev[:, None], BIG, sw)
+    if np.all(hold[-1] >= BIG / 2):  # current value below the set: the lowest reachable action
+        a = int(np.argmin(np.where(sw[-1] < BIG / 2, actions, np.iinfo(np.int64).max)))
+        hold[-1, a] = sw[-1, a]
+    return hold
 
 
 def _tariff_arrays(inp: PlanInputs, d: SlotDrivers, n: int) -> TariffArrays | None:
@@ -197,13 +241,16 @@ def build_problem(inp: PlanInputs) -> DpProblem:
 
     known = price[~price_est]
     p_term = float(np.percentile(known if len(known) else price, P_TERM_Q))
+    dm_ref = _dm_ref(inp, d, hw, base_slots)
+    sw = _switch_matrix(actions, start, inp)
     return DpProblem(
         inp=inp, drv=d, hw=hw, slot_block=slot_block, block_lo=lo, actions=actions, start=start, base=base,
-        neutral=neutral, ts=ts, rho=_rho(inp, d, hw, base_slots), price=price, price_est=price_est,
+        neutral=neutral, ts=ts, rho=_rho(inp, dm_ref, n), price=price, price_est=price_est,
         target=c["target"], lower=c["lower"], lower_eff=lower_eff, upper=c["upper"], floor=c["floor"],
         quiet=c["quiet"].astype(bool), ramp=c["ramp"].astype(bool), block_cost=block_cost, quiet_lifted=lifted,
-        sw=_switch_matrix(actions, start, inp), p_ref=inp.p_ref, flex=s.flex_scale, p_term=p_term,
+        sw=sw, p_ref=inp.p_ref, flex=s.flex_scale, p_term=p_term,
         e_k=model.elec.k_e / model.house.b, tariff=_tariff_arrays(inp, d, n),
+        no_raise=no_raise_blocks(inp, hw, dm_ref, bounds), sw_hold=_sw_hold(sw, actions, start),
     )  # fmt: skip
 
 

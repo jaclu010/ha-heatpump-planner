@@ -34,10 +34,10 @@ def euler(T, t_out, ts, ghi, wind, t_adj, hw, u_cap, rho, p, h, dt_s=1.0):
     n = round(h * 3600 / dt_s)
     dt = h / n
     for _ in range(n):
-        u = (1 - hw) * max(ts - T, 0.0)
+        u = max(ts - T, 0.0)  # hot water costs capacity, not heat (repaid through DM)
         ucap = u_cap * (1 - hw) if math.isfinite(u_cap) else math.inf
         u_eff = min(u, ucap)
-        u_del = u_eff + rho * (u - u_eff)
+        u_del = u_eff + rho * (1 - hw) * (u - u_eff)
         T += dt * ((p.a + p.w * wind) * (t_out - T) + p.e * (t_adj - T) + p.b * u_del + p.c * ghi + p.d)
     return T
 
@@ -98,12 +98,26 @@ def test_trapezoid_means_and_deficit() -> None:
     T1 = float(t1)
 
     def parts(T: float) -> tuple[float, float]:
-        u = (1 - hw) * (ts - T)
-        return (1 - hw) * cap, u - (1 - hw) * cap
+        u = ts - T
+        return (1 - hw) * cap, (1 - hw) * (u - (1 - hw) * cap)
 
     assert float(u_eff) == pytest.approx((parts(T0)[0] + parts(T1)[0]) / 2)
     assert float(deficit) == pytest.approx((parts(T0)[1] + parts(T1)[1]) / 2)
-    assert float(deficit) == pytest.approx(0.8 * (45 - 20) - 8, abs=0.05)  # T drifts down a little
+    assert float(deficit) == pytest.approx(0.8 * ((45 - 20) - 8), abs=0.05)  # T drifts down a little
+
+
+def test_hot_water_share_is_repaid_within_capacity() -> None:
+    """With spare capacity the slot delivers the heating-only demand whatever the hot-water share; only
+    when (1 − hw)·u_cap is below the demand does hot water cost heat (the shortfall is the deficit)."""
+    args = (np.array(20.0), -5.0, 35.0, 0.0, 0.0, math.nan)
+    no_hw = thermal.step_exact(*args, 0.0, 30.0, 0.0, HOUSE, 0.25)
+    some = thermal.step_exact(*args, 0.4, 30.0, 0.0, HOUSE, 0.25)
+    assert float(some[0]) == pytest.approx(float(no_hw[0]))
+    assert float(some[2]) == pytest.approx(0.0)
+    tight = thermal.step_exact(*args, 0.6, 30.0, 0.0, HOUSE, 0.25)  # 12 K left for a 15 K demand
+    assert float(tight[0]) < float(no_hw[0])
+    assert float(tight[1]) == pytest.approx(12.0)
+    assert float(tight[2]) == pytest.approx(0.4 * (15.0 - 12.0), abs=0.05)
 
 
 def test_rho_one_equals_unlimited_capacity() -> None:
@@ -309,4 +323,7 @@ def test_simulate_hot_water_drains_dm() -> None:
     base = thermal.simulate(20.0, np.zeros(n), inp, np.zeros(n))
     with_hw = thermal.simulate(20.0, np.zeros(n), inp, np.where(np.arange(n) < 2, 1.0, 0.0))
     assert base.dm[-1] == pytest.approx(0.0)  # recovers to dm_max
-    assert with_hw.dm[1] == pytest.approx(-100.0 - 60.0 * 0.5)
+    drain = 60.0 * (with_hw.ts[0] - 22.0)  # one DM per K of calculated supply above 22 °C and minute
+    assert with_hw.dm[1] == pytest.approx(-100.0 - drain * 0.5)
+    hot = thermal.simulate(20.0, np.full(n, 2.0), inp, np.where(np.arange(n) < 2, 1.0, 0.0))
+    assert hot.dm[1] < with_hw.dm[1]  # a higher offset drains faster during hot water

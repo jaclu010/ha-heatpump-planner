@@ -948,6 +948,7 @@
           "tariff_cap": "Avoiding a power peak",
           "hw_boost": "Hot-water boost",
           "dm_guard": "Degree-minute guard",
+          "hw_guard": "Hot water running – no increase",
           "heater_avoid": "Avoiding the immersion heater",
           "supply_limit": "Supply temperature limit",
           "rate_limited": "Step limited",

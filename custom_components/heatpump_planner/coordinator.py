@@ -1013,6 +1013,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             dm=snap.dm.value if dm_ok else None, heater_start=model.dm.heater_start if dm_ok else None,
             dm_guard_margin=float(o[CONF_DM_GUARD_MARGIN]),
             heater_on=(snap.aux.value or 0.0) > d.HEATER_ON_AUX_KW if aux_ok else None, ts_pred_for=ts_pred,
+            hw_active=snap.hw_active, dm_forecast=block.dm_end if block is not None and dm_ok else None,
+            hw_cycle_dm=d.HW_CYCLE_DM,
         )  # fmt: skip
         return decide_write(g), int(requested)
 

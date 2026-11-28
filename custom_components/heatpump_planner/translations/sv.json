@@ -948,6 +948,7 @@
           "tariff_cap": "Undviker effekttopp",
           "hw_boost": "Varmvattenhöjning",
           "dm_guard": "Gradminutsspärr",
+          "hw_guard": "Varmvatten pågår – ingen höjning",
           "heater_avoid": "Undviker elpatronen",
           "supply_limit": "Gräns för framledning",
           "rate_limited": "Steg begränsat",

@@ -17,6 +17,7 @@ from custom_components.heatpump_planner.core.identify import (
     fit_dm,
     fit_elec,
     fit_hw_profile,
+    heater_start,
     local_hours,
 )
 from custom_components.heatpump_planner.core.timegrid import local_parts
@@ -103,17 +104,18 @@ def test_fit_dm_rates() -> None:
     ucap = PRI.elec.u_cap_ref
     t_in = np.full(n, 20.0)
     ts = 20.0 + ucap + deficit_h
-    true = replace(PRI.dm, k_cap=80.0, k_hw=50.0, k_rec=40.0)
+    ts = np.where(hw > 0, 28.0 + (hours % 5), ts)  # hot water at varied calculated supply
+    true = replace(PRI.dm, k_cap=80.0, k_hw_ts=45.0, k_rec=40.0)
     dm = np.empty(n)
     level = -300.0
     for i in range(n):
         dm[i] = level
-        level = dm_step(level, deficit_h[i] * (1 - hw[i]), hw[i], 0.25, true)
+        level = dm_step(level, deficit_h[i] * (1 - hw[i]), hw[i], 0.25, true, ts[i])
     b = bins(days, dm=dm, t_in=t_in, ts_calc=ts, hw=hw)
     out = fit_dm(b, build_masks(b, [], None), PRI.elec, PRI.dm)
     assert out.enabled
     assert out.k_cap == pytest.approx(80.0, rel=0.25)
-    assert out.k_hw == pytest.approx(50.0, rel=0.3)
+    assert out.k_hw_ts == pytest.approx(45.0, rel=0.3)
     assert out.k_rec == pytest.approx(40.0, rel=0.25)
 
 
@@ -130,8 +132,66 @@ def test_fit_dm_heater_start_and_steps() -> None:
         aux[s + 4 : s + 8] = 1.0
     b = bins(days, dm=dm, aux_kw=aux, t_in=np.full(n, 20.0), ts_calc=np.full(n, 30.0))
     out = fit_dm(b, build_masks(b, [], None), PRI.elec, PRI.dm)
-    assert out.heater_start == pytest.approx((3 * -700.0 + 5 * -700.0) / 8)
+    # weighted median -700, but the heater cannot start later than the threshold: every start is a lower
+    # bound, the highest of them (-690) wins
+    assert out.heater_start == pytest.approx(-690.0)
     assert out.heater_step_kw == pytest.approx(0.5) and out.heater_steps == 2
+
+
+DAY = 86400
+
+
+def _heater_days(days: int, starts: dict[int, float], lows: dict[int, float] | None = None):
+    """Bins over `days`; heater starts at (bin index → DM) and heater-off DM lows (bin index → DM)."""
+    n = days * 96
+    t = 1_794_000_000 + 900 * np.arange(n)
+    dm = np.full(n, -300.0)
+    aux = np.zeros(n)
+    for i, at in starts.items():
+        dm[i - 1], dm[i] = at + 5, at
+        aux[i : i + 4] = 0.5
+    for i, low in (lows or {}).items():
+        dm[i : i + 3] = low
+    return t, dm, aux
+
+
+def test_heater_start_follows_a_raised_threshold_within_a_day() -> None:
+    """Weeks of starts at -700, then the pump's threshold moves to about -1060: the first start there and
+    even DM -1000 without the heater (before any new start) move the estimate at the next fit."""
+    old = {96 * d + 60: -700.0 for d in range(0, 40, 3)}
+    t, dm, aux = _heater_days(42, old)
+    assert heater_start(t, dm, aux, -700.0) == pytest.approx(-700.0)
+    t, dm, aux = _heater_days(42, old, {96 * 41 + 50: -1000.0})  # no heater at -1000
+    assert heater_start(t, dm, aux, -700.0) == pytest.approx(-1000.0)
+    # DM drifts through -1000 without the heater, then the first start at the new level
+    t, dm, aux = _heater_days(42, {**old, 96 * 41 + 50: -1060.0}, {96 * 41 + 45: -1000.0})
+    assert -1060.0 <= heater_start(t, dm, aux, -700.0) <= -1000.0
+
+
+def test_heater_start_ignores_a_late_start_after_hot_water() -> None:
+    """Threshold -700, but the heater is held back during hot water and starts at -987 as the cycle ends:
+    DM sat at -690 without the heater before, so the estimate stays near -700."""
+    starts = {96 * d + 60: -700.0 for d in range(0, 12, 3)}
+    t, dm, aux = _heater_days(14, {**starts, 96 * 13 + 50: -987.0}, {96 * 13 + 30: -690.0})
+    hw = np.zeros(len(t))
+    hw[96 * 13 + 44 : 96 * 13 + 50] = 1.0
+    dm[96 * 13 + 44 : 96 * 13 + 49] = np.linspace(-690.0, -980.0, 5)
+    assert heater_start(t, dm, aux, -700.0, hw) == pytest.approx(-700.0, abs=10.0)
+
+
+def test_heater_start_follows_a_lowered_threshold_at_once() -> None:
+    """The cold-weather revert (1000 -> 640): a single start at -700 after weeks at -1060 wins at once."""
+    new = {96 * d + 60: -1060.0 for d in range(0, 40, 3)}
+    t, dm, aux = _heater_days(42, {**new, 96 * 41 + 50: -705.0})
+    assert heater_start(t, dm, aux, -700.0) == pytest.approx(-705.0)
+
+
+def test_heater_start_ignores_starts_near_zero_and_single_bins() -> None:
+    t, dm, aux = _heater_days(10, {96 * 9 + 10: -40.0})  # hot water / legionella use of the heater
+    assert heater_start(t, dm, aux, -700.0) == pytest.approx(-700.0)
+    t, dm, aux = _heater_days(10, {})
+    dm[500] = -900.0  # one bin is no evidence
+    assert heater_start(t, dm, aux, -700.0) == pytest.approx(-700.0)
 
 
 def test_fit_dm_needs_three_days() -> None:
