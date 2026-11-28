@@ -982,6 +982,8 @@
           "hw_boost": "Hot-water boost",
           "dm_guard": "Degree-minute guard",
           "hw_guard": "Hot water running – no increase",
+          "base_clamped_low": "Held at the lowest offset",
+          "base_clamped_high": "Held at the highest offset",
           "heater_avoid": "Avoiding the immersion heater",
           "supply_limit": "Supply temperature limit",
           "rate_limited": "Step limited",

@@ -59,6 +59,8 @@ class Reason(StrEnum):
     HW_BOOST = "hw_boost"
     DM_GUARD = "dm_guard"
     HW_GUARD = "hw_guard"
+    BASE_CLAMPED_LOW = "base_clamped_low"
+    BASE_CLAMPED_HIGH = "base_clamped_high"
     HEATER_AVOID = "heater_avoid"
     SUPPLY_LIMIT = "supply_limit"
     RATE_LIMITED = "rate_limited"
@@ -356,6 +358,9 @@ class PlanInputs:
     caps_hint: dict[str, float] | None = (
         None  # tariff caps to reuse (skip the sweep); None = sweep if binding
     )
+    prev_plan_bases: tuple[
+        tuple[int, int], ...
+    ] = ()  # (slot_start, base offset) of the last plan (hysteresis)
 
 
 @dataclass(frozen=True, slots=True)
@@ -452,6 +457,7 @@ class GuardInputs:
     hw_active: bool | None = None  # the pump makes hot water now (hot-water priority)
     dm_forecast: float | None = None  # lowest DM the plan expects over the current block
     hw_cycle_dm: float = 270.0  # DM one hot-water cycle can take (defaults.HW_CYCLE_DM)
+    lower_now: float | None = None  # lower edge of the comfort band now (upward recovery below it)
 
 
 @dataclass(frozen=True, slots=True)

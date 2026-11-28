@@ -144,3 +144,55 @@ def test_dm_enabled_plan() -> None:
     assert r.tier == ControlTier.MPC and r.min_dm is not None
     assert all(b.dm_end is not None for b in r.blocks)
     assert np.isfinite(r.expected_cost)
+
+
+def test_base_clamped_reasons() -> None:
+    """The neutral (0) lies outside [offset_min, offset_max]: block 0 is held at the limit and says so."""
+    low = plan(inputs(settings={"offset_min": 1, "offset_max": 3, "authority": 1}), ControlTier.MPC)
+    assert low.blocks[0].base_offset == 1 and low.requested_offset == 1
+    assert low.reason == Reason.BASE_CLAMPED_LOW
+    assert "lowest allowed offset +1" in low.explanation
+    assert all(b.reason != Reason.HOLD_TARGET for b in low.blocks if b.offset == b.base_offset == 1)
+    high = plan(inputs(settings={"offset_min": -3, "offset_max": -1, "authority": 1}), ControlTier.MPC)
+    assert high.reason == Reason.BASE_CLAMPED_HIGH and high.requested_offset == -1
+    rule = plan(
+        inputs(t_in=20.5, settings={"offset_min": 1, "offset_max": 3, "authority": 1}), ControlTier.RULE
+    )
+    assert rule.reason == Reason.BASE_CLAMPED_LOW
+    inside = plan(inputs(), ControlTier.MPC)
+    assert inside.reason == Reason.HOLD_TARGET  # the neutral inside the range: no clamp reason
+
+
+def test_coast_only_below_base() -> None:
+    from custom_components.heatpump_planner.core.explain import block_reason
+
+    r = plan(inputs(price_values=VARIED), ControlTier.MPC)
+    b = r.blocks[0]
+    assert block_reason(
+        replace(b, offset=b.base_offset), None, 20.0, 21.0, False, False, False, 0.5, 2.0
+    ) in (Reason.HOLD_TARGET,)
+
+
+def test_recovery_below_band_reaches_base_plus_two_at_low_trust() -> None:
+    """Below the comfort band the plan may go to base + 2 at authority 1; above it base + 1 stays the cap."""
+    cold = plan(inputs(t_in=19.2, price_values=[0.3] * 200, settings={"authority": 1}), ControlTier.MPC)
+    early = [b for b in cold.blocks if b.start < NOW + 3 * 3600]
+    assert cold.requested_offset == cold.blocks[0].base_offset + 1  # one step per block from the current 0
+    assert max(b.offset - b.base_offset for b in early) == 2
+    warm = plan(inputs(t_in=19.8, price_values=[0.3] * 200, settings={"authority": 1}), ControlTier.MPC)
+    assert max(b.offset - b.base_offset for b in warm.blocks) <= 1
+    late = [b for b in cold.blocks if b.start >= NOW + 3 * 3600]
+    assert all(b.offset - b.base_offset <= 1 for b in late)  # only the first hours recover past the cap
+
+
+def test_base_hysteresis_keeps_the_last_plans_base() -> None:
+    from custom_components.heatpump_planner.core.planner import base_with_hysteresis
+
+    starts = np.array([0, 900, 1800])
+    neutral = np.array([-1.55, -1.3, -0.6])
+    assert list(base_with_hysteresis(neutral, starts, ())) == [-2, -1, -1]
+    prev = ((0, -1), (900, -2), (1800, -2))
+    # -1.55 is within 0.75 of -1 and -1.3 of -2: kept; -0.6 is 1.4 from -2: re-rounded
+    assert list(base_with_hysteresis(neutral, starts, prev)) == [-1, -2, -1]
+    r = plan(inputs(prev_plan_bases=((NOW, 1),)), ControlTier.MPC)
+    assert r.blocks[0].base_offset == 0  # neutral 0 is 1.0 from 1: beyond the hysteresis

@@ -40,20 +40,39 @@ Every 15 minutes the planner:
 
 1. reads your sensors (indoor, outdoor, supply temperature, optionally power, degree minutes and hot water);
 2. builds the price curve for the next 36 hours (known prices, then an estimate) and the weather forecast;
-3. estimates the indoor temperature (it handles sparse sensors that only report on change);
+3. estimates the indoor temperature (it handles sparse sensors that only report on change). With several sensors
+   it uses a weighted mean; each sensor can have an offset that puts it on the comfort scale (see FAQ);
 4. solves for the cheapest sequence of offsets that keeps the house inside your comfort band. Decisions are
    30-minute blocks for the first 6 hours, then hourly;
 5. passes the first block through a **write guard** that holds every safety limit: offset range, at most +1 / −2
    steps per write, at least 30 minutes between writes, 24 writes per day, a 5-minute startup grace, and a
-   degree-minute guard that stops increases near the immersion-heater threshold;
+   degree-minute guard that stops increases near the immersion-heater threshold, while the pump makes hot water,
+   and while the degree minutes (now or as planned) are within one hot-water cycle (270) of that threshold;
 6. writes the value (live mode only) and records a decision.
 
 When inputs are missing it degrades step by step instead of stopping: **planning → simple rules → hold →
 release to the fallback offset**.
 
+**Hot water.** A hot-water cycle stops the flow to the radiators, and the pump repays that heat afterwards
+through its degree minutes. The planner therefore does not raise its base in the hours with much hot water, and
+it never raises the offset into a cycle: during hot water the degree minutes fall by about (calculated supply −
+22 °C) per minute, so a higher offset only drains them faster and starts the immersion heater as the cycle ends.
+A 25-minute cycle at 30 °C costs about 200 degree minutes. The planner plans with that drain and learns its rate.
+
+**Below the comfort band** the planner may go up to 2 steps above the base even while trust allows only 1
+(never during hot water or near the heater threshold). Moves down for price stay within the trusted authority.
+The planner also uses the indoor estimator's running correction of the model (the disturbance `d`), so a model
+that leaves the house too warm or too cold is corrected between the nightly fits.
+
 Each night it refits the house model (heat loss, thermal mass, sun, curve response, compressor capacity, degree
 minutes) on up to 60 days of data. It also checks the fit against data it was not trained on. Trust rises only
 when the model predicts well, and with it the *authority*: how far from the plain curve the planner may move.
+
+The immersion-heater threshold (degree minutes at which the heater starts) is relearned every night. If you move
+the pump's "DM start addition" (or the pump moves it itself, e.g. in very cold weather), the planner follows at the
+next nightly fit: a lower (later) threshold as soon as the degree minutes sat below the old value without the
+heater starting, a higher (earlier) one after the first heater start at the new level. A late start right after
+hot water does not move it.
 
 ## Installation
 
@@ -198,6 +217,8 @@ Further protection:
 - **Disabling or removing the entry while live:** writes the fallback offset.
 - **Home Assistant stopping:** the planner tries to write the fallback if the offset is negative. This is best effort
   only, because MQTT may already be gone; the lease below is the real protection.
+- **Home Assistant restarting with the lease enabled:** nothing is written. The planner is back within minutes, and
+  the lease revert covers a restart that does not come back. (Without the lease a restart releases like a stop.)
 
 ## Migrating from nibepi price or indoor control
 
@@ -290,7 +311,7 @@ All entities belong to one device per planner. "(diag)" marks diagnostic entitie
 |---|---|---|
 | Status | `off`, `shadow_mpc`, `shadow_rule`, `live_mpc`, `live_rule`, `hold`, `idle`, `override`, `lockout`, `stalled` | `tier`, `trust`, `authority`, `guard_reason`, `would_write`, `health`, `last_records`, `warnings` |
 | Requested offset | the offset the planner wants now | `base_offset`, `neutral`, `observed_offset`, `next_change`, `plan`, `trajectory` |
-| Reason | why (e.g. `preheat_cheap`, `coast_expensive`, `quiet_night`, `floor_protect`) | `explanation` |
+| Reason | why (e.g. `preheat_cheap`, `coast_expensive`, `quiet_night`, `floor_protect`; `base_clamped_low` / `base_clamped_high` when the plain curve would need an offset outside your offset range, so the planner holds the limit) | `explanation` |
 | Indoor estimate | estimated indoor °C | `sigma`, `d`, `sensors` |
 | Effective target | target °C now | `lower`, `upper`, `floor`, `quiet` |
 | Price now | total price per kWh | `spot`, `known_until`, `source`, `p_ref`, `prices` |
@@ -365,7 +386,7 @@ All actions take an optional `config_entry_id`, which is needed only when you ha
 | Menu | What it sets |
 |---|---|
 | Output and write limits | Offset range, fallback offset, release behaviour, minimum write interval, step limits, daily write budget, pause times, max supply temperature (use about 40 °C for floor heating). |
-| Temperatures, Heat pump signals | As in setup, plus indoor staleness. |
+| Temperatures, Heat pump signals | As in setup, plus indoor staleness. After Temperatures, a second page sets per indoor sensor an offset (°C added to put it on the comfort scale, default 0), a weight in the mean (default 1) and an optional stale time in minutes. |
 | Price source, Price composition, Fallback prices, Weather source | As in setup. Weather also takes an Open-Meteo API key and a location override. |
 | Comfort, advanced | Comfort band, morning ramp, early quiet night (e.g. a night-mode boolean, from a time on), a workday sensor (holidays count as weekends) and the summer-idle temperature. |
 | Power tariff | A monthly charge per kW of peak power: a property meter (power or energy), a 60 or 15 min interval, and day/night groups. Each group has a rate (or rate sensor), a window, weekdays, months, the number of peaks averaged, one peak per day, and a weight. The planner avoids new peaks when that is cheaper than the extra energy. |
@@ -392,7 +413,14 @@ one to two weeks, and it is faster if the planner varies the offset (live) and y
 **My indoor sensor only reports when the value changes. Is that a problem?**
 No. The estimator treats "no new report" as "still within the sensor's resolution". It learns each sensor's
 resolution and report interval. A 0.1 K sensor that reports at least every 10 minutes improves the model the
-most.
+most; sensors that report every 20–60 minutes are used too.
+
+**I have sensors at different heights. Which one does the target refer to?**
+To the sensors with offset 0. Give the sensor at the height you care about offset 0, and the others the offset that
+brings them to it: a ceiling sensor that reads 0.7 °C below head height gets +0.7. Give a precise, frequently
+reporting sensor a higher weight (e.g. 2) and slow sensors a lower one (e.g. 0.5). Offsets do not affect the
+model fit; they only decide what "20 °C" means. A sensor that reports every 20 minutes can get a short stale time
+(e.g. 120 min), so the others take over sooner when it stops.
 
 **Does it control hot water?**
 Only if you enable it under Configure → Hot water. Then it boosts at most once a day by default, in the cheapest

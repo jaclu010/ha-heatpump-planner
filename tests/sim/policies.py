@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -163,18 +163,28 @@ class Planner:
         )
         hours = [datetime.fromtimestamp(slot0 + i * SLOT_S, ZoneInfo(TZ)).hour for i in range(n)]
         t_in, sigma = self._indoor(s)
-        prev = ()
+        prev, prev_bases = (), ()
         if self.last is not None:
             prev = tuple((b.start + k * SLOT_S, b.offset) for b in self.last.blocks
                          for k in range((b.end - b.start) // SLOT_S))  # fmt: skip
+            prev_bases = tuple((b.start + k * SLOT_S, b.base_offset) for b in self.last.blocks
+                               for k in range((b.end - b.start) // SLOT_S))  # fmt: skip
         return PlanInputs(
             now=s.now, tz=TZ, deadline_s=8.0, t_in=t_in, t_in_sigma=sigma, t_out_meas=t_meas, ts_now=s.ts_calc,
             ts_now_kind="calculated", offset_now=float(s.offset), t_out_f_now=s.tf_pump if self.oracle else self.tf,
             dm_now=s.dm, heater_kw_now=s.heater_kw, hw_now=s.hw, t_adj_now=None,
-            prices=w.price_series(s.now, self.oracle), weather=weather, comfort=w.comfort(slot0), model=self.fit,
+            prices=w.price_series(s.now, self.oracle), weather=weather, comfort=w.comfort(slot0), model=self._model(),
             settings=self.settings, hw_share=tuple(self.fit.hw_profile[h] for h in hours), hw_blocks=(),
-            tariff=None, lead_margin=lead, p_ref=w.p_ref(s.now), prev_plan_offsets=prev,
+            tariff=None, lead_margin=lead, p_ref=w.p_ref(s.now), prev_plan_offsets=prev, prev_plan_bases=prev_bases,
         )  # fmt: skip
+
+    def _model(self) -> ModelFit:
+        """As the coordinator plans: the estimator's online d (clipped to the fit's d ± EST_D_CLIP)."""
+        if self.est is None or not math.isfinite(self.est.state.d):
+            return self.fit
+        h = self.fit.house
+        dd = min(h.d + d.EST_D_CLIP, max(h.d - d.EST_D_CLIP, self.est.state.d))
+        return replace(self.fit, house=replace(h, d=dd))
 
     def decide(self, s: Snapshot) -> int:
         w = self.world
@@ -205,7 +215,7 @@ class Planner:
             t_in_sigma=inp.t_in_sigma if inp is not None else 0.0, floor_now=floor, dm=s.dm,
             heater_start=self.fit.dm.heater_start, dm_guard_margin=d.DM_GUARD_MARGIN,
             heater_on=s.heater_kw > d.HEATER_ON_AUX_KW, ts_pred_for=self._ts_pred(s), hw_active=s.hw,
-            dm_forecast=block.dm_end, hw_cycle_dm=d.HW_CYCLE_DM,
+            dm_forecast=block.dm_end, hw_cycle_dm=d.HW_CYCLE_DM, lower_now=c.lower[0],
         )  # fmt: skip
         dec = decide_write(g)
         if not dec.write or dec.value is None:

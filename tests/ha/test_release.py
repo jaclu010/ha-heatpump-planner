@@ -169,3 +169,15 @@ async def test_stopped_writer_refuses_planner_writes(hass: HomeAssistant, calls:
     w.async_start()()
     assert not await w.async_apply(decision(-2))
     assert not calls
+
+
+@pytest.mark.parametrize(("restart", "lease", "written"), [(True, True, False), (True, False, True),
+                                                            (False, True, True), (False, False, True)])  # fmt: skip
+async def test_restart_with_lease_keeps_the_offset(
+    hass: HomeAssistant, calls: list, restart: bool, lease: bool, written: bool
+) -> None:
+    """A restart with the heartbeat lease enabled skips the stop release (no +3-step burst while HA comes
+    back); a real stop, or a restart without the lease, still releases."""
+    w = await _live_at(hass, calls, -3, lease_enabled=lease)
+    assert await w.async_stop_release(restart=restart) is written
+    assert len(calls) == 1 + written

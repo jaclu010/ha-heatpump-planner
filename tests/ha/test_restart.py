@@ -105,8 +105,15 @@ async def test_no_write_before_plan_or_within_min_interval(
     assert not calls
     assert Reason.STARTUP_GRACE in reasons or Reason.MIN_INTERVAL in reasons
     await advance(hass, freezer, 900)  # T0 + 2000 s: past both
-    assert [c.data["value"] for c in calls] == [-2]  # +1 per write from −3
-    assert coordinator.data.record.written == -2
+    # Whether the background bootstrap fit lands before a tick is a race (since v0.1): with it the plan may
+    # already ask for the current -3. Either way nothing was written early, and a write is one step up.
+    values = [c.data["value"] for c in calls]
+    last = coordinator.records[-1]
+    if values:
+        assert values == [-2]  # +1 per write from -3
+        assert any(r.requested == -2 and r.guard_reason == Reason.HOLD_TARGET for r in coordinator.records)
+    else:
+        assert last.requested == -3 and last.guard_reason == Reason.DEADBAND
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -192,4 +199,65 @@ async def test_hold_with_only_a_days_old_cached_forecast(
     state = entry.runtime_data.coordinator.data
     assert state.tier == ControlTier.HOLD
     assert state.decision.value is None or state.decision.value >= 2
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "lease", "released"), [(100, True, False), (0, True, True), (100, False, True)]
+)
+async def test_stop_release_skipped_on_restart_with_lease(
+    hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker, hass_storage: dict[str, Any],
+    exit_code: int, lease: bool, released: bool,
+) -> None:  # fmt: skip
+    """HA restart (exit code RESTART_EXIT_CODE) with the heartbeat lease: the offset stays; a real stop or
+    a restart without the lease releases to the fallback as before."""
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+
+    await prepare(hass, freezer, aioclient_mock, output=-3)
+    hass_storage[KEY] = stored()
+    calls = async_mock_service(hass, "number", "set_value")
+    opts = (
+        {"lease_enabled": True, "lease_kind": "entity", "lease_entity": "input_datetime.lease"}
+        if lease
+        else {}
+    )
+    entry = await setup_entry(hass, opts)
+    hass.exit_code = exit_code
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    values = [c.data["value"] for c in calls]
+    assert values == ([0] if released else [])
+    hass.exit_code = 0
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_planning_uses_the_estimator_disturbance(
+    hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker, hass_storage: dict[str, Any]
+) -> None:
+    """Integral action: PlanInputs carry the estimator's online d (clipped to the fit's d ± 0.1)."""
+    from unittest.mock import patch
+
+    from custom_components.heatpump_planner.core import planner as core_planner
+
+    await prepare(hass, freezer, aioclient_mock, output=-3)
+    hass_storage[KEY] = stored()
+    entry = await setup_entry(hass)
+    rt = entry.runtime_data
+    d_fit = rt.learner.model.house.d
+    seen = []
+
+    def spy(inp, tier):
+        seen.append(inp)
+        return core_planner.plan(inp, tier)
+
+    with patch("custom_components.heatpump_planner.coordinator.plan", spy):
+        await advance(hass, freezer, 61)
+    assert seen, "no plan was made"
+    d_est = rt.estimator.state.d
+    assert math.isfinite(d_est)
+    expect = min(d_fit + 0.1, max(d_fit - 0.1, d_est))
+    assert seen[-1].model.house.d == pytest.approx(expect)
+    assert rt.learner.model.house.d == d_fit  # the learned model itself is unchanged
+    rt.estimator._d = d_fit + 0.5
+    assert rt.coordinator._planning_model().house.d == pytest.approx(d_fit + 0.1)
     assert await hass.config_entries.async_unload(entry.entry_id)

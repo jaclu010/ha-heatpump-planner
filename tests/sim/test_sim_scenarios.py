@@ -61,7 +61,9 @@ def test_s1_guard_rails_short() -> None:
     assert planner.kh_below_floor < 0.01
     assert planner.kh_below_lower <= const.kh_below_lower + 0.5
     assert planner.writes_per_day <= 24
-    assert planner.max_doffset_per_hour <= 3
+    # the write limits' own bound (two −2 writes 30 min apart); v0.2 pre-heats and then coasts into the
+    # evening peak with two full down-steps (v0.1 never moved more than 3 steps in an hour here)
+    assert planner.max_doffset_per_hour <= 4
 
 
 @S1_XFAIL

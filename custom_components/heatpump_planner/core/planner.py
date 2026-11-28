@@ -15,15 +15,18 @@ from .baseline import BIG, SimCost, first_hours, neutral_hold
 from .comfort import schedule_arrays
 from .curve import neutral_offset, supply
 from .defaults import (
+    BASE_HYSTERESIS,
     HW_CYCLE_DM,
     HW_NO_RAISE_SHARE,
     LOWER_MARGIN_MAX,
+    RECOVER_AUTHORITY,
+    RECOVER_H,
     SIGMA_MARGIN_MAX,
     TARIFF_BIND_MARGIN,
     W_QUIET,
     W_WINDOW,
 )
-from .explain import CHEAP_PCT, DEAR_PCT, block_reason, explain, explain_vars, render
+from .explain import CHEAP_PCT, DEAR_PCT, block_reason, clamp_reason, explain, explain_vars, render
 from .heatpump import heater_risk
 from .local_search import ROBUST_H, dm_repair, polish, robustness_bump
 from .optimizer import DpProblem, DpSolution, TariffArrays, solve
@@ -93,6 +96,24 @@ def _neutral(inp: PlanInputs, d: SlotDrivers, target: np.ndarray, hw: np.ndarray
                   float(hw[sl].mean()), inp.model.house)  # fmt: skip
     bias = d.bias * math.exp(-float(d.dt_from_now_h[sl].mean()) / c.bias_tau_h)
     return neutral_offset(c, tgt + u, float(d.t_out_f[sl].mean()), bias)
+
+
+def base_with_hysteresis(
+    neutral: np.ndarray, starts: np.ndarray, prev: tuple[tuple[int, int], ...]
+) -> np.ndarray:
+    """Rounded neutral per block; a block the last plan covered keeps that plan's base while the neutral
+    stays within 0.5 + BASE_HYSTERESIS of it. Small replan-to-replan changes of the model inputs (the
+    online disturbance d, a forecast update) then no longer flip the base back and forth across a rounding
+    edge, which spent the authority on model wiggle instead of price."""
+    out = np.round(neutral)
+    if not prev:
+        return out
+    last = dict(prev)
+    for k, t in enumerate(starts.tolist()):
+        b = last.get(int(t))
+        if b is not None and abs(neutral[k] - b) <= 0.5 + BASE_HYSTERESIS:
+            out[k] = b
+    return out
 
 
 def _hw(inp: PlanInputs, d: SlotDrivers, n: int) -> tuple[np.ndarray, np.ndarray]:
@@ -209,10 +230,17 @@ def build_problem(inp: PlanInputs) -> DpProblem:
 
     bounds = [slice(int(a), int(b)) for a, b in zip(lo, np.append(lo[1:], n), strict=True)]
     neutral = np.array([_neutral(inp, d, c["target"], natural, sl) for sl in bounds])
-    base = np.clip(np.round(neutral), s.offset_min, s.offset_max).astype(np.int64)
+    base = np.clip(
+        base_with_hysteresis(neutral, d.start[lo], inp.prev_plan_bases), s.offset_min, s.offset_max
+    )
+    base = base.astype(np.int64)
     auth = max(0, s.authority)
+    up_auth = np.full(len(lo), auth)
+    if math.isfinite(inp.t_in) and inp.t_in < c["lower"][0]:  # below the band: recovery past the trust cap
+        soon = d.start[lo] < inp.now + RECOVER_H * HOUR_S
+        up_auth = np.where(soon, max(auth, RECOVER_AUTHORITY), auth)
     actions = np.arange(
-        max(s.offset_min, int(base.min()) - auth), min(s.offset_max, int(base.max()) + auth) + 1
+        max(s.offset_min, int(base.min()) - auth), min(s.offset_max, int((base + up_auth).max())) + 1
     )
     start = round(inp.offset_now)
     ts = supply(model.curve, d.t_out_f, actions, d.bias, d.dt_from_now_h)
@@ -228,7 +256,8 @@ def build_problem(inp: PlanInputs) -> DpProblem:
         breach = np.zeros(n, dtype=bool)
         breach[:n6] = pess.T < c["floor"][:n6]
         lifted = quiet_blocks & np.array([bool(breach[sl].any()) for sl in bounds])
-    over = np.abs(actions[None, :] - base[:, None]) - auth
+    delta = actions[None, :] - base[:, None]
+    over = np.maximum(delta - up_auth[:, None], -delta - auth)
     block_cost = W_WINDOW * inp.p_ref * np.maximum(0, over).astype(float)
     if s.quiet_no_boost:
         capped = (quiet_blocks & ~lifted)[:, None]
@@ -327,8 +356,10 @@ def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason 
         floor_hit = bool((tr.T[sl.start : sl.stop] < prob.floor[sl.start : sl.stop]).any())
         upper = float(prob.upper[sl.stop - 1])
         ramp = bool(prob.ramp[sl.start : sl.stop].any())
+        st = inp.settings
+        clamp = clamp_reason(b.base_offset, float(prob.neutral[k]), st.offset_min, st.offset_max)
         blocks[k] = replace(
-            b, reason=block_reason(b, lifted, None, upper, floor_hit, b.hw, ramp, cheap, dear)
+            b, reason=block_reason(b, lifted, None, upper, floor_hit, b.hw, ramp, cheap, dear, clamp)
         )
     blocks[0] = replace(blocks[0], reason=marker or Reason.HOLD_TARGET)
 
@@ -375,6 +406,9 @@ def _rule_result(inp: PlanInputs, t0: float, warnings: tuple[str, ...]) -> PlanR
     base, neutral = _rule_base(inp)
     indoor_known = math.isfinite(inp.t_in) and inp.t_in_sigma <= INDOOR_SIGMA_MAX
     offset, reason = rule_offset(inp, base, indoor_known, prices_known_h(inp))
+    clamp = clamp_reason(base, neutral, inp.settings.offset_min, inp.settings.offset_max)
+    if reason == Reason.HOLD_TARGET and clamp is not None and offset == base:
+        reason = clamp
     return _single(inp, t0, ControlTier.RULE, offset, base, neutral, reason, warnings)
 
 

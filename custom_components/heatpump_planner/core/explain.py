@@ -31,6 +31,8 @@ TEMPLATES: dict[str, str] = {
     Reason.QUIET_NIGHT: "quiet night, no boosting.",
     Reason.MORNING_RAMP: "morning ramp towards {target:.1f} °C.",
     Reason.HOLD_TARGET: "holding {target:.1f} °C.",
+    Reason.BASE_CLAMPED_LOW: "held at the lowest allowed offset {offset_min:+d}; the model's neutral is {neutral:+.1f}.",
+    Reason.BASE_CLAMPED_HIGH: "held at the highest allowed offset {offset_max:+d}; the model's neutral is {neutral:+.1f}.",
 }
 DEFAULT_TEMPLATE = "{reason}."
 
@@ -47,9 +49,25 @@ def render(
         return f"{reason}"
 
 
+def clamp_reason(base: int, neutral: float, offset_min: int, offset_max: int) -> Reason | None:
+    """BASE_CLAMPED_LOW/HIGH when the base offset is the offset limit because the neutral lies beyond it."""
+    if not math.isfinite(neutral):
+        return None
+    if base <= offset_min and round(neutral) < offset_min:
+        return Reason.BASE_CLAMPED_LOW
+    if base >= offset_max and round(neutral) > offset_max:
+        return Reason.BASE_CLAMPED_HIGH
+    return None
+
+
 def block_reason(blk: PlannedBlock, marker: Reason | None, t_now: float | None, upper: float,
-                 floor_soon: bool, hw_now: bool, ramp: bool, cheap: float, dear: float) -> Reason:  # fmt: skip
-    """First matching row of the reason table for one block; `marker` carries the solve's own findings."""
+                 floor_soon: bool, hw_now: bool, ramp: bool, cheap: float, dear: float,
+                 clamp: Reason | None = None) -> Reason:  # fmt: skip
+    """First matching row of the reason table for one block; `marker` carries the solve's own findings.
+
+    `clamp` (from `clamp_reason`) replaces HOLD_TARGET when the block holds a base that is only the offset
+    limit: the plan is not holding the target there, it is held at the limit. Pre-heat and coast need the
+    offset really above / below the base."""
     t = blk.t_in_end if t_now is None else t_now
     rows = (
         (floor_soon or marker == Reason.FLOOR_PROTECT, Reason.FLOOR_PROTECT),
@@ -63,6 +81,7 @@ def block_reason(blk: PlannedBlock, marker: Reason | None, t_now: float | None, 
         (t < blk.lower, Reason.RECOVER_BELOW_BAND),
         (blk.quiet, Reason.QUIET_NIGHT),
         (ramp, Reason.MORNING_RAMP),
+        (clamp is not None and blk.offset == blk.base_offset, clamp),
     )
     return next((r for cond, r in rows if cond), Reason.HOLD_TARGET)
 
@@ -81,7 +100,9 @@ def explain(result: PlanResult, inp: PlanInputs) -> tuple[Reason, str, dict[str,
     upper = _comfort_now(inp, "upper")
     hw_now = any(h.start <= inp.now < h.end for h in inp.hw_blocks) or b0.hw
     ramp = bool(_comfort_now(inp, "ramp"))
-    reason = block_reason(b0, marker, inp.t_in, upper, floor_soon, hw_now, ramp, cheap, dear)
+    s = inp.settings
+    clamp = clamp_reason(b0.base_offset, result.neutral_offset, s.offset_min, s.offset_max)
+    reason = block_reason(b0, marker, inp.t_in, upper, floor_soon, hw_now, ramp, cheap, dear, clamp)
     values = explain_vars(result, inp, reason, prices)
     return reason, render(reason, values), values
 
@@ -110,6 +131,9 @@ def explain_vars(result: PlanResult, inp: PlanInputs, reason: Reason, prices: np
         "cheap_from": cheap_from,
         "cheap_to": cheap_to,
         "saving_24h": round(result.baseline_cost_24h - result.expected_cost_24h, 2),
+        "neutral": round(result.neutral_offset, 2) if math.isfinite(result.neutral_offset) else 0.0,
+        "offset_min": int(inp.settings.offset_min),
+        "offset_max": int(inp.settings.offset_max),
     }
 
 

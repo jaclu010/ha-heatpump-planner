@@ -411,3 +411,20 @@ def test_property_written_value_respects_bounds_and_limits() -> None:
         if g.ts_pred_for and "supply_limit" not in dec.notes:
             assert g.ts_pred_for[v] <= g.settings.max_supply_c or v < cur  # stepping down toward it
     assert writes > 100
+
+
+def test_recovery_below_band_lifts_the_upward_window() -> None:
+    """t_in below the band's lower edge: up to base + 2 at authority 1; downward stays base - 1."""
+    cold = {"t_in": 19.4, "lower_now": 19.7, "authority": 1, "current": 1.0}
+    _ok(decide_write(gi(requested=2, **cold)), 2)
+    assert decide_write(gi(requested=3, **cold)).target_value == 2
+    assert (
+        decide_write(gi(requested=2, t_in=19.8, lower_now=19.7, authority=1, current=1.0)).target_value == 1
+    )
+    assert decide_write(gi(requested=-3, t_in=19.4, lower_now=19.7, authority=1, current=0.0)).value == -1
+    # never while the hot-water/DM rule forbids increases
+    blocked = decide_write(gi(requested=2, hw_active=True, **cold))
+    assert blocked.target_value == 1 and not blocked.write
+    assert decide_write(gi(requested=2, dm=-600.0, **cold)).target_value == 1
+    # authority above 2 is not reduced
+    assert decide_write(gi(requested=3, t_in=19.4, lower_now=19.7, authority=3, current=2.0)).value == 3

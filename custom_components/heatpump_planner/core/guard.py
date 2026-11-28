@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-from .defaults import LOCKOUT_S, SIGMA_MARGIN_MAX
+from .defaults import LOCKOUT_S, RECOVER_AUTHORITY, SIGMA_MARGIN_MAX
 from .types import ControlTier, GuardInputs, Mode, Reason, WriteDecision
 
 # Reason of an unconstrained write: the tier's own reason.
@@ -47,10 +47,20 @@ def _decide_live(g: GuardInputs) -> WriteDecision:
     lo, hi = (g.entity_min, g.entity_max) if override else _bounds(g)
     notes: list[str] = []
 
-    # 3. Bounds and authority window (bounds always win).
+    # 3. Bounds and authority window (bounds always win). Below the comfort band the window reaches up to
+    # base + max(auth, 2) (recovery past the trust cap) unless the hot-water/DM rule forbids increases;
+    # downward moves stay trust-limited.
     target = min(max(requested, lo), hi)
     if not override:
-        wlo, whi = g.base_now - s.authority, g.base_now + s.authority
+        up = s.authority
+        if (
+            g.lower_now is not None
+            and g.t_in is not None
+            and g.t_in < g.lower_now
+            and not increase_blocked(g)
+        ):
+            up = max(s.authority, RECOVER_AUTHORITY)
+        wlo, whi = g.base_now - s.authority, g.base_now + up
         if cur is not None:  # outside the window: any value that moves toward it
             wlo, whi = min(wlo, cur), max(whi, cur)
         windowed = min(max(min(max(target, wlo), whi), lo), hi)
@@ -58,12 +68,12 @@ def _decide_live(g: GuardInputs) -> WriteDecision:
             notes.append("authority_clamp")
             target = windowed
 
-    # 4. Emergency: at least current + 1, window lifted up to base + max(auth, 2). When unsure, assume
+    # 4. Emergency: at least current + 1, window lifted up to base + max(auth, RECOVER_AUTHORITY). When unsure, assume
     # colder: σ, capped like the planner's own margin, counts against the estimate.
     sigma = max(0.0, g.t_in_sigma) if g.t_in_sigma <= SIGMA_MARGIN_MAX else SIGMA_MARGIN_MAX
     emergency = not override and cur is not None and g.t_in is not None and g.t_in - sigma < g.floor_now
     if emergency:
-        up_cap = min(hi, g.base_now + max(s.authority, 2))
+        up_cap = min(hi, g.base_now + max(s.authority, RECOVER_AUTHORITY))
         target = max(target, min(cur + 1, max(up_cap, cur)))
     target_i = _snap(target, grid, lo, max(hi, min(cur, g.entity_max)) if emergency else hi)  # never lowers
 

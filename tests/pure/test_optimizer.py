@@ -36,7 +36,8 @@ def test_dp_equals_brute_force(seed: int) -> None:
         settings={"authority": 1, "flex_scale": float(rng.choice([0.25, 1.0, 4.0]))},
     )
     prob = replace(build_problem(inp), grid_step=0.002)
-    assert (prob.N, prob.A) == (4, 3)
+    below = inp.t_in < 19.7  # below the band: upward recovery to base + 2 widens the action set
+    assert (prob.N, prob.A) == (4, 4 if below else 3)
     sol = solve_dp(prob, None)
     costs = [
         dp_model_cost(prob, np.array(seq), None) for seq in itertools.product(prob.actions.tolist(), repeat=4)

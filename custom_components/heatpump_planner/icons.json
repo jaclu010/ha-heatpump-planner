@@ -17,7 +17,15 @@
         }
       },
       "requested_offset": { "default": "mdi:tune-vertical" },
-      "reason": { "default": "mdi:comment-question-outline" },
+      "reason": {
+        "default": "mdi:comment-question-outline",
+        "state": {
+          "base_clamped_low": "mdi:arrow-collapse-down",
+          "base_clamped_high": "mdi:arrow-collapse-up",
+          "hw_guard": "mdi:water-boiler-alert",
+          "dm_guard": "mdi:shield-half-full"
+        }
+      },
       "indoor_estimate": { "default": "mdi:home-thermometer-outline" },
       "effective_target": { "default": "mdi:thermometer-check" },
       "price_now": { "default": "mdi:cash-clock" },

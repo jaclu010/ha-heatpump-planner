@@ -47,7 +47,8 @@ def rule(price_values, t_in: float = 20.0, *, known: bool = True, hours: float =
             (2, Reason.FLOOR_PROTECT),
         ),
         ("quiet_no_coast", {"price_values": DEAR_NOW, "quiet": True, "t_in": 19.0}, (0, Reason.QUIET_NIGHT)),
-        ("clamped_to_range", {"price_values": CHEAP_NOW, "base": 3, "t_in": 19.8}, (3, Reason.PREHEAT_CHEAP)),
+        # at the limit the cheap step is cancelled: not labelled pre-heat any more (v0.2 honest reasons)
+        ("clamped_to_range", {"price_values": CHEAP_NOW, "base": 3, "t_in": 19.8}, (3, Reason.HOLD_TARGET)),
     ],
 )
 def test_rule_table(case: str, kwargs: dict, expected: tuple[int, Reason]) -> None:

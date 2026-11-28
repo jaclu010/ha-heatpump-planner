@@ -982,6 +982,8 @@
           "hw_boost": "Varmvattenhöjning",
           "dm_guard": "Gradminutsspärr",
           "hw_guard": "Varmvatten pågår – ingen höjning",
+          "base_clamped_low": "Låst vid lägsta förskjutning",
+          "base_clamped_high": "Låst vid högsta förskjutning",
           "heater_avoid": "Undviker elpatronen",
           "supply_limit": "Gräns för framledning",
           "rate_limited": "Steg begränsat",

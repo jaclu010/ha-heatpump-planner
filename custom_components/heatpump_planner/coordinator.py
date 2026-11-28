@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, RESTART_EXIT_CODE
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later, async_track_time_change, async_track_time_interval
 from homeassistant.helpers.start import async_at_started
@@ -331,8 +331,9 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         await self.async_tick(trigger="schedule")
 
     async def _on_stop(self, _event: Event) -> None:
-        """HA stop: best-effort release when live and below the fallback, then save."""
-        await self.rt.writer.async_stop_release()
+        """HA stop: best-effort release when live and below the fallback (not on a restart with the
+        heartbeat lease enabled), then save."""
+        await self.rt.writer.async_stop_release(restart=self.hass.exit_code == RESTART_EXIT_CODE)
         await self.async_save_now()
 
     # --- public API -------------------------------------------------------------------------------------------
@@ -804,7 +805,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 comfort: ComfortSchedule, t_in: float | None, sigma: float, ts_now: float | None, ts_kind: str
                 ) -> PlanInputs:  # fmt: skip
         rt, tz = self.rt, self.hass.config.time_zone
-        model = rt.learner.model
+        model = self._planning_model()
         settings = self._settings(snap, model)
         n = self._n_slots()
         slot0 = align_down(now)
@@ -821,9 +822,12 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         ref = p_ref(self.price_history, now, known)
         self._plan_hw(now, prices, comfort, tariff, ref)
         sim_rmse = model.metrics.rmse_dz if model.metrics is not None else 0.0
-        prev = ()
+        prev, prev_bases = (), ()
         if self.last_plan is not None and self.last_plan.tier == ControlTier.MPC:
             prev = tuple((s, b.offset) for b in self.last_plan.blocks for s in range(b.start, b.end, SLOT_S))
+            prev_bases = tuple(
+                (s, b.base_offset) for b in self.last_plan.blocks for s in range(b.start, b.end, SLOT_S)
+            )
         current = snap.output.value
         minute = local_parts(now, tz)[0] % 60
         caps_hint = self.last_plan.caps if self.last_plan is not None and minute >= 15 else None
@@ -841,8 +845,23 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             hw_share=tuple(model.hw_profile[local_parts(s, tz)[0] // 60] for s in slot_starts),
             hw_blocks=self.hw_blocks, tariff=tariff,
             lead_margin=lead_margins(n, self.fc_err.sigma, sim_rmse if math.isfinite(sim_rmse) else 0.0),
-            p_ref=ref, prev_plan_offsets=prev, caps_hint=caps_hint or None,
+            p_ref=ref, prev_plan_offsets=prev, caps_hint=caps_hint or None, prev_plan_bases=prev_bases,
         )  # fmt: skip
+
+    def _planning_model(self) -> ModelFit:
+        """The learned model with the estimator's online disturbance d in place of the nightly fit's d.
+
+        The estimator corrects d from every indoor report (clipped to the fit's d ± EST_D_CLIP), so planning
+        with it adds integral action: a persistent model error that leaves the house too warm or too cold
+        moves the base until the estimate matches the reports, instead of waiting for the next fit.
+        """
+        model = self.rt.learner.model
+        d_est = self.rt.estimator.state.d
+        if not math.isfinite(d_est):
+            return model
+        d_fit = model.house.d
+        d_used = min(d_fit + d.EST_D_CLIP, max(d_fit - d.EST_D_CLIP, d_est))
+        return replace(model, house=replace(model.house, d=d_used))
 
     def _plan_hw(self, now: int, prices: PriceSeries, comfort: ComfortSchedule, tariff: TariffContext | None,
                  ref: float) -> None:  # fmt: skip
@@ -1016,7 +1035,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             dm_guard_margin=float(o[CONF_DM_GUARD_MARGIN]),
             heater_on=(snap.aux.value or 0.0) > d.HEATER_ON_AUX_KW if aux_ok else None, ts_pred_for=ts_pred,
             hw_active=snap.hw_active, dm_forecast=block.dm_end if block is not None and dm_ok else None,
-            hw_cycle_dm=d.HW_CYCLE_DM,
+            hw_cycle_dm=d.HW_CYCLE_DM, lower_now=cmf[1],
         )  # fmt: skip
         return decide_write(g), int(requested)
 

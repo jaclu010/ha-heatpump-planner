@@ -60,12 +60,16 @@ def rule_offset(inp: PlanInputs, base: int, indoor_known: bool, prices_known_h: 
         o, reason = base + auth, Reason.FLOOR_PROTECT
     elif t < lower:
         o, reason = max(o, base), Reason.RECOVER_BELOW_BAND
+    o = int(np.clip(o, s.offset_min, s.offset_max))
+    # pre-heat / coast only when the offset really is above / below the base (the limits can cancel it)
+    if (reason == Reason.COAST_EXPENSIVE and o >= base) or (reason == Reason.PREHEAT_CHEAP and o <= base):
+        reason = Reason.HOLD_TARGET
     if reason in (Reason.HOLD_TARGET, Reason.PREHEAT_CHEAP, Reason.COAST_EXPENSIVE):
         if not indoor_known:
             reason = Reason.INDOOR_UNKNOWN
         elif prices_known_h < PRICE_MIN_KNOWN_H:
             reason = Reason.PRICES_SHORT
-    return int(np.clip(o, s.offset_min, s.offset_max)), reason
+    return o, reason
 
 
 def prices_known_h(inp: PlanInputs) -> float:

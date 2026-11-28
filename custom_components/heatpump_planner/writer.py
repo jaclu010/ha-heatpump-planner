@@ -357,8 +357,13 @@ class OutputWriter:
             return await self.async_release(self._fallback, Reason.RELEASE_FALLBACK, d.WRITE_TIMEOUT_S)
         return False
 
-    async def async_stop_release(self) -> bool:
-        """HA stop: best-effort release when live and below the fallback (delivery not guaranteed)."""
+    async def async_stop_release(self, restart: bool = False) -> bool:
+        """HA stop: best-effort release when live and below the fallback (delivery not guaranteed).
+
+        On a restart with the heartbeat lease enabled nothing is written: the planner is back within
+        minutes and the lease's own revert (an automation or the pump) covers a restart that never comes
+        back. Releasing there only gave a burst of fallback heat for the 30-40 min until the next write.
+        """
         cur = self.current()
         if (
             self.mode != Mode.LIVE
@@ -366,6 +371,11 @@ class OutputWriter:
             or cur is None
             or cur >= self._fallback
         ):
+            return False
+        if restart and self._opt.get(CONF_LEASE_ENABLED):
+            _LOGGER.info(
+                "Home Assistant restart: offset %s kept, the heartbeat lease covers a lasting stop", cur
+            )
             return False
         return await self.async_release(self._fallback, Reason.RELEASE_FALLBACK, d.STOP_RELEASE_TIMEOUT_S)
 
