@@ -10,7 +10,7 @@ import asyncio
 import logging
 import math
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -126,7 +126,7 @@ from .core.types import (
     WriteLimits,
 )
 from .core.weather_parse import extend_persistence
-from .inputs import InputSnapshot
+from .inputs import InputSnapshot, indoor_adjust_for
 from .providers.price_chain import price_model_from_options, price_options_digest
 from .storage import SAVE_DELAY_S
 from .writer import ExternalState, now_ts
@@ -218,6 +218,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             **OPTION_DEFAULTS,
             **{k: v for k, v in rt.options.items() if v is not None},
         }
+        reports = rt.learner.reports
+        self.apply_indoor_options(reports[-1].get("quantisation") if reports else None)
         self.mode = Mode(stored.get("mode") or Mode.SHADOW)
         self.settings: dict[str, Any] = dict(stored["settings"])
         ov = stored.get("override")
@@ -1338,18 +1340,34 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         if last is not None and last[0] == ts and abs(last[1]) > max(REPLAN_INNOVATION_K, q):
             self.request_replan("indoor")
 
+    def apply_indoor_options(self, quant: Mapping[str, Any] | None = None) -> None:
+        """Per-sensor comfort offset, zone weight and staleness to the estimator.
+
+        Staleness is the per-sensor override when set, else max(indoor_stale_h, 3 × median report interval)
+        with the interval from the last fit's quantisation (`quant`; without it only overrides apply).
+        """
+        est = self.rt.estimator
+        stale_h = float(self.options.get(CONF_INDOOR_STALE_H) or d.INDOOR_STALE_H)
+        intervals = {eid: float(v[2]) for eid, v in (quant or {}).items()}
+        for eid in self.options.get(CONF_INDOOR_ENTITIES) or []:
+            offset, weight, stale_override = indoor_adjust_for(self.options, eid)
+            est.set_comfort(eid, offset, weight)
+            if stale_override is not None:
+                est.set_stale(eid, stale_override)
+            elif eid in intervals:
+                interval = intervals[eid] if math.isfinite(intervals[eid]) else 0.0
+                est.set_stale(eid, max(stale_h, 3 * interval) * HOUR_S)
+
     @callback
     def on_model_update(self) -> None:
         """After a fit or reset: quantisation to the estimator, persist, replan."""
         rt = self.rt
         reports = rt.learner.reports
         quant = reports[-1].get("quantisation") if reports else None
-        stale_h = float(self.options.get(CONF_INDOOR_STALE_H) or d.INDOOR_STALE_H)
         for eid, values in (quant or {}).items():
-            q, q_r, interval_h = (float(v) for v in values[:3])
+            q, q_r = (float(v) for v in values[:2])
             rt.estimator.set_quantisation(eid, q, q_r)
-            interval = interval_h if math.isfinite(interval_h) else 0.0
-            rt.estimator.set_stale(eid, max(stale_h, 3 * interval) * HOUR_S)
+        self.apply_indoor_options(quant)
         self.async_schedule_save()
         rt.async_schedule_history_save(soon=True)
         self.request_replan("model")

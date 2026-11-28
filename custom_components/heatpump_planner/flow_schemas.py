@@ -436,6 +436,66 @@ def sensors_schema(options_flow: bool = False) -> vol.Schema:
     return vol.Schema(schema)
 
 
+INDOOR_OFFSET_RANGE = (-3.0, 3.0)
+INDOOR_WEIGHT_RANGE = (0.0, 10.0)
+INDOOR_STALE_MIN_RANGE = (10, 10080)
+
+
+def _adjust_key(i: int, field: str) -> str:
+    return f"sensor_{i + 1}_{field}"
+
+
+def indoor_adjust_schema(n: int) -> vol.Schema:
+    """Per configured indoor sensor (by position): comfort offset, zone weight, optional stale override."""
+    schema: dict[Any, Any] = {}
+    for i in range(min(n, INDOOR_MAX)):
+        schema[vol.Optional(_adjust_key(i, "offset"), default=0.0)] = _number(
+            *INDOOR_OFFSET_RANGE, 0.05, "°C"
+        )
+        schema[vol.Optional(_adjust_key(i, "weight"), default=1.0)] = _number(*INDOOR_WEIGHT_RANGE, 0.1)
+        schema[vol.Optional(_adjust_key(i, "stale_min"))] = _number(*INDOOR_STALE_MIN_RANGE, 1, "min")
+    return vol.Schema(schema)
+
+
+def indoor_adjust_form(indoor: list[str], adjust: Mapping[str, Any]) -> dict[str, Any]:
+    """Stored per-entity settings -> the positional form fields."""
+    out: dict[str, Any] = {}
+    for i, eid in enumerate(indoor[:INDOOR_MAX]):
+        cfg = adjust.get(eid) or {}
+        out[_adjust_key(i, "offset")] = float(cfg.get("offset", 0.0))
+        out[_adjust_key(i, "weight")] = float(cfg.get("weight", 1.0))
+        if cfg.get("stale_min") is not None:
+            out[_adjust_key(i, "stale_min")] = cfg["stale_min"]
+    return out
+
+
+def indoor_adjust_from_form(
+    indoor: list[str], user_input: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Positional form fields -> {entity_id: settings} for the configured sensors; errors if no weight is left."""
+    adjust: dict[str, Any] = {}
+    for i, eid in enumerate(indoor[:INDOOR_MAX]):
+        stale = user_input.get(_adjust_key(i, "stale_min"))
+        adjust[eid] = {
+            "offset": float(user_input.get(_adjust_key(i, "offset"), 0.0) or 0.0),
+            "weight": float(user_input.get(_adjust_key(i, "weight"), 1.0)),
+            "stale_min": int(stale) if stale not in (None, "") else None,
+        }
+    if adjust and sum(v["weight"] for v in adjust.values()) <= 0:
+        return adjust, {"base": "indoor_weights_zero"}
+    return adjust, {}
+
+
+def indoor_list(hass: HomeAssistant, indoor: list[str]) -> str:
+    """ "1: Name (entity_id)" lines for the step description."""
+    lines = []
+    for i, eid in enumerate(indoor[:INDOOR_MAX]):
+        state = hass.states.get(eid)
+        name = state.name if state is not None else eid
+        lines.append(f"{i + 1}: {name} ({eid})")
+    return "\n\n".join(lines) or "-"
+
+
 def validate_sensors(hass: HomeAssistant, data: Mapping[str, Any], warned: bool) -> dict[str, str]:
     """Indoor 1–4 sensors at 5–35 °C, outdoor −45..45, supply 10..80 (unknown allowed). The "none reported in
     24 h" warning is shown once (`warned` = it was already shown for this selection)."""

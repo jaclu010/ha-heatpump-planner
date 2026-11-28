@@ -652,21 +652,46 @@ def _sensor_pairs(
             )
         else:
             modes[sid] = "sparse"
-            dt = np.diff(t_ev) / HOUR_S
-            keep = (dt >= SPARSE_DT_H[0]) & (dt <= SPARSE_DT_H[1])
-            pairs.append(
-                _Pairs(
-                    t_ev[:-1][keep],
-                    v_ev[:-1][keep],
-                    t_ev[1:][keep],
-                    v_ev[1:][keep],
-                    extra[:-1][keep] + extra[1:][keep],
-                    q,
-                    t_ev,
-                    v_ev,
-                )
-            )
+            i1, i2 = _spaced_pairs(t_ev)
+            pairs.append(_Pairs(t_ev[i1], v_ev[i1], t_ev[i2], v_ev[i2], extra[i1] + extra[i2], q, t_ev, v_ev))
     return pairs, modes
+
+
+def _spaced_pairs(t_ev: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Consecutive, non-overlapping report pairs 1-24 h apart (SPARSE_DT_H), skipping reports in between.
+
+    A sensor reporting every 20-40 min (too slow for the dense 15-min means) used to lose almost every pair
+    to the 1-h minimum; pairing each report with the first one at least 1 h later keeps its information.
+    For reports already ≥ 1 h apart this is the plain consecutive pairing.
+    """
+    lo, hi = SPARSE_DT_H[0] * HOUR_S, SPARSE_DT_H[1] * HOUR_S
+    i1, i2 = [], []
+    i, n = 0, len(t_ev)
+    while i < n - 1:
+        j = int(np.searchsorted(t_ev, t_ev[i] + lo, side="left"))
+        if j >= n:
+            break
+        if t_ev[j] - t_ev[i] <= hi:
+            i1.append(i)
+            i2.append(j)
+        i = j
+    return np.asarray(i1, dtype=np.int64), np.asarray(i2, dtype=np.int64)
+
+
+def _normalise_weights(parts: list[tuple[np.ndarray, np.ndarray, np.ndarray]]) -> list[np.ndarray]:
+    """Per-sensor row weights scaled down so no sensor's total weight exceeds the median sensor's total.
+
+    A frequent sensor yields many more rows (and overlapping, correlated ones in dense mode) than a 6-h
+    one; uncapped it would decide the fit alone. With one sensor, or sensors of similar weight, nothing
+    changes.
+    """
+    totals = np.array([float(w.sum()) for _, _, w in parts])
+    if len(parts) < 2 or not (totals > 0).any():
+        return [w for _, _, w in parts]
+    ref = float(np.median(totals[totals > 0]))
+    return [
+        w * (min(1.0, ref / tot) if tot > 0 else 1.0) for (_, _, w), tot in zip(parts, totals, strict=True)
+    ]
 
 
 def _track(bins: TrainingBins, drv: _Drv, p: HouseParams | None, pr: _Pairs) -> np.ndarray:
@@ -730,7 +755,7 @@ def fit_house(
     """
     reasons = reasons if reasons is not None else []
     info = info if info is not None else {}
-    info.update(rows=0, valid_hours=0.0, modes={})
+    info.update(rows=0, valid_hours=0.0, modes={}, rows_per_sensor={})
 
     def reject(reason: str) -> tuple[HouseParams, np.ndarray]:
         reasons.append(reason)
@@ -741,7 +766,9 @@ def fit_house(
     drv = _house_drivers(bins, curve, elec)
     ok = usable(masks, "house") & drv.fin
     info["valid_hours"] = float(bins.dt_h[ok].sum())
-    pairs, info["modes"] = _sensor_pairs(bins, events, sensor_quantisation(events))
+    quant = sensor_quantisation(events)
+    pairs, info["modes"] = _sensor_pairs(bins, events, quant)
+    pair_ids = [sid for sid in quant if sid in info["modes"]]  # the order of `pairs`
     if info["valid_hours"] < HOUSE_MIN_HOURS:
         return reject("house_few_hours")
     seg_t = bins.t[~masks["REGIME_OLD"]]
@@ -756,8 +783,9 @@ def fit_house(
         parts = [_rows(bins, drv, ok, pr, p_track, span) for pr in pairs]
         x = np.vstack([pt[0] for pt in parts]) if parts else np.empty((0, 6))
         y = np.concatenate([pt[1] for pt in parts]) if parts else np.empty(0)
-        w = np.concatenate([pt[2] for pt in parts]) if parts else np.empty(0)
+        w = np.concatenate(_normalise_weights(parts)) if parts else np.empty(0)
         info["rows"] = len(y)
+        info["rows_per_sensor"] = {sid: len(pt[1]) for sid, pt in zip(pair_ids, parts, strict=True)}
         if len(y) < HOUSE_MIN_ROWS:
             return reject("house_few_rows")
         theta = _ridge(x, y, w, theta0, active)
@@ -1307,6 +1335,7 @@ def run_fit(
         "house_accepted": accepted,
         "rejected": list(reasons),
         "rows": int(info.get("rows", 0)),
+        "rows_per_sensor": dict(info.get("rows_per_sensor", {})),
         "valid_hours": float(info.get("valid_hours", 0.0)),
         "modes": info.get("modes", {}),
         "quantisation": {k: list(v) for k, v in quant.items()},

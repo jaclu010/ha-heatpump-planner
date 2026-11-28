@@ -618,6 +618,38 @@
           "indoor_stale_h": "A sensor that has not reported for this long drops out. The effective limit is at least three report intervals."
         }
       },
+      "indoor_sensors": {
+        "title": "Indoor sensors: offset and weight",
+        "description": "Sensors in order:\n\n{sensors}\n\nThe comfort target refers to sensors with offset 0. The offset is added to a sensor's value to put it on the same scale, e.g. +0.7 for a ceiling sensor that reads 0.7 °C below head height. Model learning is not affected by the offset.",
+        "data": {
+          "sensor_1_offset": "Sensor 1: offset",
+          "sensor_1_weight": "Sensor 1: weight",
+          "sensor_1_stale_min": "Sensor 1: stale after",
+          "sensor_2_offset": "Sensor 2: offset",
+          "sensor_2_weight": "Sensor 2: weight",
+          "sensor_2_stale_min": "Sensor 2: stale after",
+          "sensor_3_offset": "Sensor 3: offset",
+          "sensor_3_weight": "Sensor 3: weight",
+          "sensor_3_stale_min": "Sensor 3: stale after",
+          "sensor_4_offset": "Sensor 4: offset",
+          "sensor_4_weight": "Sensor 4: weight",
+          "sensor_4_stale_min": "Sensor 4: stale after"
+        },
+        "data_description": {
+          "sensor_1_offset": "°C added to the sensor's value before the sensors are combined. 0 = the sensor measures what the comfort target refers to.",
+          "sensor_1_weight": "The sensor's share in the mean. 1 = like the others, 0 = only used when no other sensor is fresh.",
+          "sensor_1_stale_min": "Optional. Minutes without a report before the sensor is left out. Empty = the default rule (at least three report intervals and Indoor sensor stale after).",
+          "sensor_2_offset": "°C added to the sensor's value before the sensors are combined. 0 = the sensor measures what the comfort target refers to.",
+          "sensor_2_weight": "The sensor's share in the mean. 1 = like the others, 0 = only used when no other sensor is fresh.",
+          "sensor_2_stale_min": "Optional. Minutes without a report before the sensor is left out. Empty = the default rule (at least three report intervals and Indoor sensor stale after).",
+          "sensor_3_offset": "°C added to the sensor's value before the sensors are combined. 0 = the sensor measures what the comfort target refers to.",
+          "sensor_3_weight": "The sensor's share in the mean. 1 = like the others, 0 = only used when no other sensor is fresh.",
+          "sensor_3_stale_min": "Optional. Minutes without a report before the sensor is left out. Empty = the default rule (at least three report intervals and Indoor sensor stale after).",
+          "sensor_4_offset": "°C added to the sensor's value before the sensors are combined. 0 = the sensor measures what the comfort target refers to.",
+          "sensor_4_weight": "The sensor's share in the mean. 1 = like the others, 0 = only used when no other sensor is fresh.",
+          "sensor_4_stale_min": "Optional. Minutes without a report before the sensor is left out. Empty = the default rule (at least three report intervals and Indoor sensor stale after)."
+        }
+      },
       "weather_open_meteo": {
         "title": "Open-Meteo",
         "description": "Free forecast with solar radiation; no account needed. Weather data by Open-Meteo.com.",
@@ -914,7 +946,8 @@
       "offset_range": "Lowest offset must be below the highest, with the fallback in between.",
       "meter_required": "A property meter is needed for the power tariff.",
       "rate_required": "Give each active group a rate or a rate sensor.",
-      "hw_output_required": "Pick the entity that starts a hot-water boost."
+      "hw_output_required": "Pick the entity that starts a hot-water boost.",
+      "indoor_weights_zero": "At least one sensor needs a weight above 0."
     }
   },
   "entity": {

@@ -33,6 +33,7 @@ from .const import (
     CONF_HW_ACTIVE_ENTITY,
     CONF_HW_ACTIVE_STATES,
     CONF_HW_TEMP_ENTITY,
+    CONF_INDOOR_ADJUST,
     CONF_INDOOR_ENTITIES,
     CONF_INDOOR_STALE_H,
     CONF_INDOOR_VALIDITY_ATTRIBUTE,
@@ -309,7 +310,11 @@ class InputReader:
         validity = self._opt(CONF_INDOOR_VALIDITY_ATTRIBUTE)
         if st is not None and not is_blank_state(st.state) and not validity_ok(st.attributes, validity):
             return Reading(None, Health.MISSING, now - st.last_reported_timestamp, eid)
-        return self._reading(eid, now, self.rules["indoor"], "temp")
+        rule = self.rules["indoor"]
+        stale_s = indoor_adjust_for(self.options, eid)[2]
+        if stale_s is not None:
+            rule = dataclasses.replace(rule, max_age_s=stale_s)
+        return self._reading(eid, now, rule, "temp")
 
     def _hw_active(self) -> bool | None:
         st = self._state(self._opt(CONF_HW_ACTIVE_ENTITY))
@@ -348,3 +353,16 @@ class InputReader:
         if vent is False or defrost is True:
             return False
         return None if vent is None and defrost is None else True
+
+
+def indoor_adjust_for(options: Mapping[str, Any], entity_id: str) -> tuple[float, float, float | None]:
+    """(comfort offset K, zone weight, stale override s or None) of one indoor sensor (option
+    `indoor_adjust`); the defaults 0, 1 and None for a sensor without settings."""
+    cfg = (options.get(CONF_INDOOR_ADJUST) or {}).get(entity_id) or {}
+    stale = cfg.get("stale_min")
+    offset, weight = cfg.get("offset"), cfg.get("weight")
+    return (
+        float(offset) if offset is not None else 0.0,
+        float(weight) if weight is not None else 1.0,
+        float(stale) * 60 if stale else None,
+    )

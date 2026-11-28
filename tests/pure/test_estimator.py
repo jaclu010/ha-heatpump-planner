@@ -168,3 +168,56 @@ def test_disturbance_learns_and_is_clipped() -> None:
     assert d > TRUTH.d
     assert d <= TRUTH.d + 0.1 + 1e-12
     assert serialize.load(EstimatorState, serialize.dump(est.state)) == est.state
+
+
+def _three(values: tuple[float, float, float]) -> IndoorEstimator:
+    ids = ["sensor.head", "sensor.smoke_a", "sensor.smoke_b"]
+    est = IndoorEstimator(None, ids)
+    est.predict(T0, steady(), model())
+    for i, (sid, v) in enumerate(zip(ids, values, strict=True)):
+        est.set_quantisation(sid, (0.01, 0.1, 0.1)[i], (0.01, 0.1, 0.1)[i])
+        est.report(sid, T0 + 60 * i, v)
+    est.predict(T0 + 2 * H, steady(), model())
+    return est
+
+
+def test_default_offsets_and_weights_are_the_plain_mean() -> None:
+    est = _three((20.4, 19.7, 19.6))
+    t_in, sigma = est.zone()
+    sensors = est.state.sensors
+    assert t_in == sum(s.t for s in sensors) / 3  # exactly v0.1
+    assert sigma == math.sqrt(sum(s.p for s in sensors) / 3)
+    for s in sensors:
+        est.set_comfort(s.entity_id, 0.0, 1.0)
+    assert est.zone() == (t_in, sigma)
+
+
+def test_offsets_and_weights_put_sensors_on_the_comfort_scale() -> None:
+    """Two ceiling sensors reading 0.7 K below head height, with offset +0.7 and weight 0.5 each, and the
+    head-height sensor at weight 2: the zone is the head-height temperature."""
+    est = _three((20.4, 19.7, 19.7))
+    est.set_comfort("sensor.smoke_a", 0.7, 0.5)
+    est.set_comfort("sensor.smoke_b", 0.7, 0.5)
+    est.set_comfort("sensor.head", 0.0, 2.0)
+    by = {s.entity_id: s for s in est.state.sensors}
+    t_in, sigma = est.zone()
+    expect = (
+        2 * by["sensor.head"].t + 0.5 * (by["sensor.smoke_a"].t + 0.7) + 0.5 * (by["sensor.smoke_b"].t + 0.7)
+    ) / 3
+    assert t_in == pytest.approx(expect)
+    assert t_in == pytest.approx(20.4, abs=0.05)
+    var = (2 * by["sensor.head"].p + 0.5 * by["sensor.smoke_a"].p + 0.5 * by["sensor.smoke_b"].p) / 3
+    assert sigma == pytest.approx(math.sqrt(var))
+    # the offset is not a measurement: the stored estimates stay on each sensor's own scale
+    assert by["sensor.smoke_a"].t == pytest.approx(19.7, abs=0.05)
+
+
+def test_zero_weights_fall_back_to_equal_and_stale_sensors_drop_out() -> None:
+    est = _three((20.4, 19.7, 19.7))
+    for sid in ("sensor.head", "sensor.smoke_a", "sensor.smoke_b"):
+        est.set_comfort(sid, 0.0, 0.0)
+    plain = sum(s.t for s in est.state.sensors) / 3
+    assert est.zone()[0] == pytest.approx(plain)
+    est.set_comfort("sensor.head", 0.0, 2.0)
+    est.set_stale("sensor.head", 1 * H)  # head sensor silent for 2 h: only the (weight 0) others remain
+    assert est.zone()[0] == pytest.approx(19.7, abs=0.05)

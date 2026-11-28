@@ -81,9 +81,25 @@ def test_out_of_box_fit_rejected_with_reason() -> None:
     assert model.metrics.rejected == tuple(report["rejected"])
 
 
-def test_validation_failure_rejected() -> None:
-    model, report = fit(make(house=replace(TRUTH, b=0.4), days=14))  # too fast for sparse event pairs
+def test_validation_failure_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    from custom_components.heatpump_planner.core import identify
+
+    real = identify.fit_house
+
+    def wrong(*args: object, **kw: object):  # an in-box fit that cannot simulate the house
+        house, cov = real(*args, **kw)
+        return replace(house, a=0.002, b=0.19, d=0.4), cov
+
+    monkeypatch.setattr(identify, "fit_house", wrong)
+    model, report = fit(make(days=14))
     assert "house_validation" in report["rejected"]
+    assert model.source == "calibrated"
+
+
+def test_too_fast_house_rejected() -> None:
+    """Faster than the box allows: since v0.2 the 1-h spaced pairs see it (out of box) before validation."""
+    model, report = fit(make(house=replace(TRUTH, b=0.4), days=14))
+    assert {"house_validation", "house_out_of_box_b"} & set(report["rejected"])
     assert model.source == "calibrated"
 
 
@@ -274,3 +290,67 @@ def test_weather_join_and_sun_bias_fix() -> None:
     assert report["sun_bias"] > 3.0
     assert report["house_accepted"], report["rejected"]
     assert model.house.c > 0
+
+
+def _periodic(
+    syn: Synth, every_min: float, res: float, shift: float = 0.0, jitter_min: float = 0.0, seed: int = 3
+):
+    """Reports every `every_min` (± jitter) of the true temperature rounded to `res`, plus a level shift."""
+    rng = np.random.default_rng(seed)
+    end = int(syn.t[-1]) + 900
+    grid = np.append(syn.t, end)
+    out, t = [], float(syn.t[0]) + 600
+    while t < end:
+        v = float(np.interp(t, grid, syn.temp)) + shift
+        out.append((int(t), round(round(v / res) * res, 2)))
+        t += 60 * (every_min + rng.uniform(0, jitter_min))
+    return out
+
+
+def _three_sensors(dense_too: bool) -> Synth:
+    syn = make(days=21, sparse=False)
+    syn.events = {
+        "sensor.smoke_a": _periodic(syn, 360, 0.1, -0.7, 20, seed=4),
+        "sensor.smoke_b": _periodic(syn, 360, 0.1, -0.6, 20, seed=5),
+    }
+    if dense_too:
+        syn.events["sensor.head"] = _periodic(syn, 21, 0.01, 0.0, 4, seed=6)
+    return syn
+
+
+def test_twenty_minute_sensor_adds_rows_and_cuts_uncertainty() -> None:
+    """A sensor just above DENSE_MAX_INTERVAL_MIN used to lose its sub-hour pairs in sparse mode. Spaced
+    pairs keep it; per-sensor weight normalisation keeps it from dominating; rel_se_b falls."""
+    without, rep0 = fit(_three_sensors(False))
+    with_head, rep1 = fit(_three_sensors(True))
+    assert rep1["modes"]["sensor.head"] == "sparse"
+    rows = rep1["rows_per_sensor"]
+    assert rows["sensor.head"] > 4 * rows["sensor.smoke_a"] > 0
+    assert rep1["rows"] == sum(rows.values())
+    assert rep1["house_accepted"] and rep0["house_accepted"]
+    assert with_head.metrics.rel_se_b < 0.9 * without.metrics.rel_se_b
+    assert with_head.confidence >= without.confidence  # more rows never cost trust by themselves
+    assert with_head.house.b == pytest.approx(TRUTH.b, rel=0.25)
+
+
+def test_spaced_pairs() -> None:
+    from custom_components.heatpump_planner.core.identify import _spaced_pairs
+
+    t = np.array([0, 1200, 2400, 3600, 4800, 7300, 7400, 200_000]) * 1
+    i1, i2 = _spaced_pairs(t)
+    assert list(zip(i1.tolist(), i2.tolist(), strict=True)) == [(0, 3), (3, 5)]  # 5 → 7 is over 24 h
+    hourly = np.arange(10) * 3600
+    i1, i2 = _spaced_pairs(hourly)
+    assert list(i1) == list(range(9)) and list(i2) == list(range(1, 10))  # ≥ 1 h apart: consecutive
+
+
+def test_level_offsets_do_not_move_the_fit() -> None:
+    """Per-sensor comfort offsets live in the estimator only; a sensor that reads 0.7 K low fits the same
+    house as one on the comfort scale (pairs are differences of one sensor)."""
+    syn = _three_sensors(False)
+    shifted = make(days=21, sparse=False)
+    shifted.events = {k: [(t, round(v + 0.7, 2)) for t, v in evs] for k, evs in syn.events.items()}
+    a, _ = fit(syn)
+    b, _ = fit(shifted)
+    for k in ("a", "b"):
+        assert getattr(a.house, k) == pytest.approx(getattr(b.house, k), rel=0.05)

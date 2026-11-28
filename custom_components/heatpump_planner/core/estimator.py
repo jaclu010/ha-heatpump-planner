@@ -58,6 +58,8 @@ class _Sensor:
     q_r: float = EST_QR_PRIOR
     stale_s: float = INDOOR_STALE_H * HOUR_S
     alive: int | None = None  # last HA report of an unchanged, valid value
+    offset: float = 0.0  # added to put this sensor on the comfort scale (zone only)
+    weight: float = 1.0  # share in the zone mean
 
     def init(self, value: float, ts: int) -> None:
         self.t, self.p = value, self.q_r**2 / 3 + EST_P_INIT
@@ -111,6 +113,16 @@ class IndoorEstimator:
         """Freshness window: max(indoor_stale_h, 3 × median report interval)."""
         if (s := self._sensors.get(entity_id)) is not None:
             s.stale_s = stale_s
+
+    def set_comfort(self, entity_id: str, offset: float, weight: float) -> None:
+        """Per-sensor comfort offset (K, added to its estimate in the zone) and zone weight (≥ 0).
+
+        The house model, the reports, the innovation and the disturbance d stay on the sensor's own scale:
+        the offset only moves where this sensor sits in the zone mean.
+        """
+        if (s := self._sensors.get(entity_id)) is not None:
+            s.offset = float(offset) if math.isfinite(offset) else 0.0
+            s.weight = max(0.0, float(weight)) if math.isfinite(weight) else 1.0
 
     def touch(self, entity_id: str, ts: int) -> None:
         """HA re-reported an unchanged value that passes the validity attribute: still fresh."""
@@ -201,7 +213,10 @@ class IndoorEstimator:
         return flags
 
     def zone(self) -> tuple[float | None, float]:
-        """(t_in, σ): mean over fresh sensors; without one, None and σ² growing 0.01 K²/h."""
+        """(t_in, σ): weighted mean of (estimate + offset) over fresh sensors; σ² the same weighted mean of
+        the sensor variances (the sensors share the model error, so they are not treated as independent).
+        Fresh sensors all of weight 0 count equally. Without a fresh sensor: None and σ² growing 0.01 K²/h.
+        With the default offset 0 and weight 1 this is the plain mean of v0.1."""
         now = self._ts
         fresh = [
             s
@@ -209,9 +224,14 @@ class IndoorEstimator:
             if s.ready and now - max(s.ts_last or 0, s.alive or 0) <= s.stale_s
         ]
         if fresh:
-            var = sum(s.p for s in fresh) / len(fresh)
+            w = [s.weight for s in fresh]
+            if sum(w) <= 0.0:
+                w = [1.0] * len(fresh)
+            total = sum(w)
+            var = sum(wi * s.p for wi, s in zip(w, fresh, strict=True)) / total
             self._last_zone = (now, var)
-            return sum(s.t for s in fresh) / len(fresh), math.sqrt(var)
+            mean = sum(wi * (s.t + s.offset) for wi, s in zip(w, fresh, strict=True)) / total
+            return mean, math.sqrt(var)
         if self._last_zone is None:
             return None, math.inf
         ts0, var0 = self._last_zone

@@ -37,6 +37,7 @@ CONF_DESIGN_HEAT_KW: Final = "design_heat_kw"
 CONF_INDOOR_ENTITIES: Final = "indoor_entities"
 CONF_INDOOR_VALIDITY_ATTRIBUTE: Final = "indoor_validity_attribute"
 CONF_INDOOR_STALE_H: Final = "indoor_stale_h"
+CONF_INDOOR_ADJUST: Final = "indoor_adjust"  # {entity_id: {"offset": K, "weight": w, "stale_min": min|None}}
 CONF_OUTDOOR_ENTITY: Final = "outdoor_entity"
 CONF_SUPPLY_ENTITY: Final = "supply_entity"
 CONF_SUPPLY_KIND: Final = "supply_kind"
@@ -270,6 +271,7 @@ OPTION_DEFAULTS: Final[dict[str, Any]] = {
     CONF_OFFSET_GAIN_HINT: d.CURVE_G,
     CONF_DESIGN_HEAT_KW: d.DESIGN_HEAT_KW,
     CONF_INDOOR_STALE_H: d.INDOOR_STALE_H,
+    CONF_INDOOR_ADJUST: {},
     CONF_SUPPLY_KIND: "calculated",
     CONF_HW_ACTIVE_STATES: ["on", "hot_water", "dhw", "Varmvatten", "Hot water"],
     CONF_PRICE_SOURCE: "nordpool",

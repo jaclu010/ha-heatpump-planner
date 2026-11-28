@@ -618,6 +618,38 @@
           "indoor_stale_h": "En givare som inte rapporterat så här länge räknas bort. Gränsen blir minst tre rapportintervall."
         }
       },
+      "indoor_sensors": {
+        "title": "Inomhusgivare: justering och vikt",
+        "description": "Givare i ordning:\n\n{sensors}\n\nKomfortmålet gäller givare med justering 0. Justeringen läggs till givarens värde så att den hamnar på samma skala, t.ex. +0,7 för en takgivare som visar 0,7 °C lägre än i huvudhöjd. Modellinlärningen påverkas inte av justeringen.",
+        "data": {
+          "sensor_1_offset": "Givare 1: justering",
+          "sensor_1_weight": "Givare 1: vikt",
+          "sensor_1_stale_min": "Givare 1: inaktuell efter",
+          "sensor_2_offset": "Givare 2: justering",
+          "sensor_2_weight": "Givare 2: vikt",
+          "sensor_2_stale_min": "Givare 2: inaktuell efter",
+          "sensor_3_offset": "Givare 3: justering",
+          "sensor_3_weight": "Givare 3: vikt",
+          "sensor_3_stale_min": "Givare 3: inaktuell efter",
+          "sensor_4_offset": "Givare 4: justering",
+          "sensor_4_weight": "Givare 4: vikt",
+          "sensor_4_stale_min": "Givare 4: inaktuell efter"
+        },
+        "data_description": {
+          "sensor_1_offset": "°C som läggs till givarens värde innan givarna vägs ihop. 0 = givaren mäter det komfortmålet avser.",
+          "sensor_1_weight": "Givarens andel i medelvärdet. 1 = lika som de andra, 0 = används bara om ingen annan givare är aktuell.",
+          "sensor_1_stale_min": "Valfritt. Minuter utan rapport innan givaren räknas bort. Tomt = standardregeln (minst tre rapportintervall och Inomhusgivare inaktuell efter).",
+          "sensor_2_offset": "°C som läggs till givarens värde innan givarna vägs ihop. 0 = givaren mäter det komfortmålet avser.",
+          "sensor_2_weight": "Givarens andel i medelvärdet. 1 = lika som de andra, 0 = används bara om ingen annan givare är aktuell.",
+          "sensor_2_stale_min": "Valfritt. Minuter utan rapport innan givaren räknas bort. Tomt = standardregeln (minst tre rapportintervall och Inomhusgivare inaktuell efter).",
+          "sensor_3_offset": "°C som läggs till givarens värde innan givarna vägs ihop. 0 = givaren mäter det komfortmålet avser.",
+          "sensor_3_weight": "Givarens andel i medelvärdet. 1 = lika som de andra, 0 = används bara om ingen annan givare är aktuell.",
+          "sensor_3_stale_min": "Valfritt. Minuter utan rapport innan givaren räknas bort. Tomt = standardregeln (minst tre rapportintervall och Inomhusgivare inaktuell efter).",
+          "sensor_4_offset": "°C som läggs till givarens värde innan givarna vägs ihop. 0 = givaren mäter det komfortmålet avser.",
+          "sensor_4_weight": "Givarens andel i medelvärdet. 1 = lika som de andra, 0 = används bara om ingen annan givare är aktuell.",
+          "sensor_4_stale_min": "Valfritt. Minuter utan rapport innan givaren räknas bort. Tomt = standardregeln (minst tre rapportintervall och Inomhusgivare inaktuell efter)."
+        }
+      },
       "weather_open_meteo": {
         "title": "Open-Meteo",
         "description": "Gratis prognos med solinstrålning; inget konto behövs. Väderdata från Open-Meteo.com.",
@@ -914,7 +946,8 @@
       "offset_range": "Lägsta förskjutning måste vara under den högsta, med reservvärdet emellan.",
       "meter_required": "Effektavgiften kräver en fastighetsmätare.",
       "rate_required": "Ange pris eller prisgivare för varje aktiv grupp.",
-      "hw_output_required": "Välj entiteten som startar en varmvattenhöjning."
+      "hw_output_required": "Välj entiteten som startar en varmvattenhöjning.",
+      "indoor_weights_zero": "Minst en givare måste ha en vikt större än 0."
     }
   },
   "entity": {

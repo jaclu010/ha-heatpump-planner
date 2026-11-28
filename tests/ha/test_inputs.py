@@ -455,3 +455,16 @@ def test_common_prefix(ids: list[str], prefix: str) -> None:
 )
 def test_majority_prefix(ids: list[str], prefix: str) -> None:
     assert majority_prefix(ids) == prefix
+
+
+async def test_indoor_stale_override_per_sensor(hass: HomeAssistant, freezer: Any) -> None:
+    """A per-sensor stale override (indoor_adjust.stale_min) replaces indoor_stale_h for that sensor only."""
+    freezer.move_to(START)
+    opts = {CONF_OUTPUT_ENTITY: "number.offset", CONF_INDOOR_ENTITIES: ["sensor.head", "sensor.smoke"],
+            "indoor_adjust": {"sensor.head": {"offset": 0.0, "weight": 2.0, "stale_min": 90}}}  # fmt: skip
+    for eid in ("sensor.head", "sensor.smoke"):
+        hass.states.async_set(eid, "20.0", {"unit_of_measurement": "°C"})
+    reader = InputReader(hass, opts)
+    freezer.tick(timedelta(minutes=100))
+    snap = reader.read(_now())
+    assert [r.health for r in snap.indoor] == [Health.STALE, Health.OK]  # smoke: default 24 h

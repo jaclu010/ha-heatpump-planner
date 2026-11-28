@@ -25,6 +25,7 @@ from .const import (
     CONF_DESIGN_HEAT_KW,
     CONF_FALLBACK_SOURCE,
     CONF_HW_OUTPUT_ENTITY,
+    CONF_INDOOR_ADJUST,
     CONF_INDOOR_ENTITIES,
     CONF_NAME,
     CONF_NORDPOOL_AREA,
@@ -403,6 +404,8 @@ class HeatpumpPlannerOptionsFlow(_SourceSteps, OptionsFlowWithReload):
                 return await self.async_step_fallback_ha_nordpool()
             if source == "entity":
                 return await self.async_step_fallback_entity()
+        if step_id == "sensors":
+            return await self.async_step_indoor_sensors()
         hw_domain = str(self._options.get(CONF_HW_OUTPUT_ENTITY, "")).partition(".")[0]
         if step_id == "hot_water" and hw_domain in fs.HW_SELECT_DOMAINS:
             return await self.async_step_hw_boost_option()
@@ -433,6 +436,22 @@ class HeatpumpPlannerOptionsFlow(_SourceSteps, OptionsFlowWithReload):
         """Indoor, outdoor and supply temperatures."""
         return await self._simple("sensors", fs.sensors_schema(options_flow=True), user_input,
                                   lambda o: fs.validate_sensors(self.hass, o, warned=True))  # fmt: skip
+
+    async def async_step_indoor_sensors(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Per indoor sensor: comfort offset, zone weight and an optional stale override (after `sensors`)."""
+        indoor = list(self._options.get(CONF_INDOOR_ENTITIES) or [])
+        schema = fs.indoor_adjust_schema(len(indoor))
+        placeholders = {"sensors": fs.indoor_list(self.hass, indoor)}
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            adjust, errors = fs.indoor_adjust_from_form(indoor, user_input)
+            if not errors:
+                self._options = {**self._options, CONF_INDOOR_ADJUST: adjust}
+                return self.async_create_entry(data=self._options)
+            suggested: Mapping[str, Any] = user_input
+        else:
+            suggested = fs.indoor_adjust_form(indoor, self._options.get(CONF_INDOOR_ADJUST) or {})
+        return self._form("indoor_sensors", schema, suggested, errors, placeholders)
 
     async def async_step_heat_pump(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Optional heat-pump signals and priors."""
