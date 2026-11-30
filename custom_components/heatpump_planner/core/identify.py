@@ -97,6 +97,7 @@ from .defaults import (
     VALID_RMSE_MAX,
     VALID_SKILL_MIN,
 )
+from .identify_lower import fit_lower
 from .nowcast import sun_bias
 from .timegrid import local_parts
 from .types import (
@@ -107,6 +108,7 @@ from .types import (
     ElecParams,
     FitMetrics,
     HouseParams,
+    LowerZoneParams,
     ModelFit,
     TrustLevel,
     WeatherSeries,
@@ -1260,6 +1262,8 @@ def run_fit(
     tz: str,
     now: int,
     weather: WeatherSeries | None = None,
+    lower_prior: LowerZoneParams | None = None,
+    lower_sp: float = T_REF,
 ) -> tuple[ModelFit, dict]:
     """Nightly identification: quantisation, curve, capacity, electricity, DM, hot water, house, validation.
 
@@ -1300,7 +1304,13 @@ def run_fit(
         elec = fit_capacity(bins, masks, cal.elec, tz)
         elec = fit_elec(bins, masks, cal.house, elec, reasons)
         dm = fit_dm(bins, masks, elec, cal.dm, reasons)
+        lower, elec, lower_report = _fit_lower(bins, masks, curve, elec, prev, lower_prior, lower_sp)
+        if lower_prior is not None and "t_low" in bins.cols:  # the lower zone is the upper zone's neighbour
+            t_adj = np.where(np.isfinite(_col(bins, "t_adj")), _col(bins, "t_adj"), _col(bins, "t_low"))
+            bins = TrainingBins(bins.t, bins.dt_h, {**bins.cols, "t_adj": t_adj})
         house, cov = fit_house(bins, events, masks, cal.house, curve, elec, house_reasons, info)
+    else:
+        lower, lower_report = (replace(lower_prior, identified=False) if lower_prior else None), {}
     hw_profile = fit_hw_profile(bins, tz) if len(bins.t) else (HW_PRIOR[1],) * 24
     accepted = not house_reasons
 
@@ -1316,6 +1326,7 @@ def run_fit(
             trust=TrustLevel.NONE,
             source=source,
             fitted_at=now,
+            lower=lower,
         )
 
     fit = model(house, "fit") if accepted else model(house_prior, "fit" if prev_fitted else "calibrated")
@@ -1358,7 +1369,41 @@ def run_fit(
         "bins": len(bins.t),
         "events": len(events.t),
     }
+    if lower_prior is not None:
+        report["lower"] = lower_report
     return fit, report
+
+
+def _fit_lower(bins: TrainingBins, masks: dict[str, np.ndarray], curve: CurveParams, elec: ElecParams,
+               prev: ModelFit, prior: LowerZoneParams | None, sp: float
+               ) -> tuple[LowerZoneParams | None, ElecParams, dict]:  # fmt: skip
+    """v0.4 lower zone (core.identify_lower). Identified: the electric model's heat per K becomes the fitted
+    radiator heat κ (k_e = κ / cop_ref, within the box), so the slab's heat is no longer folded into the
+    radiators. Rejected: the previous identified fit is kept, else the prior (adjacent-zone planning)."""
+    if prior is None:
+        return None, elec, {}
+    if "t_in" not in bins.cols or not np.isfinite(_col(bins, "t_low")).any():
+        return _keep_lower(prev, prior), elec, {"reasons": ["lower_no_data"]}
+    own: list[str] = []
+    mask = usable(masks, "house") if masks else None
+    lower, rep = fit_lower(bins, _col(bins, "t_in"), _supply(bins, curve), prior, sp, elec, mask, own)
+    rep["reasons"] = own  # reported under "lower", not among the house's rejection reasons
+    if not lower.identified:
+        return _keep_lower(prev, prior), elec, rep
+    kappa = rep.get("kappa")
+    if kappa is not None and elec.cop_ref > 0:
+        lo, hi = ELEC_KE_RANGE
+        k_e = min(hi * elec.k_e, max(lo * elec.k_e, kappa / elec.cop_ref))
+        elec = replace(elec, k_e=k_e)
+    return lower, elec, rep
+
+
+def _keep_lower(prev: ModelFit, prior: LowerZoneParams) -> LowerZoneParams:
+    """A rejected lower fit keeps the previous identified one (same open share), else the prior."""
+    old = prev.lower
+    if old is not None and old.identified and abs(old.g_min - prior.g_min) < 1e-9:
+        return old
+    return replace(prior, identified=False, trust=TrustLevel.NONE)
 
 
 def _has_supply(bins: TrainingBins) -> bool:

@@ -327,3 +327,32 @@ READBACK_MISS_LIMIT = 3  # consecutive read-back misses -> not_confirming
 WRITE_LOG_S = 48 * 3600  # write log retention (diagnostics)
 LEASE_EXPIRES_S = 1800  # heartbeat lease validity
 HW_REVERT_EXTRA_MIN = 30  # select boosts revert after duration + this
+
+# --- v0.4: lower zone (floor heating in a concrete slab) ------------------------------------------------------
+# Prior for a ~100 m² slab: 4.5 kWh/K slab, 1 kW/K slab -> room, 7 loops ~0.5 kW/K water -> slab when open.
+LOWER_PRIOR = {"k_w": 0.5, "k_f": 1.0, "c_slab": 4.5, "c_room": 1.5, "ua": 0.08, "k_c": 0.15, "gain": 0.3,
+               "band": 0.5}  # fmt: skip
+LOWER_SP_MIN = 18.0
+LOWER_SP_MAX = 23.0
+LOWER_SP_STEP = 0.5
+LOWER_MIN_INTERVAL_MIN = 60
+LOWER_MAX_WRITES_DAY = 12
+LOWER_BAND_BELOW = 0.8
+LOWER_BAND_ABOVE = 0.8
+LOWER_FLOOR_BELOW = 1.5  # lower floor protection = lower target − this
+LOWER_BLOCK_H = 2.0  # setpoint decision blocks
+LOWER_DELTAS = (-1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0)  # candidate setpoints around the target (K)
+LOWER_DELTAS_BY_TRUST = {1: (-0.5, 0.0, 0.5, 1.0), 2: (-0.5, 0.0, 0.5, 1.0, 1.5), 3: LOWER_DELTAS}
+LOWER_SWITCH_KWH = 0.05  # reference kWh per setpoint change
+LOWER_SEARCH_PASSES = 8
+LOWER_SEARCH_MIN_GAIN = 0.01  # × p_ref
+LOWER_SUBSTEPS = 3  # explicit sub-steps per 15-min slot
+LOWER_G_DECAY_H = 1.0  # a measured loop opening fades into the thermostat model over this time
+LOWER_STALE_H = 3.0
+# identification
+LOWER_MIN_DAYS = 3.0  # lower-zone room data with supply and outdoor
+LOWER_FIT_GRID = (0.4, 0.6, 0.8, 1.0, 1.3, 1.7, 2.2)  # × prior for k_w and k_f
+LOWER_VALID_RMSE_MAX = 0.5
+LOWER_VALID_SKILL_MIN = 0.05
+LOWER_HOLDOUT_DAYS = 2.0
+LOWER_HEAT_ERR_MAX = 0.15  # relative pump-heat error on the holdout

@@ -7,11 +7,12 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from . import zones
 from .curve import bias_now, lowpass, supply
 from .defaults import PESSIMISTIC
 from .heatpump import dm_step, heat_kw_per_k, heater_kw, heater_risk, hp_kw, u_cap_at
 from .timegrid import align_down, interp_linear, local_parts
-from .types import HOUR_S, SLOT_S, HouseParams, PlanInputs
+from .types import HOUR_S, SLOT_S, HouseParams, LowerZoneParams, PlanInputs
 
 HEATER_ON_KW = 0.05  # a measured heater power above this counts as on
 
@@ -28,6 +29,9 @@ class SimTrace:
     u_eff: np.ndarray
     deficit: np.ndarray
     rho: np.ndarray  # heater share of the deficit used in each slot
+    t_low: np.ndarray | None = None  # v0.4 two-zone: lower room, slab and slab heat (kW) per slot
+    t_slab: np.ndarray | None = None
+    q_low: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -75,13 +79,22 @@ def step_exact(
     """
     T0, tsb = np.broadcast_arrays(np.asarray(T, dtype=float), np.asarray(ts, dtype=float))
     a1 = p.a + p.w * wind
-    e = p.e if math.isfinite(t_adj) else 0.0
+    if np.ndim(t_adj):  # v0.4: the lower zone's temperature per plan (always finite)
+        e = p.e
+        r_a = a1 * t_out + e * np.asarray(t_adj, dtype=float) + p.c * ghi + p.d
+    else:
+        e = p.e if math.isfinite(t_adj) else 0.0
+        r_a = a1 * t_out + (e * t_adj if e else 0.0) + p.c * ghi + p.d
     k_a = a1 + e
-    r_a = a1 * t_out + (e * t_adj if e else 0.0) + p.c * ghi + p.d
     u_cap = hw_capacity(u_cap, hw)
     bh = p.b
     rho_a = np.asarray(rho, dtype=float) * (1.0 - hw)  # the heater only reaches the house in heating time
-    cap_heat = p.b * (1.0 - rho_a) * u_cap if math.isfinite(u_cap) else 0.0
+    if np.ndim(u_cap):  # v0.4: capacity left after the lower zone, per plan
+        cap_heat = np.where(
+            np.isfinite(u_cap), p.b * (1.0 - rho_a) * np.where(np.isfinite(u_cap), u_cap, 0.0), 0.0
+        )
+    else:
+        cap_heat = p.b * (1.0 - rho_a) * u_cap if math.isfinite(u_cap) else 0.0
     t_lo = tsb - u_cap  # below: capacity limited
     k = (k_a, k_a + bh, k_a + rho_a * bh)  # per regime A, B, C; scalars unless ρ is an array
     E = [np.exp(-kx * h) for kx in k]
@@ -153,8 +166,12 @@ def _piecewise(T0: np.ndarray, ts: np.ndarray, t_lo: np.ndarray, h: float, k: tu
     return cur
 
 
-def hw_capacity(u_cap: float, hw: float) -> float:
+def hw_capacity(u_cap: float | np.ndarray, hw: float) -> float | np.ndarray:
     """Capacity (K of driving difference) left for space heating at hot-water time share `hw`."""
+    if np.ndim(u_cap):
+        return (
+            np.zeros(np.shape(u_cap)) if hw >= 1.0 else (1.0 - max(hw, 0.0)) * np.asarray(u_cap, dtype=float)
+        )
     if hw >= 1.0:
         return 0.0
     return (1.0 - max(hw, 0.0)) * u_cap if math.isfinite(u_cap) else u_cap
@@ -166,6 +183,11 @@ def dm_deficit(T: np.ndarray, ts: np.ndarray, hw: float, u_cap: float) -> np.nda
     The hot-water part of the DM balance is `heatpump.dm_step`'s own drain; this is only the shortfall while
     the compressor heats: (1 − hw)·max(Ts − T − u_cap, 0).
     """
+    if np.ndim(u_cap):
+        cap = np.asarray(u_cap, dtype=float)
+        return (1.0 - hw) * np.where(
+            np.isfinite(cap), np.maximum(np.asarray(ts) - np.asarray(T) - cap, 0.0), 0.0
+        )
     if not math.isfinite(u_cap):
         return np.zeros(np.broadcast(np.asarray(T), np.asarray(ts)).shape)
     return (1.0 - hw) * np.maximum(np.asarray(ts) - np.asarray(T) - u_cap, 0.0)
@@ -233,12 +255,53 @@ def drivers(inp: PlanInputs, n_slots: int, t_out_shift: float = 0.0) -> SlotDriv
     )
 
 
+def two_zone(inp: PlanInputs) -> bool:
+    """Both zones are planned jointly: a lower zone with identified parameters and a known temperature."""
+    lz, p = inp.lower, inp.model.lower
+    return lz is not None and lz.joint and p is not None and math.isfinite(lz.t_low)
+
+
+def lower_start(inp: PlanInputs, t_out0: float, t_up0: float) -> tuple[float, float]:
+    """(T_low, T_slab) at now; the slab from the floor sensors / tracker, else steady state."""
+    lz, p = inp.lower, inp.model.lower
+    assert lz is not None and p is not None
+    slab = lz.t_slab if lz.t_slab is not None and math.isfinite(lz.t_slab) else zones.slab_steady(
+        lz.t_low, t_out0, t_up0, p)  # fmt: skip
+    return lz.t_low, slab
+
+
+def lower_hold(inp: PlanInputs, n: int) -> np.ndarray:
+    """Setpoint per slot when no plan is given: the setpoint in force, else the target."""
+    lz = inp.lower
+    if lz is None:
+        return np.zeros(n)
+    sp = lz.setpoint_now if lz.setpoint_now is not None and math.isfinite(lz.setpoint_now) else lz.target
+    return np.full(n, float(sp))
+
+
+def g_weight(inp: PlanInputs, d: SlotDrivers) -> np.ndarray:
+    """Weight of the measured loop opening per slot (fades into the thermostat model)."""
+    from .defaults import LOWER_G_DECAY_H
+
+    if inp.lower is None or inp.lower.g_now is None:
+        return np.zeros(len(d.h))
+    return np.exp(-d.dt_from_now_h / LOWER_G_DECAY_H)
+
+
+def lower_cap(u_cap: float, q: np.ndarray, ke: float, hw: float) -> float | np.ndarray:
+    """Upper-zone capacity (K, before the hot-water share) left after the slab's heat `q` (kW)."""
+    if not math.isfinite(u_cap) or hw >= 1.0 or ke <= 0:
+        return u_cap
+    return np.maximum(u_cap - np.asarray(q) / (ke * (1.0 - hw)), 0.0)
+
+
 def simulate(
     t0: float | np.ndarray,
     offsets_per_slot: np.ndarray,
     inp: PlanInputs,
     hw_slot: np.ndarray,
     pessimistic: bool = False,
+    lower_sp: np.ndarray | None = None,
 ) -> SimTrace:
     """Exact simulation of a plan from `t0`, with DM proxy and heater.
 
@@ -277,9 +340,33 @@ def simulate(
     rho_fb = float(heater_risk(np.nan, dmp))
     out = {k: np.empty((m, n)) for k in ("T", "p_el", "heater_kw", "dm", "u_eff", "deficit", "rho")}
     temp = np.broadcast_to(np.asarray(t0, dtype=float), (m,)).copy()
+    lz = two_zone(inp)
+    lp: LowerZoneParams | None = inp.model.lower if lz else None
+    if lz and lp is not None:
+        if pessimistic:
+            lp = replace(lp, ua=lp.ua * PESSIMISTIC["a"])
+        sp = np.broadcast_to(lower_sp if lower_sp is not None else lower_hold(inp, n), (m, n))
+        low0, slab0 = lower_start(inp, float(d.t_out[0]), float(np.mean(temp)))
+        low, slab = np.full(m, low0), np.full(m, slab0)
+        gw = g_weight(inp, d)
+        g_now = inp.lower.g_now if inp.lower is not None else None
+        for k in ("t_low", "t_slab", "q_low"):
+            out[k] = np.empty((m, n))
     for j in range(n):
         u_cap = d.u_cap[j] * cap_scale
+        u_cap_full = u_cap
         ts_j = ts[:, j]
+        t_adj = d.t_adj
+        q = None
+        if lz and lp is not None:
+            gm = None
+            if g_now is not None and gw[j] > 0.05:
+                gm = gw[j] * g_now + (1.0 - gw[j]) * zones.thermostat(sp[:, j], low, lp)
+            slab1, low1, q, _ = zones.step(slab, low, ts_j, d.t_out[j], temp, hw[j], lp, d.h[j], sp[:, j], gm)
+            t_adj = 0.5 * (low + low1)
+            u_cap = lower_cap(u_cap, q, ke, hw[j])
+            low, slab = low1, slab1
+            out["t_low"][:, j], out["t_slab"][:, j], out["q_low"][:, j] = low, slab, q
         if track_dm:
             hk, on = heater_kw(dm, on, dmp)
             dl0 = (1.0 - hw[j]) * np.maximum(ts_j - temp - hw_capacity(u_cap, hw[j]), 0.0)
@@ -288,14 +375,15 @@ def simulate(
             rho = np.full(m, rho_fb)
         t_prev = temp
         temp, u_eff, dl = step_exact(
-            temp, d.t_out[j], ts_j, d.ghi[j], d.wind[j], d.t_adj, hw[j], u_cap, rho, house, d.h[j]
+            temp, d.t_out[j], ts_j, d.ghi[j], d.wind[j], t_adj, hw[j], u_cap, rho, house, d.h[j]
         )
         heat = rho * ke * dl
         if track_dm:
             dl_dm = 0.5 * (dm_deficit(t_prev, ts_j, hw[j], u_cap) + dm_deficit(temp, ts_j, hw[j], u_cap))
             dm = dm_step(dm, (1.0 - rho) * dl_dm, hw[j], d.h[j], dmp, ts_j)
         out["T"][:, j] = temp
-        out["p_el"][:, j] = hp_kw(u_eff, ts_j, d.t_out[j], hw[j], u_cap, model.elec) + heat
+        u_all = u_eff if q is None else u_eff + q / ke  # v0.4: the slab's heat through the same COP model
+        out["p_el"][:, j] = hp_kw(u_all, ts_j, d.t_out[j], hw[j], u_cap_full, model.elec) + heat
         out["heater_kw"][:, j] = heat
         out["dm"][:, j] = dm
         out["u_eff"][:, j] = u_eff
@@ -314,4 +402,7 @@ def simulate(
         u_eff=shape(out["u_eff"]),
         deficit=shape(out["deficit"]),
         rho=shape(out["rho"]),
+        t_low=shape(out["t_low"]) if lz else None,
+        t_slab=shape(out["t_slab"]) if lz else None,
+        q_low=shape(out["q_low"]) if lz else None,
     )

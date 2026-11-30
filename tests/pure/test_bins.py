@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from custom_components.heatpump_planner.core.bins import COLUMNS, BinAccumulator, TrainingBuffer
+from custom_components.heatpump_planner.core.serialize import decode_array, encode_array
 
 T0 = 1_790_000_000 - 1_790_000_000 % 900
 DAY = 86400
@@ -26,8 +27,21 @@ def rows_equal(a: list[dict], b: list[dict]) -> bool:
 
 
 def test_columns_contract() -> None:
-    assert len(COLUMNS) == 20 and len(set(COLUMNS)) == 20
-    assert COLUMNS[0] == "t_out" and COLUMNS[-1] == "hw_temp"  # v0.3 appended hw_temp
+    assert len(COLUMNS) == 24 and len(set(COLUMNS)) == 24
+    assert COLUMNS[0] == "t_out" and COLUMNS[19] == "hw_temp"  # v0.3 appended hw_temp
+    assert COLUMNS[20:] == ("t_low", "t_floor", "g_low", "sp_low")  # v0.4 lower zone, appended
+
+
+def test_v03_buffer_loads_with_v04_columns() -> None:
+    """A v0.3 buffer (20 columns) loads; the lower-zone columns come back NaN."""
+    buf = TrainingBuffer()
+    buf.extend([{"t": T0, "t_out": 1.0, "hw_temp": 50.0}])
+    d = buf.to_dict()
+    old = decode_array(d["x"]).reshape(1, len(COLUMNS))[:, :20]
+    d = {**d, "columns": list(COLUMNS[:20]), "x": encode_array(old)}
+    back = TrainingBuffer.from_dict(d).arrays()
+    assert back.cols["t_out"][0] == pytest.approx(1.0) and back.cols["hw_temp"][0] == pytest.approx(50.0)
+    assert all(np.isnan(back.cols[c][0]) for c in COLUMNS[20:])
 
 
 def test_step_hold_time_weighting() -> None:

@@ -18,8 +18,9 @@ from .types import HOUR_S, SLOT_S
 COLUMNS: tuple[str, ...] = (
     "t_out", "ts_calc", "ts_meas", "offset", "hw", "aux_kw", "p_hp_kw", "comp_kw",
     "freq", "max_freq", "dm", "meter_kw", "t_adj", "vent_ok", "ghi", "wind", "price", "wrote", "mode_live",
-    "hw_temp",
+    "hw_temp", "t_low", "t_floor", "g_low", "sp_low",
 )  # fmt: skip
+# v0.4 lower zone: room (weighted sensor mean), floor sensors, loop opening 0..1, setpoint in force
 EVENT_COLUMNS = frozenset({"wrote"})  # bin value = max of the values added in the bin, 0 if none
 _LTS_EVENT_WINDOW_S = HOUR_S // 2  # an LTS-derived indoor event yields to a real one this close
 

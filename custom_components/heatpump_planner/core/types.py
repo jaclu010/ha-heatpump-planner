@@ -6,6 +6,7 @@ price unless named `spot`; unknown values are NaN in series and None for scalars
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from typing import Literal
@@ -81,6 +82,12 @@ class Reason(StrEnum):
     RELEASE_FALLBACK = "release_fallback"
     ROBUSTNESS_BUMP = "robustness_bump"
     SOLVER_FALLBACK = "solver_fallback"
+    # v0.4: the lower zone's (floor heating) setpoint output
+    CHARGE_SLAB_CHEAP = "charge_slab_cheap"
+    COAST_SLAB_EXPENSIVE = "coast_slab_expensive"
+    HOLD_LOW_TARGET = "hold_low_target"
+    LOW_FLOOR_PROTECT = "low_floor_protect"
+    LOW_ADJACENT = "low_adjacent"  # lower zone not identified: planned as an adjacent zone (v0.3)
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +219,31 @@ class DmParams:
 
 
 @dataclass(frozen=True, slots=True)
+class LowerZoneParams:
+    """v0.4 lower zone: a concrete-slab floor heating fed from the same supply, in physical units.
+
+    Slab node: c_slab·dTs/dt = k_w·g·(1 − hw)·(Ts − T_slab)⁺ − k_f·(T_slab − T_low)
+    Room node: c_room·dT_low/dt = k_f·(T_slab − T_low) − ua·(T_low − T_out) + k_c·(T_up − T_low) + gain
+    `g` is the loop opening 0..1 (measured, or the thermostat model around the setpoint with `band` K),
+    of which `g_min` is always open. kW, kWh/K, kW/K.
+    """
+
+    k_w: float
+    k_f: float
+    c_slab: float
+    c_room: float
+    ua: float
+    k_c: float
+    gain: float
+    g_min: float
+    band: float
+    identified: bool  # fitted and validated from data; False = prior (planned as an adjacent zone)
+    trust: TrustLevel = TrustLevel.NONE
+    rmse: float = math.nan  # free-run validation RMSE of T_low (K)
+    skill: float = math.nan  # vs holding the last value
+
+
+@dataclass(frozen=True, slots=True)
 class FitMetrics:
     rows: int
     valid_hours: float
@@ -239,6 +271,7 @@ class ModelFit:
     trust: TrustLevel
     source: Literal["prior", "calibrated", "fit"]
     fitted_at: int
+    lower: LowerZoneParams | None = None  # v0.4: None = no lower zone configured or never fitted
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +360,37 @@ class PlannerSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class LowerZoneInputs:
+    """v0.4: the lower zone's state and its setpoint output settings for one plan.
+
+    `joint` plans both zones (needs identified LowerZoneParams); otherwise the lower zone only feeds the
+    upper zone as an adjacent temperature (`PlanInputs.t_adj_now`) and the setpoint holds the target.
+    """
+
+    t_low: float  # °C, NaN unknown
+    t_low_sigma: float
+    t_slab: float | None  # floor sensors, else the tracker; None = steady state
+    g_now: float | None  # measured loop opening 0..1 (incl. the always-open share)
+    setpoint_now: float | None
+    target: float
+    band_below: float
+    band_above: float
+    floor: float
+    sp_min: float
+    sp_max: float
+    sp_step: float
+    deltas: tuple[float, ...]  # candidate setpoints relative to the target
+    block_h: float
+    min_interval_s: int
+    max_writes_day: int
+    switch_cost: float  # reference kWh (× p_ref) per setpoint change
+    joint: bool
+    last_write_ts: int | None = None
+    writes_24h: tuple[int, ...] = ()  # times of the setpoint writes in the last 24 h
+    prev_setpoints: tuple[tuple[int, float], ...] = ()  # (slot_start, setpoint) of the last plan
+
+
+@dataclass(frozen=True, slots=True)
 class PlanInputs:
     """Immutable snapshot handed to the executor."""
 
@@ -364,6 +428,7 @@ class PlanInputs:
     # v0.3: extra kW per slot (from the current one) that only the tariff peak forecast adds, e.g. the
     # hot-water cycles likely in that slot beyond their expected share
     peak_extra_kw: tuple[float, ...] = ()
+    lower: LowerZoneInputs | None = None  # v0.4: None = single zone (v0.3)
 
 
 @dataclass(frozen=True, slots=True)
@@ -386,6 +451,26 @@ class PlannedBlock:
     quiet: bool
     hw: bool
     reason: Reason
+    setpoint_low: float | None = None  # v0.4: lower-zone setpoint in force during the block
+    t_low_end: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LowerPlan:
+    """v0.4: the lower zone's part of a plan."""
+
+    setpoint: float  # requested setpoint now
+    reason: Reason
+    joint: bool  # False: adjacent-zone fallback (holds the target)
+    blocks: tuple[tuple[int, int, float], ...]  # (start, end, setpoint)
+    trajectory: tuple[tuple[int, float], ...]  # (slot_end, T_low)
+    slab: tuple[tuple[int, float], ...]  # (slot_end, T_slab)
+    kwh_heat_24h: float  # heat into the slab over the first 24 h
+    degree_hours_below: float
+    target: float
+    t_low: float
+    t_slab: float
+    values: dict[str, float] | None = None  # explanation placeholders
 
 
 @dataclass(frozen=True, slots=True)
@@ -414,6 +499,7 @@ class PlanResult:
     solve_ms: float
     truncated: bool
     warnings: tuple[str, ...]
+    lower: LowerPlan | None = None  # v0.4
 
 
 @dataclass(frozen=True, slots=True)

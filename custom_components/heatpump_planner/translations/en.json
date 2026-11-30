@@ -1020,7 +1020,12 @@
           "user_override": "Manual override",
           "release_fallback": "Released to fallback",
           "robustness_bump": "Extra margin for a colder case",
-          "solver_fallback": "Planner fell back to rules"
+          "solver_fallback": "Planner fell back to rules",
+          "charge_slab_cheap": "Charging the slab (cheap)",
+          "coast_slab_expensive": "Slab coasting (expensive)",
+          "hold_low_target": "Holding the downstairs target",
+          "low_floor_protect": "Protecting the downstairs minimum",
+          "low_adjacent": "Downstairs not learned yet (adjacent zone)"
         }
       },
       "requested_offset": {

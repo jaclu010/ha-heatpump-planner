@@ -85,6 +85,21 @@ PLAN = t.PlanResult(
     baseline_cost_24h=7.5, degree_hours_below=0.0, heater_kwh=0.0, min_dm=None, caps={"day": 4.2},
     solves=1, solve_ms=120.5, truncated=False, warnings=(),
 )  # fmt: skip
+LOWER_P = t.LowerZoneParams(
+    k_w=0.5, k_f=1.0, c_slab=4.5, c_room=1.5, ua=0.08, k_c=0.15, gain=0.3, g_min=0.125, band=0.5,
+    identified=True, trust=t.TrustLevel.LOW, rmse=0.2, skill=0.3,
+)  # fmt: skip
+LOWER_IN = t.LowerZoneInputs(
+    t_low=20.8, t_low_sigma=0.1, t_slab=None, g_now=0.4, setpoint_now=20.0, target=20.0, band_below=0.8,
+    band_above=0.8, floor=18.5, sp_min=18.0, sp_max=23.0, sp_step=0.5, deltas=(-0.5, 0.0, 0.5), block_h=2.0,
+    min_interval_s=3600, max_writes_day=12, switch_cost=0.05, joint=True, last_write_ts=None,
+    writes_24h=(1_763_000_000,), prev_setpoints=((1_763_078_400, 20.5),),
+)  # fmt: skip
+LOWER_PLAN = t.LowerPlan(
+    setpoint=20.5, reason=t.Reason.CHARGE_SLAB_CHEAP, joint=True, blocks=((1_763_078_400, 1_763_085_600, 20.5),),
+    trajectory=((1_763_079_300, 20.8),), slab=((1_763_079_300, 24.1),), kwh_heat_24h=30.2,
+    degree_hours_below=0.0, target=20.0, t_low=20.8, t_slab=24.0, values={"price": 1.2},
+)  # fmt: skip
 LIMITS = t.WriteLimits(
     min_interval_s=1800, emergency_interval_s=600, up_per_write=1, down_per_write=2, daily_budget=24,
     startup_grace_s=300, external_hold_s=3600, user_hold_s=10800,
@@ -125,6 +140,9 @@ SAMPLES: dict[type, Any] = {
     t.PlannedBlock: BLOCK,
     t.PlanResult: PLAN,
     t.WriteLimits: LIMITS,
+    t.LowerZoneParams: LOWER_P,
+    t.LowerZoneInputs: LOWER_IN,
+    t.LowerPlan: LOWER_PLAN,
     t.GuardInputs: t.GuardInputs(
         now=1,
         mode=t.Mode.LIVE,
@@ -286,3 +304,24 @@ def test_numpy_inside_dataclass_and_scalars() -> None:
 def test_unsupported_type_raises() -> None:
     with pytest.raises(TypeError):
         dump(object())
+
+
+def test_v03_data_loads_with_v04_defaults() -> None:
+    """Stored v0.3 model and plan (no lower-zone fields) load; the new fields take their defaults."""
+    model = dump(FIT)
+    plan = dump(PLAN)
+    assert "lower" in model and "lower" in plan
+    del model["lower"], plan["lower"]
+    for b in plan["blocks"]:
+        del b["setpoint_low"], b["t_low_end"]
+    assert load(t.ModelFit, model).lower is None
+    loaded = load(t.PlanResult, plan)
+    assert loaded.lower is None and loaded.blocks[0].setpoint_low is None
+
+
+def test_v04_model_and_plan_round_trip() -> None:
+    fit = dataclasses.replace(FIT, lower=LOWER_P)
+    assert load(t.ModelFit, json.loads(json.dumps(dump(fit)))).lower == LOWER_P
+    plan = dataclasses.replace(PLAN, lower=LOWER_PLAN)
+    back = load(t.PlanResult, json.loads(json.dumps(dump(plan))))
+    assert back.lower == LOWER_PLAN

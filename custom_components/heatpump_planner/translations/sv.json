@@ -1020,7 +1020,12 @@
           "user_override": "Manuell överstyrning",
           "release_fallback": "Släppt till reservvärde",
           "robustness_bump": "Extra marginal för kallare fall",
-          "solver_fallback": "Planeraren föll tillbaka på regler"
+          "solver_fallback": "Planeraren föll tillbaka på regler",
+          "charge_slab_cheap": "Laddar plattan (billigt)",
+          "coast_slab_expensive": "Plattan vilar (dyrt)",
+          "hold_low_target": "Håller målet nere",
+          "low_floor_protect": "Skyddar lägsta temperatur nere",
+          "low_adjacent": "Undervåningen ännu ej inlärd (grannzon)"
         }
       },
       "requested_offset": {
