@@ -14,6 +14,9 @@ money, and when it has no information it never lowers the offset.
 - **Shadow first:** a new planner starts in *shadow* mode. It plans and shows what it *would* write, but makes no
   state-changing calls at all. Going live is your decision.
 - **Explains itself:** every decision has a reason and a sentence of explanation.
+- **Two zones (optional, v0.4):** a floor heating in a concrete slab on the same supply (e.g. downstairs) is
+  modelled too, and its room-thermostat setpoint can become a second, slow output: charge the slab when
+  electricity is cheap, let it coast through expensive hours. Shadow by default.
 
 Requires Home Assistant **2026.10** or newer.
 
@@ -25,6 +28,7 @@ Requires Home Assistant **2026.10** or newer.
 - [Price sources and the price model](#price-sources-and-the-price-model)
 - [Weather](#weather)
 - [From shadow to live](#from-shadow-to-live)
+- [Two zones: floor heating downstairs](#two-zones-floor-heating-downstairs)
 - [Migrating from nibepi price or indoor control](#migrating-from-nibepi-price-or-indoor-control)
 - [Heartbeat lease and the Node-RED revert flow](#heartbeat-lease-and-the-node-red-revert-flow)
 - [Entities](#entities)
@@ -224,6 +228,67 @@ Further protection:
   Settings → Restart). A restart the Supervisor makes on its own, such as during an update, counts as a stop.
   Without the lease a restart releases like a stop.
 
+## Two zones: floor heating downstairs
+
+Many houses feed two zones from the heat pump's single supply: radiators upstairs and a floor heating cast in a
+concrete slab downstairs, whose room thermostats open and close the loops locally. Without a lower zone the
+planner models one zone and sees the other floor only as a neighbouring temperature, so it under-estimates the
+pump's electricity, does not know that a higher offset also heats the slab, and cannot use the slab, the best
+heat store in the house.
+
+With a lower zone (options → **Golvvärme / undre zon** / *Floor heating / lower zone*) the planner:
+
+- **models both zones** on the shared supply: the radiator zone as before, and the slab (a slab node heated by the
+  water while the loops are open, a room node it heats, losses to outdoor and coupling to upstairs). The slab's
+  heat runs through the same COP model, so higher supply temperatures cost what they cost. The loop opening is
+  either measured (loop heat status or the controller's PI output) or the thermostats are modelled around their
+  setpoint;
+- **learns the lower zone** in the nightly fit once there are about three days of lower-zone data. It needs the
+  heat pump's power input: the room temperatures alone cannot tell how much heat goes into the slab (a thermostat
+  holds the room at its setpoint whatever the load), the power splits it between radiators and slab. Until the
+  lower zone is identified and validated it is planned as a neighbouring zone, exactly as before, and the
+  setpoint holds the target (reason *Undervåningen ännu ej inlärd*);
+- **plans the setpoint** (when the floor-heating control is live): per two-hour block it picks a setpoint around
+  the lower comfort target (−1 … +2 °C once the lower model is trusted, narrower before) together with the curve
+  offset, accounting for prices, the COP at the supply temperature, power-tariff peaks, comfort in both zones,
+  and the upstairs side effect of a higher offset. On average downstairs stays at its target: the planner moves
+  heat in time, it does not cool the floor to save money.
+
+The local thermostat controller keeps regulating the loops in every mode; the planner only shifts setpoints.
+The setpoint is never below the lower floor protection (lower comfort target − 1.5 °C), changes at most every
+*minimum time between setpoint changes* (60 min) and at most *setpoint changes per day* (12) times, waits after a
+change by someone else (the same pause times as the offset), and on leaving live, or when Home Assistant stops
+(not on a restart), goes back to the fallback setpoint (default: the lower comfort target) if it still holds the
+planner's value.
+
+**Setting it up**
+
+1. *Lower-zone room sensors*: one to four temperature sensors downstairs, e.g. the heat pump's own wired room
+   sensor. A second page sets per-sensor offset, weight and stale time, as for the indoor sensors.
+2. Optional *floor temperature sensors* and *loop states* (per loop a heat-status binary sensor or switch, or the
+   controller's PI output in %). Without loop states the thermostats are modelled. *Always-open loops* is the share
+   of loops without a thermostat (e.g. 12.5 % for one of eight loops).
+3. *Setpoint outputs*: `number`, `input_number` or `climate` entities; the same setpoint goes to all of them
+   (`climate.set_temperature` for climate entities). **Start with a placeholder `input_number`** (e.g. 15–25 °C,
+   step 0.5) so nothing reaches the real thermostats while you watch the plan.
+4. Set **Komfortmål nere** (*Comfort target downstairs*, starts at the upper comfort target) to the temperature the
+   thermostats hold today; the learning uses it (or the room's daily median) as the setpoint where none was
+   written.
+
+**Mapping a floor-heating controller.** Controllers with a Modbus interface (for example an LK ICS.2) expose per
+room the room temperature, the floor temperature, a writable setpoint, the heat status and the PI output. Read them
+with Home Assistant's Modbus integration (or the vendor's integration): the room temperatures are lower-zone room
+sensors, the floor temperatures floor sensors, the heat status (binary) or PI output (%) the loop states, and the
+writable setpoints become `number` entities (Modbus `number`/template number) or `climate` entities (Modbus climate)
+listed as setpoint outputs. All rooms get the same setpoint; per-room offsets belong in the controller.
+
+**Shadow first.** The **Golvvärmestyrning** select (*Floor-heating control*) is *shadow* by default and is
+independent of the main mode: in shadow the offsets are planned with the setpoint that is in force, and the
+setpoint plan is only a preview (sensor **Golvvärme: önskat börvärde**, attributes `plan`, `reason`,
+`explanation`, `would_write`). *Live* writes only while the planner itself is live. Watch a few days of shadow
+plans and the **Uppskattad temperatur nere** sensor before switching to live, and switch the setpoint outputs from
+the placeholder to the real entities only then.
+
 ## Migrating from nibepi price or indoor control
 
 If nibepi (Node-RED for NIBE pumps) controls your curve offset today:
@@ -340,7 +405,7 @@ All entities belong to one device per planner. "(diag)" marks diagnostic entitie
 
 | Entity | State | Notable attributes |
 |---|---|---|
-| Status | `off`, `shadow_mpc`, `shadow_rule`, `live_mpc`, `live_rule`, `hold`, `idle`, `override`, `lockout`, `stalled` | `tier`, `trust`, `authority`, `guard_reason`, `would_write`, `health`, `last_records`, `warnings` |
+| Status | `off`, `shadow_mpc`, `shadow_rule`, `live_mpc`, `live_rule`, `hold`, `idle`, `override`, `lockout`, `stalled` | `tier`, `trust`, `authority`, `guard_reason`, `would_write`, `health`, `last_records`, `warnings`, `lower` (with a lower zone: health, identified, trust, joint, mode, reason) |
 | Requested offset | the offset the planner wants now | `base_offset`, `neutral`, `observed_offset`, `next_change`, `plan`, `trajectory` |
 | Reason | why (e.g. `preheat_cheap`, `coast_expensive`, `quiet_night`, `floor_protect`; `base_clamped_low` / `base_clamped_high` when the plain curve would need an offset outside your offset range, so the planner holds the limit) | `explanation` |
 | Indoor estimate | estimated indoor °C | `sigma`, `d`, `sensors` |
@@ -356,6 +421,8 @@ All entities belong to one device per planner. "(diag)" marks diagnostic entitie
 | Month peak, day / night | the month's peak level per tariff group, kW (only with the power tariff) | `peaks`, `rate`, `planned_peak`, `cap_used`, `rejected` (intervals not counted: `gap` or `limit`) |
 | Next hot-water boost | time (only with hot water) | `blocks`, `last_boost`, `skipped_reason` |
 | Last write (diag), Heartbeat (diag) | times | `value`, `reason`, `writes_24h` |
+| Floor heating: desired setpoint (only with a lower zone) | the planned lower-zone setpoint now | `reason` (`charge_slab_cheap`, `coast_slab_expensive`, `low_shift`, `hold_low_target`, `low_floor_protect`, `low_adjacent`), `explanation`, `mode`, `effective_mode`, `guard_reason`, `would_write`, `current`, `target`, `last_write`, `hold_until`, `writes_24h`, `joint`, `identified`, `trust`, `heat_kwh_24h`, `plan` |
+| Estimated temperature downstairs (only with a lower zone) | lower-zone room °C | `sigma`, `slab`, `loop_opening`, `sensors`, `trajectory` |
 
 Large attributes (`plan`, `trajectory`, `prices`, `health`, `last_records`, `blocks`, `events`, `history`, `peaks`,
 `would_boost`, `best_rejected`, `pattern`) are not stored in the recorder.
@@ -389,6 +456,8 @@ temperature per quarter hour. Both work with apexcharts-card, or use the `get_pl
 | Night setback, Night floor | 0–4 °C, 10–24 °C |
 | Quiet night start / end on workdays / end on weekends (time) | start 18:00–23:59, end 00:00–12:00 |
 | Hot-water boosting (switch) | only when a hot-water output is set |
+| Floor-heating control (select) | off / shadow / live, only with a lower zone (default shadow; live needs the planner live) |
+| Comfort target downstairs | 15–25 °C, only with a lower zone |
 | Power tariff (switch, config) | only when the power tariff is configured |
 
 The night setback never takes the target below the night floor. Flexibility never touches the minimum temperature.
@@ -428,6 +497,7 @@ All actions take an optional `config_entry_id`, which is needed only when you ha
 | Comfort, advanced | Comfort band, morning ramp, early quiet night (e.g. a night-mode boolean, from a time on), a workday sensor (holidays count as weekends) and the summer-idle temperature. |
 | Power tariff | A monthly charge per kW of peak power: a property meter (power or energy), a 60 or 15 min interval, and day/night groups. Each group has a rate (or rate sensor), a window, weekdays, months, the number of peaks averaged, one peak per day, and a weight. Optional summer months with their own day/night rates, and the meter's physical limit (default 17.3 kW; intervals above it are data errors). The planner avoids new peaks when that is cheaper than the extra energy. |
 | Hot water | Pre-charge hot water in cheap hours before the expected draws through a select (e.g. a one-time increase) or a switch, with limits (per day, gap, minimum net gain, not at night, not in the day tariff window), and the tank: volume, the pump's normal start/stop temperatures, the boost stop temperature and the big-draw threshold. Off by default: see the Hot-water plan sensor first. |
+| Floor heating / lower zone | Lower-zone room sensors (then a page with their offset, weight and stale time), floor sensors, loop states, always-open loops, setpoint outputs, setpoint range (18–23 °C) and step (0.5 °C), minimum time between changes (60 min), changes per day (12), fallback setpoint, comfort band below/above the lower target (0.8/0.8 °C). See [Two zones](#two-zones-floor-heating-downstairs). |
 | Learning | Learn-from date, nightly fit time, starting time constant. Shows the regime breaks. |
 | Safety | Heartbeat lease (MQTT topic or helper) and the degree-minute margin. |
 | Advanced | Horizon, decision block length, switching cost, cold-case check, stale thresholds per input. |

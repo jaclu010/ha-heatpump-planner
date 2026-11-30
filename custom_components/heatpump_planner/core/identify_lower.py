@@ -25,6 +25,7 @@ from .types import HOUR_S, ElecParams, LowerZoneParams, TrustLevel
 
 GAP_S = 1800  # a gap longer than this restarts the slab observer
 VALID_WINDOW_ROWS = 96
+SP_SHIFTS = (0.0, -0.2, -0.4, -0.6)  # K added to the median-derived setpoint (unknown setpoint only)
 HEAT_WINDOW_ROWS = 4  # 1 h: the offset steps separate the radiators' heat from the slab's
 
 
@@ -143,15 +144,23 @@ def fit_lower(
     report["kappa"] = kappa
     base = replace(prior, ua=ua, gain=gain)
     best = None
-    for f in LOWER_FIT_GRID:
-        cand = replace(base, k_w=prior.k_w * f)
-        rmse, _ = _free_run(bins, d, train, cand)
-        if math.isfinite(rmse) and (best is None or rmse < best[0]):
-            best = (rmse, cand)
+    # without a recorded setpoint the room's daily median stands in for it; an on/off thermostat on a slab
+    # overshoots, so the median sits a few tenths above the setpoint: search that shift with k_w
+    shifts = SP_SHIFTS if sp_default is None and not np.isfinite(_col(bins, "sp_low")).any() else (0.0,)
+    for shift in shifts:
+        d_s = {**d, "sp": d["sp"] + shift} if shift else d
+        if shift:
+            d_s["g"] = _opening(_col(bins, "g_low"), d_s["sp"], d["t_low"], prior)
+        for f in LOWER_FIT_GRID:
+            cand = replace(base, k_w=prior.k_w * f)
+            rmse, _ = _free_run(bins, d_s, train, cand)
+            if math.isfinite(rmse) and (best is None or rmse < best[0]):
+                best = (rmse, cand, d_s, shift)
     if best is None:
         reasons.append("lower_few_rows")
         return replace(prior, identified=False, trust=TrustLevel.NONE), report
-    fit = best[1]
+    _, fit, d, shift = best
+    report["sp_shift"] = shift
     rmse, skill = _free_run(bins, d, ok & holdout, fit)
     heat_err = _heat_error(bins, d, heat, ok & holdout, fit, kappa)
     report.update({"rmse": rmse, "skill": skill, "heat_err": heat_err,

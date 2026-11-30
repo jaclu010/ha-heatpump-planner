@@ -212,3 +212,19 @@ def test_step_exact_crossing_with_per_plan_adjacent_and_capacity() -> None:
         one, _, _ = step_exact(T[i : i + 1], -5.0, ts[i : i + 1], 0.0, 0.0, float(adj[i]), 0.0, float(cap[i]),
                                0.0, house, 0.25)  # fmt: skip
         assert t1[i] == pytest.approx(float(one[0]), abs=1e-12)
+
+
+def test_fit_without_recorded_setpoint_uses_the_room_median(run10) -> None:
+    """No setpoint history (shadow, placeholder output): the room's daily median stands in for it."""
+    from custom_components.heatpump_planner.core.identify_lower import room_setpoint
+
+    b = run10.bins
+    sp = room_setpoint(b.t, b.cols["t_low"])
+    assert np.median(sp - TRUTH.sp) == pytest.approx(
+        0.35, abs=0.15
+    )  # the slab overshoots the on/off thermostat
+    p, rep = fit_lower(b, b.cols["t_in"], b.cols["ts_calc"], PRIOR, None, ELEC_T)
+    assert p.identified and rep["kappa"] == pytest.approx(TRUTH.k_em, rel=0.1)
+    assert rep["sp_shift"] < 0  # the fit finds the setpoint below the median
+    q = heat_estimate(b, b.cols["t_in"], b.cols["ts_calc"], p, None)
+    assert np.nanmean(q) == pytest.approx(run10.q_low.mean(), rel=0.15)

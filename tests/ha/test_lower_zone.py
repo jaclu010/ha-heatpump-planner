@@ -277,3 +277,22 @@ async def test_options_lower_zone_steps(
         assert e.options["lower_sp_min"] == 18.0 and e.options["lower_min_interval_min"] == 60
         assert "indoor_adjust" not in e.options
         await hass.config_entries.async_unload(e.entry_id)
+
+
+def test_new_options_have_defaults() -> None:
+    """Every v0.4 option that is not an entity list has a default; the setpoint fallback defaults to the target."""
+    from custom_components.heatpump_planner import const
+
+    keys = {
+        v
+        for k, v in vars(const).items()
+        if k.startswith("CONF_LOWER_") or k in ("CONF_LOOP_ENTITIES", "CONF_FLOOR_ENTITIES")
+    }
+    lists = {const.CONF_LOWER_ENTITIES, const.CONF_LOWER_SETPOINT_ENTITIES, const.CONF_LOOP_ENTITIES,
+             const.CONF_FLOOR_ENTITIES}  # fmt: skip
+    assert keys - lists <= set(const.OPTION_DEFAULTS)
+    assert const.OPTION_DEFAULTS[const.CONF_LOWER_FALLBACK_SP] is None
+    d = const.OPTION_DEFAULTS
+    assert (d["lower_sp_min"], d["lower_sp_max"], d["lower_sp_step"]) == (18.0, 23.0, 0.5)
+    assert (d["lower_min_interval_min"], d["lower_max_writes_day"]) == (60, 12)
+    assert (d["lower_band_below"], d["lower_band_above"]) == (0.8, 0.8)
