@@ -157,3 +157,19 @@ def test_meter_readings_across_a_gap_give_no_power() -> None:
     pipe15 = _Pipeline({"interval_min": 15}, BinAccumulator(), TrainingBuffer(), {}, None)
     pipe15._meter_power(0, 1.0)
     assert pipe15._meter_power(1300, 1.5) is None  # > 15 + 5 min
+
+
+async def test_hw_temp_column(hass: HomeAssistant, freezer: Any) -> None:
+    """v0.3: the tank load sensor becomes the `hw_temp` bin column (the hot-water model learns from it)."""
+    freezer.move_to(START)
+    hass.states.async_set("sensor.bt7", "48.0", {"unit_of_measurement": "°C"})
+    acc, buf = BinAccumulator(), TrainingBuffer()
+    sampler = InputSampler(hass, {"hw_temp_entity": "sensor.bt7"}, acc, buf, lambda *a: None)
+    unsub = sampler.async_start()
+    freezer.move_to(START + timedelta(minutes=5))
+    hass.states.async_set("sensor.bt7", "18.0", {"unit_of_measurement": "°C"})
+    await hass.async_block_till_done()
+    freezer.move_to(START + timedelta(minutes=30))
+    rows = sampler.close(int(dt_util.utcnow().timestamp()))
+    unsub()
+    assert rows[0]["hw_temp"] == pytest.approx((48.0 * 5 + 18.0 * 10) / 15)

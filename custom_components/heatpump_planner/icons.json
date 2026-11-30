@@ -40,6 +40,7 @@
       "pump_energy_month": { "default": "mdi:heat-pump" },
       "heater_energy_today": { "default": "mdi:water-boiler-alert" },
       "heater_energy_month": { "default": "mdi:water-boiler-alert" },
+      "hot_water_plan": { "default": "mdi:water-thermometer" },
       "model_confidence": { "default": "mdi:brain" },
       "month_peak_day": { "default": "mdi:transmission-tower-export" },
       "month_peak_night": { "default": "mdi:transmission-tower-export" },

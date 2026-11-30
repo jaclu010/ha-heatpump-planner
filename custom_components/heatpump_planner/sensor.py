@@ -20,6 +20,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_HW_ACTIVE_ENTITY,
     CONF_HW_OUTPUT_ENTITY,
     CONF_NORDPOOL_CURRENCY,
     CONF_POWER_ENTITY,
@@ -483,6 +484,19 @@ HOT_WATER_SENSOR = PlannerSensorDescription(
 )
 
 
+def _next_precharge(s: PlannerState, c: PlannerCoordinator) -> datetime | None:
+    boosts = s.hw_report.get("would_boost") or []
+    return dt_util.parse_datetime(boosts[0]["start"]) if boosts else None
+
+
+HOT_WATER_PLAN_SENSOR = PlannerSensorDescription(
+    key="hot_water_plan",
+    device_class=SensorDeviceClass.TIMESTAMP,
+    value=_next_precharge,
+    attrs=lambda s, c: dict(s.hw_report),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: HeatpumpPlannerConfigEntry,
@@ -497,6 +511,8 @@ async def async_setup_entry(
         entities += [MonthPeakSensor(coordinator, g) for g in rt.tariff.spec.groups]
     if rt.options.get(CONF_HW_OUTPUT_ENTITY):
         entities.append(PlannerSensor(coordinator, HOT_WATER_SENSOR))
+    if rt.options.get(CONF_HW_ACTIVE_ENTITY):
+        entities.append(PlannerSensor(coordinator, HOT_WATER_PLAN_SENSOR))
     async_add_entities(entities)
 
 
@@ -509,7 +525,19 @@ class PlannerSensor(PlannerEntity, SensorEntity):
 
     entity_description: PlannerSensorDescription
     _unrecorded_attributes = frozenset(
-        {"health", "last_records", "plan", "trajectory", "prices", "blocks", "history", "peaks", "shadow"}
+        {
+            "health",
+            "last_records",
+            "plan",
+            "trajectory",
+            "prices",
+            "blocks",
+            "history",
+            "peaks",
+            "would_boost",
+            "best_rejected",
+            "pattern",
+        }
     )
 
     def __init__(self, coordinator: PlannerCoordinator, description: PlannerSensorDescription) -> None:

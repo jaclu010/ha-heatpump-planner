@@ -807,7 +807,7 @@
       },
       "hot_water": {
         "title": "Hot water",
-        "description": "Boost hot water at cheap hours. Off by default: an extra cycle may use the immersion heater.",
+        "description": "Plan hot water around the expected draws: it learns when hot water is used and pre-charges the tank in cheap hours when that saves money. Off by default; the \"Hot-water plan\" sensor shows what it would do.",
         "data": {
           "hw_enabled": "Hot-water boosts",
           "hw_output_entity": "Boost control",
@@ -818,14 +818,21 @@
           "hw_min_spread_pct": "Minimum price spread",
           "hw_respect_quiet": "No boosts during quiet night",
           "hw_avoid_tariff_day": "Avoid the day tariff window",
-          "hw_kwh": "Energy per boost"
+          "hw_kwh": "Energy per boost",
+          "hw_tank_l": "Tank volume",
+          "hw_normal_start_c": "Normal start temperature",
+          "hw_normal_stop_c": "Normal stop temperature",
+          "hw_lux_stop_c": "Boost stop temperature",
+          "hw_big_draw_c": "Big draw below"
         },
         "data_description": {
           "hw_enabled": "Run extra hot water at cheap hours.",
           "hw_output_entity": "A select (e.g. one-time increase) or a switch.",
           "hw_start_below_c": "Hot-water temperature.",
-          "hw_min_spread_pct": "Percent of the reference price.",
-          "hw_kwh": "Starting estimate."
+          "hw_min_spread_pct": "Minimum net gain, as a percentage of the reference price per kWh of the boost.",
+          "hw_kwh": "Used only until the draw pattern is learned.",
+          "hw_lux_stop_c": "The temperature a one-time boost heats to (e.g. Lux).",
+          "hw_big_draw_c": "A big draw (bath, several showers) when the tank sensor falls below this."
         }
       },
       "hw_boost_option": {
@@ -1077,6 +1084,9 @@
       },
       "heater_energy_month": {
         "name": "Immersion heater this month"
+      },
+      "hot_water_plan": {
+        "name": "Hot-water plan"
       }
     },
     "binary_sensor": {

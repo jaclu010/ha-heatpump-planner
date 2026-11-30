@@ -34,6 +34,7 @@ from .const import (
     OPTION_DEFAULTS,
 )
 from .core import defaults as d
+from .core.hwmodel import MIN_DAYS
 from .core.types import Health, HwBlock, Mode
 from .writer import now_ts
 
@@ -266,3 +267,88 @@ class HotWaterExecutor:
         self.done_block = data.get("done_block")
         self.skipped_reason = data.get("skipped_reason")
         self.log = deque((list(e) for e in data.get("log") or []), maxlen=_LOG)
+
+
+# --- v0.3 hot-water plan report ---------------------------------------------------------------------------------
+
+_TEXT = {
+    "en": {
+        "learning": "Learning the hot-water pattern (needs {days} days with the hot-water input).",
+        "boost": "Pre-charge at {at}: {kwh:.2f} kWh for {cost:.2f}, saves {avoided:.2f} later; net {value:+.2f}.",
+        "none": "No pre-charge pays off in the next 24 h (best: {at}, net {value:+.2f}).",
+        "nothing": "No pre-charge candidate in the next 24 h.",
+        "off": "Hot-water planning is off; this is what it would do.",
+        "shadow": "Shadow mode: nothing is switched.",
+    },
+    "sv": {
+        "learning": "Lär sig varmvattenmönstret (behöver {days} dagar med varmvattengivaren).",
+        "boost": "Förladdning {at}: {kwh:.2f} kWh för {cost:.2f}, sparar {avoided:.2f} senare; netto {value:+.2f}.",
+        "none": "Ingen förladdning lönar sig de närmaste 24 h (bästa: {at}, netto {value:+.2f}).",
+        "nothing": "Ingen möjlig förladdning de närmaste 24 h.",
+        "off": "Varmvattenplaneringen är avstängd; så här skulle den göra.",
+        "shadow": "Skuggläge: inget kopplas om.",
+    },
+}
+
+
+def hw_plan_report(language: str | None, pattern: Any, plan: Any, enabled: bool, mode: Mode,
+                   p_big: tuple[float | None, float | None]) -> dict[str, Any]:  # fmt: skip
+    """JSON-safe report of the hot-water pattern and pre-charge plan; text in Swedish or English."""
+    text = _TEXT["sv" if (language or "").lower().startswith("sv") else "en"]
+
+    def at(ts: int) -> str:
+        return dt_util.as_local(dt_util.utc_from_timestamp(ts)).strftime("%a %H:%M")
+
+    def iso(ts: int | None) -> str | None:
+        return dt_util.utc_from_timestamp(ts).isoformat() if ts else None
+
+    def cand(c: Any) -> dict[str, Any]:
+        out = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in c.as_dict().items()}
+        for k in ("start", "end", "covers_until"):
+            out[k] = iso(out[k])
+        return out
+
+    if pattern is None:
+        return {
+            "status": "learning",
+            "enabled": enabled,
+            "explanation": text["learning"].format(days=MIN_DAYS),
+        }
+    lines = []
+    if not enabled:
+        lines.append(text["off"])
+    elif mode == Mode.SHADOW:
+        lines.append(text["shadow"])
+    chosen = list(plan.chosen) if plan is not None else []
+    for c in chosen:
+        lines.append(text["boost"].format(at=at(c.start), kwh=c.boost_kwh, cost=c.boost_cost,
+                                          avoided=c.avoided_cost + c.heater_cost + c.tariff_value, value=c.value))  # fmt: skip
+    rejected = plan.best_rejected if plan is not None else None
+    if not chosen:
+        lines.append(
+            text["none"].format(at=at(rejected.start), value=rejected.value) if rejected else text["nothing"]
+        )
+    big_hour = max(range(24), key=lambda h: pattern.big_hour[h])
+    return {
+        "status": "ready",
+        "enabled": enabled,
+        "would_boost": [cand(c) for c in chosen],
+        "best_rejected": cand(rejected) if rejected else None,
+        "value_24h": round(sum(c.value for c in chosen), 2),
+        "pattern": {
+            "days": pattern.days,
+            "cycles_per_day": round(pattern.cycles_per_day, 2),
+            "cycle_min": round(pattern.cycle_min, 1),
+            "p_hw_kw": round(pattern.p_hw_kw, 2),
+            "cop": round(pattern.cop, 2),
+            "big_draw_days": list(pattern.big_dates[-10:]),
+            "big_draw_share": round(pattern.big_rate, 2),
+            "big_draw_hour": big_hour,
+            "big_draw_heat_kwh": round(pattern.big_heat_kwh, 2),
+            "p_big_today": round(p_big[0], 2) if p_big[0] is not None else None,
+            "p_big_tomorrow": round(p_big[1], 2) if p_big[1] is not None else None,
+            "standing_loss_k_h": round(pattern.loss_k_h, 3),
+            "last_big_draw": iso(pattern.last_big),
+        },
+        "explanation": " ".join(lines),
+    }

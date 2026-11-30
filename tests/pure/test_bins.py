@@ -26,8 +26,8 @@ def rows_equal(a: list[dict], b: list[dict]) -> bool:
 
 
 def test_columns_contract() -> None:
-    assert len(COLUMNS) == 19 and len(set(COLUMNS)) == 19
-    assert COLUMNS[0] == "t_out" and COLUMNS[-1] == "mode_live"
+    assert len(COLUMNS) == 20 and len(set(COLUMNS)) == 20
+    assert COLUMNS[0] == "t_out" and COLUMNS[-1] == "hw_temp"  # v0.3 appended hw_temp
 
 
 def test_step_hold_time_weighting() -> None:

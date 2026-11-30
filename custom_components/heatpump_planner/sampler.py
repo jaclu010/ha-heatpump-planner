@@ -27,6 +27,7 @@ from .const import (
     CONF_DM_ENTITY,
     CONF_HW_ACTIVE_ENTITY,
     CONF_HW_ACTIVE_STATES,
+    CONF_HW_TEMP_ENTITY,
     CONF_INDOOR_ENTITIES,
     CONF_INDOOR_VALIDITY_ATTRIBUTE,
     CONF_INTERVAL_MIN,
@@ -69,7 +70,7 @@ _LTS_COLS = frozenset(
         "t_adj",
     }
 )
-_TEMP_COLS = frozenset({"t_out", "ts_calc", "ts_meas", "t_adj"})
+_TEMP_COLS = frozenset({"t_out", "ts_calc", "ts_meas", "t_adj", "hw_temp"})
 _INDOOR_RULE = DEFAULT_RULES["indoor"]
 _DEFAULT_DEFROST_STATES = ("on", "defrost", "defrosting")
 
@@ -91,6 +92,7 @@ def _sources(options: Mapping[str, Any]) -> dict[str, list[tuple[str, str]]]:
         (CONF_MAX_FREQ_ENTITY, "max_freq", "plain"),
         (CONF_DM_ENTITY, "dm", "plain"),
         (CONF_HW_ACTIVE_ENTITY, "hw", "hw"),
+        (CONF_HW_TEMP_ENTITY, "hw_temp", "temp"),
         (CONF_VENTILATION_ENTITY, "vent_ok", "vent"),
         (CONF_DEFROST_ENTITY, "vent_ok", "defrost"),
     )

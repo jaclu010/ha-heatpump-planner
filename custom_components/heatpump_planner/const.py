@@ -189,6 +189,11 @@ CONF_HW_MIN_SPREAD_PCT: Final = "hw_min_spread_pct"
 CONF_HW_RESPECT_QUIET: Final = "hw_respect_quiet"
 CONF_HW_AVOID_TARIFF_DAY: Final = "hw_avoid_tariff_day"
 CONF_HW_KWH: Final = "hw_kwh"
+CONF_HW_TANK_L: Final = "hw_tank_l"
+CONF_HW_NORMAL_START_C: Final = "hw_normal_start_c"
+CONF_HW_NORMAL_STOP_C: Final = "hw_normal_stop_c"
+CONF_HW_LUX_STOP_C: Final = "hw_lux_stop_c"
+CONF_HW_BIG_DRAW_C: Final = "hw_big_draw_c"
 
 # --- Options: learning --------------------------------------------------------------------------------------
 CONF_TRAINING_SINCE: Final = "training_since"
@@ -355,6 +360,11 @@ OPTION_DEFAULTS: Final[dict[str, Any]] = {
     CONF_HW_RESPECT_QUIET: True,
     CONF_HW_AVOID_TARIFF_DAY: True,
     CONF_HW_KWH: d.HW_KWH,
+    CONF_HW_TANK_L: d.HW_TANK_L,
+    CONF_HW_NORMAL_START_C: d.HW_NORMAL_START_C,
+    CONF_HW_NORMAL_STOP_C: d.HW_NORMAL_STOP_C,
+    CONF_HW_LUX_STOP_C: d.HW_LUX_STOP_C,
+    CONF_HW_BIG_DRAW_C: d.HW_BIG_DRAW_C,
     CONF_FIT_HOUR: _hms(d.FIT_TIME_MIN),
     CONF_PRIOR_TAU_H: d.PRIOR_TAU_H,
     CONF_LEASE_ENABLED: False,

@@ -44,16 +44,22 @@ from .const import (
     CONF_FINE_ZONE_H,
     CONF_GRID_FEE_ENTITY_INCLUDES_TAX,
     CONF_HORIZON_H,
+    CONF_HW_ACTIVE_ENTITY,
     CONF_HW_AVOID_TARIFF_DAY,
+    CONF_HW_BIG_DRAW_C,
     CONF_HW_DURATION_MIN,
     CONF_HW_ENABLED,
     CONF_HW_KWH,
+    CONF_HW_LUX_STOP_C,
     CONF_HW_MAX_PER_DAY,
     CONF_HW_MIN_GAP_H,
     CONF_HW_MIN_SPREAD_PCT,
+    CONF_HW_NORMAL_START_C,
+    CONF_HW_NORMAL_STOP_C,
     CONF_HW_OUTPUT_ENTITY,
     CONF_HW_RESPECT_QUIET,
     CONF_HW_START_BELOW_C,
+    CONF_HW_TANK_L,
     CONF_HW_TEMP_ENTITY,
     CONF_INDOOR_ENTITIES,
     CONF_INDOOR_STALE_H,
@@ -96,6 +102,18 @@ from .core.economics import EconomicsLedger, shares
 from .core.estimator import StepDrivers
 from .core.guard import decide_write
 from .core.hotwater import HwSettings, plan_boosts
+from .core.hwmodel import (
+    HwPattern,
+    HwPlan,
+    HwPlanSettings,
+    HwTank,
+    big_draw_probability,
+    learn_pattern,
+    peak_extra_kw,
+    plan_precharge,
+    share_reduction,
+    tank_kwh_per_k,
+)
 from .core.nowcast import ForecastErrorStats, NowcastState, correct, lead_margins
 from .core.planner import plan
 from .core.price_model import (
@@ -136,6 +154,7 @@ from .core.types import (
     WriteLimits,
 )
 from .core.weather_parse import extend_persistence
+from .hotwater_ha import hw_plan_report
 from .inputs import InputSnapshot, indoor_adjust_for
 from .providers.price_chain import price_model_from_options, price_options_digest
 from .storage import SAVE_DELAY_S
@@ -207,6 +226,7 @@ class PlannerState:
     settings: dict[str, Any] = field(default_factory=dict)
     regime_breaks: tuple[tuple[int, str, str], ...] = ()
     economics: dict[str, Any] = field(default_factory=dict)  # today / month / days / peaks (v0.3)
+    hw_report: dict[str, Any] = field(default_factory=dict)  # hot-water pattern and pre-charge plan (v0.3)
 
 
 RESTART_CALL_WINDOW_S = 600  # a homeassistant.restart call this recent makes the stop a restart
@@ -285,6 +305,13 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self._idle_written = False
         self._ts_min_since: int | None = None
         self._hw_planned: tuple[int, int] | None = None  # (hour, known_until) of the last boost selection
+        hw_stored = stored.get("hw") or {}
+        self.hw_pattern: HwPattern | None = HwPattern.from_dict(hw_stored["pattern"]) if hw_stored.get(
+            "pattern") else None  # fmt: skip
+        self._hw_learned: int | None = None  # hour of the last pattern learning
+        self.hw_plan: HwPlan | None = None  # last pre-charge plan (also computed in shadow / disabled)
+        self._hw_plan_slot0: int | None = None
+        self.hw_report: dict[str, Any] = {}
         self._fc_hour: int | None = None
         self._grid_hour: int | None = None
         self._short_since: int | None = None
@@ -465,7 +492,11 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             },
             "learner": rt.learner.as_dict(),
             "tariff": rt.tariff.as_dict(),
-            "hw": {**rt.hw.as_dict(), "blocks": serialize.dump(list(self.hw_blocks))},
+            "hw": {
+                **rt.hw.as_dict(),
+                "blocks": serialize.dump(list(self.hw_blocks)),
+                "pattern": self.hw_pattern.as_dict() if self.hw_pattern else None,
+            },
             "price_history": self.price_history.to_dict(),
             "nowcast": {"night_bias": self.nowcast.night_bias, "night_bias_ts": self.nowcast.night_bias_ts},
             "forecast_err": self.fc_err.to_dict(),
@@ -868,7 +899,9 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             tariff = rt.tariff.context(slot_starts, now)
         known = [v for v, est in zip(prices.total, prices.estimated, strict=True) if not est]
         ref = p_ref(self.price_history, now, known)
-        self._plan_hw(now, prices, comfort, tariff, ref)
+        self._learn_hw(now)
+        self._plan_hw(now, prices, comfort, tariff, ref, snap, ts_now)
+        hw_share = self._hw_share(slot_starts, model)
         sim_rmse = model.metrics.rmse_dz if model.metrics is not None else 0.0
         prev, prev_bases = (), ()
         if self.last_plan is not None and self.last_plan.tier == ControlTier.MPC:
@@ -890,8 +923,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             hw_now=snap.hw_active is True,
             t_adj_now=snap.adjacent.value if snap.adjacent.health == Health.OK else None,
             prices=prices, weather=weather, comfort=comfort, model=model, settings=settings,
-            hw_share=tuple(model.hw_profile[local_parts(s, tz)[0] // 60] for s in slot_starts),
-            hw_blocks=self.hw_blocks, tariff=tariff,
+            hw_share=hw_share, hw_blocks=self.hw_blocks, tariff=tariff,
+            peak_extra_kw=peak_extra_kw(self.hw_pattern, slot_starts, tz, hw_share) if tariff else (),
             lead_margin=lead_margins(n, self.fc_err.sigma, sim_rmse if math.isfinite(sim_rmse) else 0.0),
             p_ref=ref, prev_plan_offsets=prev, caps_hint=caps_hint or None, prev_plan_bases=prev_bases,
         )  # fmt: skip
@@ -911,18 +944,98 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         d_used = min(d_fit + d.EST_D_CLIP, max(d_fit - d.EST_D_CLIP, d_est))
         return replace(model, house=replace(model.house, d=d_used))
 
-    def _plan_hw(self, now: int, prices: PriceSeries, comfort: ComfortSchedule, tariff: TariffContext | None,
-                 ref: float) -> None:  # fmt: skip
-        """Select hot-water boosts at most once per hour and whenever the known prices change."""
+    def _hw_tank(self) -> HwTank:
         o = self.options
-        if not o.get(CONF_HW_ENABLED) or not o.get(CONF_HW_OUTPUT_ENTITY):
-            self.hw_blocks = ()
+        return HwTank(
+            kwh_per_k=tank_kwh_per_k(float(o[CONF_HW_TANK_L])),
+            normal_start_c=float(o[CONF_HW_NORMAL_START_C]),
+            normal_stop_c=float(o[CONF_HW_NORMAL_STOP_C]),
+            lux_stop_c=float(o[CONF_HW_LUX_STOP_C]),
+            big_c=float(o[CONF_HW_BIG_DRAW_C]),
+        )
+
+    def _learn_hw(self, now: int) -> None:
+        """Hourly: the hot-water draw pattern from the training bins (needs the hot-water priority input)."""
+        if not self.options.get(CONF_HW_ACTIVE_ENTITY):
+            self.hw_pattern = None
             return
+        hour = now // HOUR_S
+        if self._hw_learned == hour:
+            return
+        self._hw_learned = hour
+        bins = self.rt.buf.arrays(since=now - 22 * 86400)
+        try:
+            pattern = learn_pattern(bins, self.hass.config.time_zone, self._hw_tank(),
+                                    self.rt.learner.model.elec.p_hw)  # fmt: skip
+        except (ValueError, IndexError, KeyError) as err:
+            self._log_once("hw_learn", f"Hot-water learning failed: {err!r}")
+            return
+        if pattern is not None or not len(bins.t):
+            self.hw_pattern = pattern if pattern is not None else self.hw_pattern
+
+    def _hw_share(self, slot_starts: list[int], model: ModelFit) -> tuple[float, ...]:
+        """Natural hot-water share per slot, less what planned (executed) boosts cover."""
+        tz = self.hass.config.time_zone
+        share = [model.hw_profile[local_parts(s, tz)[0] // 60] for s in slot_starts]
+        plan_, slot0 = self.hw_plan, self._hw_plan_slot0
+        if plan_ is not None and slot0 is not None and self.hw_pattern is not None and self.hw_blocks:
+            red = share_reduction(plan_, self.hw_pattern)
+            for i, s in enumerate(slot_starts):
+                j = (s - slot0) // SLOT_S
+                if 0 <= j < len(red):
+                    share[i] = max(0.0, share[i] - red[j])
+        return tuple(share)
+
+    def _plan_hw(self, now: int, prices: PriceSeries, comfort: ComfortSchedule, tariff: TariffContext | None,
+                 ref: float, snap: InputSnapshot, ts_now: float | None) -> None:  # fmt: skip
+        """Select hot-water boosts at most once per hour and whenever the known prices change.
+
+        With a learned draw pattern the pre-charge plan (core.hwmodel) is computed every time, also in shadow
+        or with hot water disabled, and reported; it drives the boosts when hot water is enabled. Without a
+        pattern (too little data) the v0.2 cheapest-window selection runs as before.
+        """
+        o = self.options
+        enabled = bool(o.get(CONF_HW_ENABLED) and o.get(CONF_HW_OUTPUT_ENTITY))
         key = (now // HOUR_S, prices.known_until)
         if self._hw_planned == key:
             return
         self._hw_planned = key
-        settings = HwSettings(
+        tz = self.hass.config.time_zone
+        temp = snap.hw_temp.value if snap.hw_temp.health == Health.OK else None
+        avoid = ("day",) if o.get(CONF_HW_AVOID_TARIFF_DAY) else ()
+        start_below = float(o[CONF_HW_START_BELOW_C]) if o.get(CONF_HW_TEMP_ENTITY) else None
+        if self.hw_pattern is not None:
+            settings = HwPlanSettings(
+                duration_min=int(o[CONF_HW_DURATION_MIN]),
+                max_per_day=int(o[CONF_HW_MAX_PER_DAY]),
+                min_gap_h=float(o[CONF_HW_MIN_GAP_H]),
+                min_spread_rel=float(o[CONF_HW_MIN_SPREAD_PCT]) / 100.0,
+                respect_quiet=bool(o[CONF_HW_RESPECT_QUIET]),
+                avoid_tariff_groups=avoid,
+                start_below_c=start_below,
+            )
+            model = self.rt.learner.model
+            dm_now = snap.dm.value if snap.dm.health == Health.OK else None
+            try:
+                self.hw_plan = plan_precharge(
+                    self.hw_pattern, self._hw_tank(), prices, comfort, tariff, tz, settings,
+                    self.rt.hw.last_boost_ts, self.hw_blocks if enabled else (), ref, now, temp, dm_now,
+                    model.dm, ts_now,
+                )  # fmt: skip
+                self._hw_plan_slot0 = align_down(now)
+            except (ValueError, IndexError, KeyError, ZeroDivisionError) as err:
+                self._log_once("hw_plan", f"Hot-water planning failed: {err!r}")
+                self.hw_plan = None
+        else:
+            self.hw_plan = None
+        self.hw_report = self._hw_report(now, enabled)
+        if not enabled:
+            self.hw_blocks = ()
+            return
+        if self.hw_plan is not None:
+            self.hw_blocks = self.hw_plan.blocks
+            return
+        settings_v2 = HwSettings(
             enabled=True,
             duration_min=int(o[CONF_HW_DURATION_MIN]),
             kwh=float(o[CONF_HW_KWH]),
@@ -930,11 +1043,25 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             min_gap_h=float(o[CONF_HW_MIN_GAP_H]),
             min_spread_rel=float(o[CONF_HW_MIN_SPREAD_PCT]) / 100.0,
             respect_quiet=bool(o[CONF_HW_RESPECT_QUIET]),
-            avoid_tariff_groups=("day",) if o.get(CONF_HW_AVOID_TARIFF_DAY) else (),
-            start_below_c=float(o[CONF_HW_START_BELOW_C]) if o.get(CONF_HW_TEMP_ENTITY) else None,
+            avoid_tariff_groups=avoid,
+            start_below_c=start_below,
         )
-        self.hw_blocks = plan_boosts(prices, comfort, tariff, self.hass.config.time_zone, settings,
+        self.hw_blocks = plan_boosts(prices, comfort, tariff, tz, settings_v2,
                                      self.rt.hw.last_boost_ts, self.hw_blocks, ref, now)  # fmt: skip
+
+    def _hw_report(self, now: int, enabled: bool) -> dict[str, Any]:
+        """What the hot-water plan would do (shadow) and what it learned, for the hot-water plan sensor."""
+        pat = self.hw_pattern
+        if not self.options.get(CONF_HW_ACTIVE_ENTITY):
+            return {}
+        tz = self.hass.config.time_zone
+        today = datetime.fromtimestamp(now, zone(tz)).date()
+        p_big = (
+            (big_draw_probability(pat, today, tz), big_draw_probability(pat, today + timedelta(days=1), tz))
+            if pat is not None
+            else (None, None)
+        )
+        return hw_plan_report(self.hass.config.language, pat, self.hw_plan, enabled, self.mode, p_big)
 
     # --- step 5: tier and plan --------------------------------------------------------------------------------
 
@@ -1397,7 +1524,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             writes_24h=rt.writer.writes_last_24h(now),
             tariff_rates={g.name: g.rate for g in rt.tariff.spec.groups} if rt.tariff.spec else {},
             settings=dict(self.settings), regime_breaks=tuple(rt.learner.regime_breaks),
-            economics=self._economics_view(now),
+            economics=self._economics_view(now), hw_report=self.hw_report,
         )  # fmt: skip
 
     def initial_state(self) -> PlannerState:
