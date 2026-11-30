@@ -11,12 +11,15 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 from custom_components.heatpump_planner.core import defaults as d
+from custom_components.heatpump_planner.core import zones
 from custom_components.heatpump_planner.core.curve import bias_now, supply
 from custom_components.heatpump_planner.core.guard import decide_write
+from custom_components.heatpump_planner.core.lower_guard import LowerGuardInputs, decide_lower
 from custom_components.heatpump_planner.core.planner import plan
 from custom_components.heatpump_planner.core.types import (
     ControlTier,
     GuardInputs,
+    LowerZoneInputs,
     Mode,
     ModelFit,
     PlanInputs,
@@ -59,6 +62,7 @@ class Snapshot:
     heater_kw: float
     hw: bool
     tf_pump: float  # the pump's own outdoor filter (oracle only)
+    t_low_rep: float | None = None  # v0.4: last reported downstairs value (two-zone truth)
 
 
 @dataclass
@@ -111,11 +115,22 @@ class Planner:
     """Production plan() on what the integration would see: estimator, forecasts, known prices."""
 
     def __init__(self, world: World, oracle: bool, t_start: float, drivers: Callable[[int], object],
-                 fit: ModelFit | None = None) -> None:  # fmt: skip
+                 fit: ModelFit | None = None, lower: str | None = None) -> None:  # fmt: skip
+        """`lower` (two-zone truth): "adjacent" = v0.3 (downstairs only as the neighbour temperature, slab
+        unknown); "off" / "shadow" / "live" = v0.4 with the lower zone identified and its setpoint output in
+        that mode."""
         self.world, self.oracle = world, oracle
         self.name = "planner_oracle" if oracle else "planner"
         sc = world.sc
-        self.fit: ModelFit = fit if fit is not None and not oracle else matched_fit(sc.truth, world.start)
+        self.lower = lower if sc.truth.lower is not None else None
+        joint = self.lower in ("off", "shadow", "live")
+        self.fit: ModelFit = (
+            fit if fit is not None and not oracle else matched_fit(sc.truth, world.start, lower=joint)
+        )
+        self.low_sp: float | None = sc.lower_target if self.lower is not None else None
+        self.sp_writes: list[tuple[int, float]] = []
+        self.slab: float | None = None
+        self.slab_ts: int | None = None
         self.authority = 3 if oracle else sc.authority
         self.settings = PlannerSettings(
             offset_min=-3, offset_max=3, offset_step=1.0, fallback_offset=0, authority=self.authority,
@@ -169,14 +184,62 @@ class Planner:
                          for k in range((b.end - b.start) // SLOT_S))  # fmt: skip
             prev_bases = tuple((b.start + k * SLOT_S, b.base_offset) for b in self.last.blocks
                                for k in range((b.end - b.start) // SLOT_S))  # fmt: skip
+        lower, t_adj = self._lower_inputs(s, t_in)
         return PlanInputs(
             now=s.now, tz=TZ, deadline_s=8.0, t_in=t_in, t_in_sigma=sigma, t_out_meas=t_meas, ts_now=s.ts_calc,
             ts_now_kind="calculated", offset_now=float(s.offset), t_out_f_now=s.tf_pump if self.oracle else self.tf,
-            dm_now=s.dm, heater_kw_now=s.heater_kw, hw_now=s.hw, t_adj_now=None,
+            dm_now=s.dm, heater_kw_now=s.heater_kw, hw_now=s.hw, t_adj_now=t_adj, lower=lower,
             prices=w.price_series(s.now, self.oracle), weather=weather, comfort=w.comfort(slot0), model=self._model(),
             settings=self.settings, hw_share=tuple(self.fit.hw_profile[h] for h in hours), hw_blocks=(),
             tariff=None, lead_margin=lead, p_ref=w.p_ref(s.now), prev_plan_offsets=prev, prev_plan_bases=prev_bases,
         )  # fmt: skip
+
+    def _lower_inputs(self, s: Snapshot, t_up: float) -> tuple[LowerZoneInputs | None, float | None]:
+        """As the coordinator builds them: the reported downstairs value, the slab tracker, the setpoint."""
+        if self.lower is None or s.t_low_rep is None:
+            return None, None
+        sc, p = self.world.sc, self.fit.lower or zones.prior(1 / 8)
+        g = float(zones.thermostat(self.low_sp, s.t_low_rep, p))
+        h = 0.0 if self.slab_ts is None else (s.now - self.slab_ts) / 3600
+        self.slab = zones.track_slab(
+            self.slab, s.t_low_rep, s.ts_calc, g, 1.0 if s.hw else 0.0, p, h, s.bt1, t_up
+        )
+        self.slab_ts = s.now
+        last = self.sp_writes[-1][0] if self.sp_writes else None
+        prev = ()
+        if self.last is not None and self.last.lower is not None and self.last.lower.joint:
+            prev = tuple(
+                (t, sp) for a, b, sp in self.last.lower.blocks for t in range(a - a % SLOT_S, b, SLOT_S)
+            )
+        t = sc.lower_target
+        lz = LowerZoneInputs(
+            t_low=s.t_low_rep, t_low_sigma=0.1, t_slab=self.slab, g_now=None, setpoint_now=self.low_sp, target=t,
+            band_below=0.8, band_above=0.8, floor=t - d.LOWER_FLOOR_BELOW, sp_min=18.0, sp_max=23.0, sp_step=0.5,
+            deltas=d.LOWER_DELTAS, block_h=d.LOWER_BLOCK_H, min_interval_s=3600, max_writes_day=12,
+            switch_cost=d.LOWER_SWITCH_KWH, joint=self.lower != "adjacent", last_write_ts=last,
+            writes_24h=tuple(w for w, _ in self.sp_writes if w > s.now - 86400), prev_setpoints=prev,
+            optimize=self.lower == "live", preview=self.lower == "shadow",
+        )  # fmt: skip
+        return lz, s.t_low_rep
+
+    def _lower_write(self, s: Snapshot, inp: PlanInputs | None) -> None:
+        """The floor-heating guard on the plan's setpoint; only live writes."""
+        r = self.last
+        if self.lower != "live" or r is None or r.lower is None:
+            return
+        lz = inp.lower if inp is not None else None
+        g = LowerGuardInputs(
+            now=s.now, mode=Mode.LIVE, requested=r.lower.setpoint, currents=(self.low_sp,), sp_min=18.0,
+            sp_max=23.0, sp_step=0.5, floor=self.world.sc.lower_target - d.LOWER_FLOOR_BELOW,
+            min_interval_s=3600, max_writes_day=12,
+            writes_24h=sum(1 for w, _ in self.sp_writes if w > s.now - 86400),
+            last_write_ts=self.sp_writes[-1][0] if self.sp_writes else None, hold_until=None,
+            ready_since=self.world.start, t_low=lz.t_low if lz is not None else s.t_low_rep,
+        )  # fmt: skip
+        dec = decide_lower(g)
+        if dec.write and dec.value is not None:
+            self.low_sp = dec.value
+            self.sp_writes.append((s.now, dec.value))
 
     def _model(self) -> ModelFit:
         """As the coordinator plans: the estimator's online d (clipped to the fit's d ± EST_D_CLIP)."""
@@ -195,6 +258,7 @@ class Planner:
         else:
             inp, solve_ms = None, math.nan
         r = self.last
+        self._lower_write(s, inp)
         block = next((b for b in r.blocks if b.start <= s.now < b.end), r.blocks[0])
         c = w.comfort(s.now - s.now % SLOT_S)
         t_in = inp.t_in if inp is not None else self.t_last

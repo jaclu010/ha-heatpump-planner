@@ -28,6 +28,8 @@ class PriceStyle:
 
 
 VOLATILE = PriceStyle()
+# v0.4 two-zone scenario: a typical winter day, cheap night and an expensive evening, ~1-3 SEK/kWh
+EVENING = PriceStyle(level=1.0, level_sigma=0.15, shape=1.8, noise=0.05, spike_rate=0.0, negative_rate=0.0)
 FLAT = PriceStyle(level=0.6, level_sigma=0.05, shape=0.03, noise=0.01, spike_rate=0.0, negative_rate=0.0,
                   grid_day=0.27, grid_night=0.27)  # fmt: skip
 

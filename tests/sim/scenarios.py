@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from . import generators as gen
-from .truth import TruthParams
+from .truth import LowerTruth, TruthParams
 from .world import Scenario
 
 SCENARIOS: dict[str, Scenario] = {
@@ -29,6 +29,17 @@ SCENARIOS: dict[str, Scenario] = {
                 for h in range(24)
             ),
         ),
+    ),
+    # v0.4: upstairs radiators + a concrete-slab floor heating downstairs on the same supply; cheap night,
+    # expensive evening
+    "S20": Scenario(
+        "S20_two_zone",
+        days=3,
+        weather=gen.COLD,
+        price=gen.EVENING,
+        model="matched",
+        authority=3,
+        truth=TruthParams(lower=LowerTruth(), cap_kw=8.0),
     ),
     "S13": Scenario("S13_mild_flat", days=3, weather=gen.MILD, price=gen.FLAT, model="matched", authority=3),
 }

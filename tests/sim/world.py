@@ -16,6 +16,7 @@ from custom_components.heatpump_planner.core.types import (
     DmParams,
     ElecParams,
     HouseParams,
+    LowerZoneParams,
     ModelFit,
     PriceSeries,
     TariffSpec,
@@ -51,6 +52,7 @@ class Scenario:
     replan_min: int = 15
     target: float = 20.0
     flex: float = 1.0  # PlannerSettings.flex_scale
+    lower_target: float = 20.0  # v0.4 two-zone: the downstairs comfort target (and the constant setpoint)
 
 
 def comfort_settings(sc: Scenario) -> ComfortSettings:
@@ -139,13 +141,22 @@ class World:
         return self._comfort[slot0]
 
 
-def matched_fit(p: TruthParams, now: int) -> ModelFit:
-    """The 1R1C fit closest to the truth: what a well-learned model would hold (S1, oracle)."""
+def matched_fit(p: TruthParams, now: int, lower: bool = True) -> ModelFit:
+    """The 1R1C fit closest to the truth: what a well-learned model would hold (S1, oracle).
+
+    Two-zone truth: the upper zone couples to downstairs (e, with the lower room as t_adj); with `lower`
+    the lower zone is identified (slab model matched; band 0.5 K approximates the 0.3 K hysteresis duty),
+    else (v0.3) the slab is unknown and only the radiators' heat is in the energy model."""
     c = p.c_air + p.c_mass
-    house = HouseParams(
-        a=(p.h_ao + p.h_mo + p.h_adj) / c, b=p.k_em / c, c=p.solar / c, d=(p.internal + p.h_adj * p.t_adj) / c,
-        w=p.wind_loss / c, e=0.0,
-    )  # fmt: skip
+    lt = p.lower
+    if lt is None:
+        house = HouseParams(
+            a=(p.h_ao + p.h_mo + p.h_adj) / c, b=p.k_em / c, c=p.solar / c,
+            d=(p.internal + p.h_adj * p.t_adj) / c, w=p.wind_loss / c, e=0.0,
+        )  # fmt: skip
+    else:
+        house = HouseParams(a=(p.h_ao + p.h_mo) / c, b=p.k_em / c, c=p.solar / c, d=p.internal / c,
+                            w=p.wind_loss / c, e=lt.k_c / c)  # fmt: skip
     cop = 4.2 - 0.07 * 5.0  # at Ts 35
     elec = ElecParams(
         p0=p.standby_kw, k_e=p.k_em / cop, gamma=0.07 / cop, gamma_out=0.0, eta=0.6 / cop,
@@ -155,9 +166,16 @@ def matched_fit(p: TruthParams, now: int) -> ModelFit:
         beta0=p.beta0, s=p.s, g=p.g, tau_f_h=p.tf_tau_h, ts_min=p.ts_min, ts_max=p.ts_max, bias_tau_h=12.0,
         prior_only=False,
     )  # fmt: skip
+    low = None
+    if lt is not None and lower:
+        n = lt.loops + lt.open_loops
+        low = LowerZoneParams(
+            k_w=lt.k_loop * n, k_f=lt.k_f, c_slab=lt.c_slab, c_room=lt.c_room, ua=lt.ua, k_c=lt.k_c,
+            gain=lt.gain, g_min=lt.open_loops / n, band=0.5, identified=True, trust=TrustLevel.HIGH,
+        )  # fmt: skip
     return ModelFit(
         house=house, curve=curve, elec=elec, dm=_dm(p), hw_profile=tuple(r * p.hw_minutes / 60 for r in p.hw_rate),
-        metrics=None, confidence=0.9, trust=TrustLevel.HIGH, source="fit", fitted_at=now,
+        metrics=None, confidence=0.9, trust=TrustLevel.HIGH, source="fit", fitted_at=now, lower=low,
     )  # fmt: skip
 
 

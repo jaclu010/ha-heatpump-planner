@@ -347,7 +347,7 @@ def _mpc(inp: PlanInputs, t0: float) -> PlanResult:
     if inp.lower is None:
         lower = None
     elif ls is not None:
-        lower = lower_plan(prob, ls, sp_blocks, sol.sim)
+        lower = lower_plan(prob, ls, sp_blocks, ls.preview_sim or sol.sim)
     else:
         lower = hold_plan(inp, joint=False)
     return _result(prob, sol, base_sim, marker, solves, truncated, warnings, t0, lower)

@@ -3,10 +3,12 @@ versions also carry `slow`. Thresholds of the short versions are relaxed."""
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from functools import cache
 from itertools import pairwise
+from pathlib import Path
 
 import pytest
 
@@ -137,3 +139,54 @@ def test_s14_hot_water_afternoons() -> None:
     assert planner.total_adj <= const.total_adj
     assert planner.kh_below_lower <= const.kh_below_lower + 1.0
     assert planner.writes_per_day <= 24
+
+
+# --- v0.4: two zones (upper radiators + a slab floor heating on the same supply) -----------------------------
+
+
+def _two_zone(days: float, ratio_v03: float) -> None:
+    const, v03, live = m("S20", "constant", days), m("S20", "planner", days), m("S20", "planner_live", days)
+    _, records = result("S20", "planner_live", days)
+    assert all(r.tier == "mpc" for r in records)  # every quarter solved jointly (no RULE fallback)
+    assert live.total_adj <= ratio_v03 * v03.total_adj  # v0.3: the slab as a neighbour temperature only
+    assert live.total_adj <= const.total_adj
+    assert live.kh_below_floor < 0.01 and live.heater_kwh <= v03.heater_kwh + 0.1
+    assert live.kh_below_lower <= v03.kh_below_lower + 0.5  # upstairs no worse than v0.3
+    assert live.min_t_low >= get("S20").lower_target - 1.5  # never below the lower floor protection
+    assert live.kh_below_lower_low <= 0.5 * days and live.kh_above_upper_low <= 0.5 * days
+    assert live.sp_writes_per_day <= 12 and live.writes_per_day <= 24
+    assert live.p95_solve_ms < 2000
+
+
+def test_s20_two_zone_short() -> None:
+    """A winter day with a cheap night and an expensive evening: charging the slab in cheap hours and letting
+    it coast through the evening beats v0.3 (which cannot touch the floor heating) and the constant curve."""
+    _two_zone(1, 0.95)
+
+
+@pytest.mark.slow
+def test_s20_two_zone_full() -> None:
+    _two_zone(3, 0.95)
+
+
+def test_s20_lower_shadow_changes_nothing() -> None:
+    """The floor-heating output in shadow plans the offsets exactly as with it off and writes no setpoint."""
+    off, r_off = result("S20", "planner_off", 1)
+    shadow, r_shadow = result("S20", "planner_shadow", 1)
+
+    def key(rs: list) -> list:
+        return [(r.ts, r.requested, r.base, r.reason, r.tier) for r in rs]
+
+    assert key(r_off) == key(r_shadow)
+    assert off.total == shadow.total and off.kwh == shadow.kwh and off.mean_t_low == shadow.mean_t_low
+    assert off.sp_writes_per_day == shadow.sp_writes_per_day == 0
+
+
+def test_no_lower_zone_is_v03() -> None:
+    """Without a lower zone the planner is v0.3: the S1 day reproduces the v0.3.0 records and metrics exactly
+    (golden file recorded with 6f1e532)."""
+    golden = json.loads((Path(__file__).parent / "v03_s1_planner_1d.json").read_text(encoding="utf-8"))
+    metrics, records = result("S1", "planner", 1.0)
+    assert [[r.ts, r.requested, r.base, r.reason, r.tier] for r in records] == golden["records"]
+    row = {k: v for k, v in metrics.row().items() if k in golden["metrics"]}
+    assert row == golden["metrics"]

@@ -106,7 +106,10 @@ def loop_g(options: dict[str, Any], snap: InputSnapshot) -> float | None:
 
 def build_inputs(options: dict[str, Any], snap: InputSnapshot, target: float, model_lower: LowerZoneParams | None,
                  tracker: SlabTracker, setpoint_now: float | None, last_write_ts: int | None,
-                 writes: tuple[int, ...], prev: tuple[tuple[int, float], ...]) -> LowerZoneInputs:  # fmt: skip
+                 writes: tuple[int, ...], prev: tuple[tuple[int, float], ...], mode: Mode = Mode.SHADOW
+                 ) -> LowerZoneInputs:  # fmt: skip
+    """`mode` is the effective floor-heating mode: live optimises the setpoint into the offset plan; shadow
+    plans the offsets with the setpoint in force and previews the setpoint plan; off only holds."""
     t_low, sigma = lower_room(options, snap.lower)
     floor = floor_mean(snap.floor)
     trust = model_lower.trust if model_lower is not None else 0
@@ -122,6 +125,7 @@ def build_inputs(options: dict[str, Any], snap: InputSnapshot, target: float, mo
         max_writes_day=int(opt(options, CONF_LOWER_MAX_WRITES_DAY)), switch_cost=d.LOWER_SWITCH_KWH,
         joint=bool(model_lower is not None and model_lower.identified and t_low is not None),
         last_write_ts=last_write_ts, writes_24h=writes, prev_setpoints=prev,
+        optimize=mode == Mode.LIVE, preview=mode == Mode.SHADOW,
     )  # fmt: skip
 
 

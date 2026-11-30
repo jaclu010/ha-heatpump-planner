@@ -29,6 +29,23 @@ class Accumulator:
     hourly_kw: dict[int, list[float]] = field(default_factory=lambda: defaultdict(list))
     hourly_moves: dict[int, int] = field(default_factory=lambda: defaultdict(int))
     prices: list[float] = field(default_factory=list)
+    # v0.4 lower zone
+    low_minutes: int = 0
+    t_low_sum: float = 0.0
+    min_t_low: float = math.inf
+    kh_below_lower_low: float = 0.0
+    kh_above_upper_low: float = 0.0
+    sp_writes: int = 0
+    q_low_kwh: float = 0.0
+
+    def lower(self, t_low: float, lower: float, upper: float, q_low: float) -> None:
+        h = 1.0 / 60.0
+        self.low_minutes += 1
+        self.t_low_sum += t_low
+        self.min_t_low = min(self.min_t_low, t_low)
+        self.kh_below_lower_low += max(0.0, lower - t_low) * h
+        self.kh_above_upper_low += max(0.0, t_low - upper) * h
+        self.q_low_kwh += q_low * h
 
     def minute(self, ts: int, price: float, p_el: float, heater_kw: float, house_kw: float, t_air: float,
                lower: float, floor: float, quiet: bool, quiet_floor: float) -> None:  # fmt: skip
@@ -72,15 +89,22 @@ class Metrics:
     max_doffset_per_hour: int
     p95_solve_ms: float
     end_t: float
+    mean_t_low: float = math.nan
+    min_t_low: float = math.nan
+    kh_below_lower_low: float = 0.0
+    kh_above_upper_low: float = 0.0
+    sp_writes_per_day: float = 0.0
+    slab_heat_kwh: float = 0.0
 
     def row(self) -> dict:
         return {k: (round(float(v), 3) if isinstance(v, float) else v) for k, v in asdict(self).items()}
 
 
 def finish(acc: Accumulator, policy: str, days: float, tariff_cost: float, end_t: float, target: float,
-           c_total: float, solve_ms: list[float]) -> Metrics:  # fmt: skip
+           c_total: float, solve_ms: list[float], stored_low_kwh: float = 0.0) -> Metrics:  # fmt: skip
+    """`stored_low_kwh`: heat stored downstairs (slab + room) above its target state at the end (two-zone)."""
     total = acc.energy_cost + tariff_cost
-    stored_kwh_el = (end_t - target) * c_total / COP_NOMINAL
+    stored_kwh_el = ((end_t - target) * c_total + stored_low_kwh) / COP_NOMINAL
     peaks = [float(np.mean(v)) for v in acc.hourly_kw.values()]
     finite = [v for v in solve_ms if math.isfinite(v)]
     return Metrics(
@@ -91,6 +115,9 @@ def finish(acc: Accumulator, policy: str, days: float, tariff_cost: float, end_t
         min_t_quiet=acc.min_t_quiet, max_day_peak_kw=max(peaks) if peaks else 0.0,
         writes_per_day=acc.writes / days, max_doffset_per_hour=max(acc.hourly_moves.values(), default=0),
         p95_solve_ms=float(np.percentile(finite, 95)) if finite else math.nan, end_t=end_t,
+        mean_t_low=acc.t_low_sum / acc.low_minutes if acc.low_minutes else math.nan,
+        min_t_low=acc.min_t_low if acc.low_minutes else math.nan, kh_below_lower_low=acc.kh_below_lower_low,
+        kh_above_upper_low=acc.kh_above_upper_low, sp_writes_per_day=acc.sp_writes / days, slab_heat_kwh=acc.q_low_kwh,
     )  # fmt: skip
 
 
@@ -102,4 +129,17 @@ def table(rows: list[Metrics]) -> str:
     for m in rows:
         r = m.row()
         lines.append("| " + " | ".join(str(r[c]) for c in cols) + " |")
+    return "\n".join(lines)
+
+
+TWO_ZONE_COLS = ["policy", "total_adj", "total", "kwh", "slab_heat_kwh", "heater_kwh", "mean_t", "kh_below_lower",
+                 "mean_t_low", "min_t_low", "kh_below_lower_low", "kh_above_upper_low", "writes_per_day",
+                 "sp_writes_per_day", "p95_solve_ms"]  # fmt: skip
+
+
+def table_two_zone(rows: list[Metrics]) -> str:
+    lines = ["| " + " | ".join(TWO_ZONE_COLS) + " |", "|" + "---|" * len(TWO_ZONE_COLS)]
+    for m in rows:
+        r = m.row()
+        lines.append("| " + " | ".join(str(r[c]) for c in TWO_ZONE_COLS) + " |")
     return "\n".join(lines)

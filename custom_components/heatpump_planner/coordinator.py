@@ -995,6 +995,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 lw.current() if lw is not None else None,
                 lw.last_write[0] if lw is not None and lw.last_write else None,
                 lw.write_times(now) if lw is not None else (), lower_prev(self.last_plan),
+                effective_mode(self.lower_mode, self.mode),
             )  # fmt: skip
         t_adj = snap.adjacent.value if snap.adjacent.health == Health.OK else None
         if t_adj is None and lower is not None and math.isfinite(lower.t_low):

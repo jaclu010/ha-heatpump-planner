@@ -19,6 +19,24 @@ MIN_H = 1.0 / 60.0
 
 
 @dataclass(frozen=True)
+class LowerTruth:
+    """v0.4 two-zone house: a concrete slab (floor heating) downstairs on the same supply, 7 thermostat loops
+    behind one aggregate on/off thermostat with hysteresis plus one always-open loop, no shunt."""
+
+    c_slab: float = 4.5  # kWh/K (~100 m² slab)
+    k_f: float = 1.0  # kW/K slab -> room
+    c_room: float = 1.5
+    ua: float = 0.08  # room -> outdoor
+    k_c: float = 0.15  # downstairs <-> upstairs (stairs, ceiling); replaces the adjacent zone
+    gain: float = 0.3
+    k_loop: float = 0.0625  # kW/K per loop (8 loops -> 0.5)
+    loops: int = 7
+    open_loops: int = 1
+    hyst: float = 0.3
+    q: float = 0.1  # sensor quantisation
+
+
+@dataclass(frozen=True)
 class TruthParams:
     c_air: float = 2.0  # kWh/K (air plus fast surfaces)
     c_mass: float = 14.0
@@ -59,6 +77,7 @@ class TruthParams:
     # NIBE-like hot water (S14): DM falls (Ts_cmd − 22) per minute during a cycle and the compressor repays
     # it afterwards (supply up to 1.5 K above the curve while DM < 0); off: 1 DM/min, no repayment (v0.1)
     hw_realistic: bool = False
+    lower: LowerTruth | None = None  # v0.4: a slab zone downstairs (None: the single-zone house of v0.1-v0.3)
 
     def scaled(self, a: float = 1.0, b: float = 1.0, g: float = 1.0) -> TruthParams:
         """Model-mismatch variant (S3): losses × a, emitter × b, curve gain × g."""
@@ -76,6 +95,10 @@ class TruthState:
     hw_left: int = 0
     step_left_min: int = 0
     reported: float | None = None
+    t_low: float = 20.0  # v0.4 lower zone
+    t_slab: float = 22.0
+    loops_on: bool = True
+    reported_low: float | None = None
 
 
 @dataclass
@@ -85,6 +108,7 @@ class StepOut:
     ts_target: float  # calculated supply (the curve target)
     ts_act: float
     hw: bool
+    q_low: float = 0.0
 
 
 @dataclass
@@ -97,11 +121,18 @@ class House:
     def __post_init__(self) -> None:
         self.rng = random.Random(self.seed)
         self.st = TruthState(t_air=20.0, t_mass=20.0, tf=0.0, ts_cmd=30.0)
+        self.low_sp = 20.0  # the lower thermostats' setpoint (written by a policy)
 
-    def init(self, t_out: float, t_in: float = 20.0) -> None:
-        """Start at a steady state for `t_out` with mass and air at `t_in`."""
+    def init(self, t_out: float, t_in: float = 20.0, t_low: float | None = None) -> None:
+        """Start at a steady state for `t_out` with mass and air at `t_in` (and the slab holding `t_low`)."""
         self.st = TruthState(t_air=t_in, t_mass=t_in, tf=t_out, ts_cmd=self.curve(t_out, 0.0))
         self.st.reported = self.quantised()
+        lt = self.p.lower
+        if lt is not None:
+            tl = self.low_sp if t_low is None else t_low
+            need = lt.ua * (tl - t_out) - lt.k_c * (t_in - tl) - lt.gain
+            self.st.t_low, self.st.t_slab = tl, tl + max(need, 0.0) / lt.k_f
+            self.st.reported_low = round(tl / lt.q) * lt.q
 
     def curve(self, tf: float, offset: float) -> float:
         p = self.p
@@ -139,7 +170,40 @@ class House:
         st.ts_cmd += (target - st.ts_cmd) * (1.0 - math.exp(-1.0 / p.ramp_tau_min))
         hw = st.hw_left > 0
         q_heat, heater, p_comp, ts_act = 0.0, 0.0, p.standby_kw, st.t_air
-        if hw:
+        lt, q_low = p.lower, 0.0
+        if lt is not None:  # the aggregate thermostat (hysteresis around the setpoint) opens the 7 loops
+            if st.loops_on and st.t_low > self.low_sp + lt.hyst / 2:
+                st.loops_on = False
+            elif not st.loops_on and st.t_low < self.low_sp - lt.hyst / 2:
+                st.loops_on = True
+        if lt is not None and not hw:
+            boost = min(1.5, -st.dm / 100.0) if p.hw_realistic and st.dm < 0 else 0.0
+            k_low = lt.k_loop * (lt.open_loops + (lt.loops if st.loops_on else 0))
+            d_up = p.k_em * max(st.ts_cmd + boost - st.t_air, 0.0)
+            d_low = k_low * max(st.ts_cmd + boost - st.t_slab, 0.0)
+            demand = d_up + d_low
+            q_comp = min(demand, cap)
+            if st.heater_on:
+                st.heater_on = st.dm < p.heater_start + p.heater_hyst
+            else:
+                st.heater_on = st.dm <= p.heater_start
+            if st.heater_on:
+                steps = min(p.heater_steps, 1 + int((p.heater_start - st.dm) // 100))
+                heater = min(max(1, steps) * p.heater_step_kw, max(demand - q_comp, 0.0))
+            q_tot = q_comp + heater
+            share = d_low / demand if demand > 0 else 0.0
+            q_low, q_heat = q_tot * share, q_tot * (1.0 - share)
+            # the supply both emitters see: k_em(Ts − T_air) + k_low(Ts − T_slab) = delivered heat
+            ts_act = (q_tot + p.k_em * st.t_air + k_low * st.t_slab) / (p.k_em + k_low)
+            if p.hw_realistic:
+                st.dm = min(0.0, st.dm + ts_act - st.ts_cmd)
+            elif q_tot < demand - 1e-9:
+                st.dm += ts_act - st.ts_cmd
+            elif st.dm < 0:
+                st.dm = min(0.0, st.dm + 1.0)
+            if q_comp > 0:
+                p_comp += q_comp / self.cop(ts_act, q_comp / cap if cap > 0 else 1.0)
+        elif hw:
             st.hw_left -= 1
             p_comp = p.p_hw
             drain = max(st.ts_cmd - 22.0, 0.0) if p.hw_realistic else 1.0
@@ -169,18 +233,39 @@ class House:
             st.step_left_min -= 1
         # 2R2C, explicit Euler at 1 min (air τ ≈ 0.75 h)
         a_loss = (p.h_ao + p.wind_loss * wind) * (t_out - st.t_air)
-        q_air = a_loss + p.h_adj * (p.t_adj - st.t_air) + p.h_am * (st.t_mass - st.t_air)
+        if lt is not None:  # downstairs instead of a fixed adjacent zone
+            adj = lt.k_c * (st.t_low - st.t_air)
+            f = lt.k_f * (st.t_slab - st.t_low)
+            room = f - lt.ua * (st.t_low - t_out) - adj + lt.gain
+            st.t_slab += MIN_H * (q_low - f) / lt.c_slab
+            st.t_low += MIN_H * room / lt.c_room
+        else:
+            adj = p.h_adj * (p.t_adj - st.t_air)
+        q_air = a_loss + adj + p.h_am * (st.t_mass - st.t_air)
         q_air += p.solar * ghi + p.internal + q_heat
         q_mass = p.h_am * (st.t_air - st.t_mass) + p.h_mo * (t_out - st.t_mass)
         st.t_air += MIN_H * q_air / p.c_air
         st.t_mass += MIN_H * q_mass / p.c_mass
-        return StepOut(p_el=p_comp + heater, heater_kw=heater, ts_target=target, ts_act=ts_act, hw=hw)
+        return StepOut(
+            p_el=p_comp + heater, heater_kw=heater, ts_target=target, ts_act=ts_act, hw=hw, q_low=q_low
+        )
 
     def report(self) -> float | None:
         """New quantised indoor value if it changed since the last report (reports only on change)."""
         v = self.quantised()
         if self.st.reported is None or abs(v - self.st.reported) > 1e-9:
             self.st.reported = v
+            return v
+        return None
+
+    def report_low(self) -> float | None:
+        """New quantised downstairs value if it changed (the pump's wired room sensor, say)."""
+        lt = self.p.lower
+        if lt is None:
+            return None
+        v = round(self.st.t_low / lt.q) * lt.q
+        if self.st.reported_low is None or abs(v - self.st.reported_low) > 1e-9:
+            self.st.reported_low = v
             return v
         return None
 
@@ -191,7 +276,12 @@ class House:
     def neutral_offset(self, t_out: float, target: float, wind: float = 0.0, hour: int = 12) -> float:
         """Offset that holds `target` on average (for the well-tuned constant policy), incl. hot-water time."""
         p = self.p
-        loss = (p.h_ao + p.h_mo + p.wind_loss * wind) * (target - t_out) + p.h_adj * (target - p.t_adj)
+        if p.lower is not None:
+            loss = (p.h_ao + p.h_mo + p.wind_loss * wind) * (target - t_out) + p.lower.k_c * (
+                target - self.low_sp
+            )
+        else:
+            loss = (p.h_ao + p.h_mo + p.wind_loss * wind) * (target - t_out) + p.h_adj * (target - p.t_adj)
         share = min(0.9, p.hw_rate[hour] * p.hw_minutes / 60.0)
         ts_needed = target + max(loss - p.internal, 0.0) / (p.k_em * (1.0 - share))
         return (ts_needed - (p.beta0 + p.s * (20.0 - t_out))) / p.g

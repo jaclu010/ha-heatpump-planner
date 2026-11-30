@@ -15,7 +15,21 @@ from .policies import Constant, NibepiLevels, Planner, Snapshot, StepDrivers, Ti
 from .truth import House
 from .world import SLOT_S, TZ, Scenario, World
 
-POLICIES = ("constant", "nibepi_levels", "planner", "planner_oracle")
+POLICIES = (
+    "constant",
+    "nibepi_levels",
+    "planner",
+    "planner_oracle",
+    "planner_off",
+    "planner_shadow",
+    "planner_live",
+)
+LOWER_MODES = {
+    "planner": "adjacent",
+    "planner_off": "off",
+    "planner_shadow": "shadow",
+    "planner_live": "live",
+}
 WARMUP_DAYS = 2
 
 
@@ -31,8 +45,9 @@ class _Measured:
 
     def __call__(self, ts: int) -> object:
         i = min(max((ts - self.start) // 60, 0), len(self.rows) - 1)
-        bt1, ts_calc, ghi, wind, hw, heater_on, hour = self.rows[i]
-        return StepDrivers(bt1, ts_calc, ghi, wind, float("nan"), float(hw), hour, heater_on)
+        bt1, ts_calc, ghi, wind, hw, heater_on, hour, *rest = self.rows[i]
+        t_adj = rest[0] if rest and rest[0] is not None else float("nan")  # two-zone: the downstairs value
+        return StepDrivers(bt1, ts_calc, ghi, wind, t_adj, float(hw), hour, heater_on)
 
 
 class _Recorder:
@@ -67,8 +82,9 @@ class _Recorder:
 def run(sc: Scenario, policy: str) -> tuple[Metrics, list[TickRecord]]:
     world = World(sc)
     house = House(sc.truth, TZ, sc.seed)
+    house.low_sp = sc.lower_target
     warm = world.start - WARMUP_DAYS * 86400
-    house.init(world.wx.at(warm)[0], sc.target)
+    house.init(world.wx.at(warm)[0], sc.target, sc.lower_target)
     rec = _Recorder() if sc.model == "prior" and policy == "planner" else None
     warm_up = Constant(world, house.neutral_offset)
     offset = _loop(world, house, warm_up, warm, world.start, 0, None, None, rec)
@@ -77,8 +93,15 @@ def run(sc: Scenario, policy: str) -> tuple[Metrics, list[TickRecord]]:
     pol = {
         "constant": lambda: Constant(world, house.neutral_offset),
         "nibepi_levels": lambda: NibepiLevels(world, house.neutral_offset),
-        "planner": lambda: Planner(world, False, house.st.reported, measured, fit),
         "planner_oracle": lambda: Planner(world, True, house.st.reported, measured),
+        **{
+            name: (
+                lambda mode=mode, name=name: _named(
+                    Planner(world, False, house.st.reported, measured, fit, lower=mode), name
+                )
+            )
+            for name, mode in LOWER_MODES.items()
+        },
     }[policy]()
     if isinstance(pol, Planner):
         pol.report(world.start, house.st.reported)
@@ -86,7 +109,19 @@ def run(sc: Scenario, policy: str) -> tuple[Metrics, list[TickRecord]]:
     _loop(world, house, pol, world.start, world.end, offset, acc, measured)
     solve = [r.solve_ms for r in pol.records]
     c_total = sc.truth.c_air + sc.truth.c_mass
-    return finish(acc, policy, sc.days, 0.0, house.mean_temp(), sc.target, c_total, solve), pol.records
+    stored_low = 0.0
+    lt = sc.truth.lower
+    if lt is not None:  # heat stored downstairs above the state that holds the lower target
+        need = lt.ua * (sc.lower_target - world.wx.at(world.end)[0]) - lt.k_c * (sc.target - sc.lower_target)
+        ref_slab = sc.lower_target + max(need - lt.gain, 0.0) / lt.k_f
+        stored_low = lt.c_slab * (house.st.t_slab - ref_slab) + lt.c_room * (house.st.t_low - sc.lower_target)
+    m = finish(acc, policy, sc.days, 0.0, house.mean_temp(), sc.target, c_total, solve, stored_low)
+    return m, pol.records
+
+
+def _named(pol: Planner, name: str) -> Planner:
+    pol.name = name
+    return pol
 
 
 def _loop(world: World, house: House, pol: object, start: int, end: int, offset: int, acc: Accumulator | None,
@@ -105,15 +140,23 @@ def _loop(world: World, house: House, pol: object, start: int, end: int, offset:
                 now=ts, t_rep=st.reported, t_true=st.t_air, bt1=house.bt1(t_out, ghi), t_out=t_out, ghi=ghi,
                 ts_calc=house.curve(st.tf, offset), offset=offset, dm=st.dm,
                 heater_kw=out.heater_kw if out is not None else 0.0, hw=st.hw_left > 0, tf_pump=st.tf,
+                t_low_rep=st.reported_low,
             )  # fmt: skip
             new = pol.decide(snap)
             if new != offset:
                 if acc is not None:
                     acc.wrote(ts, new - offset)
                 offset = new
+            sp = getattr(pol, "low_sp", None)
+            if sp is not None and abs(sp - house.low_sp) > 1e-9:
+                house.low_sp = sp
+                if acc is not None:
+                    acc.sp_writes += 1
         out = house.step(ts, offset, t_out, wind, ghi, cap)
         if measured is not None:
-            measured.add(house.bt1(t_out, ghi), out.ts_target, ghi, wind, out.hw, out.heater_kw > 0.05, hour)
+            measured.add(house.bt1(t_out, ghi), out.ts_target, ghi, wind, out.hw, out.heater_kw > 0.05, hour,
+                         house.st.reported_low)  # fmt: skip
+        house.report_low()
         rep = house.report()
         if rep is not None and isinstance(pol, Planner):
             pol.report(ts + 60, rep)
@@ -130,4 +173,7 @@ def _loop(world: World, house: House, pol: object, start: int, end: int, offset:
             quiet_floor = world.comfort_s.quiet_floor
             acc.minute(ts, world.price_at(ts), out.p_el, out.heater_kw, world.base_at(ts) + out.p_el,
                        house.st.t_air, c.lower[0], c.floor[0], c.quiet[0], quiet_floor)  # fmt: skip
+            if house.p.lower is not None:
+                lt = world.sc.lower_target
+                acc.lower(house.st.t_low, lt - 0.8, lt + 0.8, out.q_low)
     return offset

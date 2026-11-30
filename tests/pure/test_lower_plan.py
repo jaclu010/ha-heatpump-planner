@@ -99,6 +99,20 @@ def test_joint_solve_time(joint_plan) -> None:
     assert short.tier == ControlTier.MPC and short.lower is not None and short.lower.joint
 
 
+def test_shadow_preview_does_not_change_the_offsets() -> None:
+    """Shadow: the offsets are planned with the setpoint in force (as with the output off); the setpoint plan
+    is only a preview. Live: the setpoint plan is part of the offset plan."""
+    off = plan(two_zone(optimize=False, preview=False), ControlTier.MPC)
+    shadow = plan(two_zone(optimize=False, preview=True), ControlTier.MPC)
+    assert [b.offset for b in shadow.blocks] == [b.offset for b in off.blocks]
+    assert shadow.trajectory == off.trajectory and shadow.expected_cost == off.expected_cost
+    assert all(b.setpoint_low == 20.0 for b in shadow.blocks)  # the setpoint in force, held
+    assert {sp for _, _, sp in off.lower.blocks} == {20.0}
+    assert len({sp for _, _, sp in shadow.lower.blocks}) > 1  # the preview moves the setpoint
+    live = plan(two_zone(), ControlTier.MPC)
+    assert live.blocks[0].setpoint_low == live.lower.setpoint  # live: the plan simulates its own setpoints
+
+
 def test_write_limits_shape_the_setpoint_plan() -> None:
     now_written = two_zone(last_write_ts=NOW - 600, setpoint_now=21.0)
     r = plan(now_written, ControlTier.MPC)

@@ -389,6 +389,10 @@ class LowerZoneInputs:
     last_write_ts: int | None = None
     writes_24h: tuple[int, ...] = ()  # times of the setpoint writes in the last 24 h
     prev_setpoints: tuple[tuple[int, float], ...] = ()  # (slot_start, setpoint) of the last plan
+    # live: the setpoint plan is part of the offset plan; otherwise the offsets are planned with the setpoint
+    # in force held, and `preview` (shadow) adds the setpoint plan it would follow, without changing them
+    optimize: bool = True
+    preview: bool = True
 
 
 @dataclass(frozen=True, slots=True)

@@ -79,6 +79,7 @@ class LowerSearch:
         self.in_day = t_lo < inp.now + DAY_S
         self.t_lo = np.maximum(t_lo, inp.now)
         self.budget = max(0, lz.max_writes_day - len([t for t in lz.writes_24h if t > inp.now - DAY_S]))
+        self.preview_sim: SimCost | None = None  # shadow: the simulation of the previewed setpoint plan
 
     def initial(self) -> np.ndarray:
         """The last plan's setpoints where it covers a block, else the target (block 0: the value in force
@@ -284,6 +285,18 @@ def solve_two_zone(
     `lower_sp` the chosen setpoints), the offset solution simulated with them, the search, the setpoint per
     block, the solve count and whether the deadline cut the work short."""
     ls = LowerSearch(prob)
+    lz = prob.inp.lower
+    assert lz is not None
+    if not lz.optimize:  # shadow / off: the offsets with the setpoint in force; the setpoint plan a preview
+        held = np.full(ls.L, ls.now_sp if ls.now_sp is not None else snap(lz.target, lz))
+        prob = reference(prob, initial_offsets(prob), per_slot(held, ls.lo, prob.n))
+        ls.prob = prob
+        sol, solves, truncated = solve_offsets(prob)
+        sp = held
+        if lz.preview:
+            sp, sim, _ = search(ls, sol.offsets, held, sol.caps, deadline)
+            ls.preview_sim = sim
+        return prob, sol, ls, sp, solves, truncated or time.monotonic() > deadline
     sp = ls.initial()
     prob = reference(prob, initial_offsets(prob), per_slot(sp, ls.lo, prob.n))
     ls.prob = prob

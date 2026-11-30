@@ -195,3 +195,20 @@ def test_simulate_two_zone_energy_and_setpoint() -> None:
     batch = simulate(np.full(2, 20.0), np.zeros((2, n)), inp, np.zeros(n),
                      lower_sp=np.vstack([np.full(n, 20.5), np.full(n, 22.5)]))  # fmt: skip
     assert np.allclose(batch.t_low[1], up.t_low) and np.allclose(batch.p_el[0], hold.p_el)
+
+
+def test_step_exact_crossing_with_per_plan_adjacent_and_capacity() -> None:
+    """Regression: a regime crossing with a per-plan adjacent temperature and capacity (two-zone batch)."""
+    from custom_components.heatpump_planner.core.thermal import step_exact
+
+    house = model().house
+    house = replace(house, e=0.01)
+    T = np.array([20.0, 25.0, 31.5])  # below, above and at the supply: different regimes and crossings
+    ts = np.array([31.0, 24.0, 31.0])
+    adj = np.array([20.0, 21.0, 22.0])
+    cap = np.array([4.0, 10.0, 0.5])
+    t1, _u, _dl = step_exact(T, -5.0, ts, 0.0, 0.0, adj, 0.0, cap, 0.0, house, 0.25)
+    for i in range(3):
+        one, _, _ = step_exact(T[i : i + 1], -5.0, ts[i : i + 1], 0.0, 0.0, float(adj[i]), 0.0, float(cap[i]),
+                               0.0, house, 0.25)  # fmt: skip
+        assert t1[i] == pytest.approx(float(one[0]), abs=1e-12)

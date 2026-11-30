@@ -118,7 +118,8 @@ def step_exact(
             return np.broadcast_to(v, T0.shape)[idx] if np.ndim(v) else v
 
         ts_s = tsb[idx]
-        r_s = (r_a, r_a + bh * ts_s, r_a + sub(cap_heat) + sub(rho_a) * bh * ts_s)
+        ra_s = sub(r_a)  # per element when the adjacent term varies per plan (v0.4 two-zone)
+        r_s = (ra_s, ra_s + bh * ts_s, ra_s + sub(cap_heat) + sub(rho_a) * bh * ts_s)
         T1 = np.array(T1, dtype=float)
         T1[idx] = _piecewise(T0[idx], ts_s, t_lo[idx], h, tuple(sub(kx) for kx in k), r_s)
 
