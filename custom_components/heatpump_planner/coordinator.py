@@ -901,7 +901,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         ref = p_ref(self.price_history, now, known)
         self._learn_hw(now)
         self._plan_hw(now, prices, comfort, tariff, ref, snap, ts_now)
-        hw_share = self._hw_share(slot_starts, model)
+        natural = tuple(model.hw_profile[local_parts(s, tz)[0] // 60] for s in slot_starts)
+        hw_share = self._hw_share(slot_starts, natural)
         sim_rmse = model.metrics.rmse_dz if model.metrics is not None else 0.0
         prev, prev_bases = (), ()
         if self.last_plan is not None and self.last_plan.tier == ControlTier.MPC:
@@ -924,7 +925,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             t_adj_now=snap.adjacent.value if snap.adjacent.health == Health.OK else None,
             prices=prices, weather=weather, comfort=comfort, model=model, settings=settings,
             hw_share=hw_share, hw_blocks=self.hw_blocks, tariff=tariff,
-            peak_extra_kw=peak_extra_kw(self.hw_pattern, slot_starts, tz, hw_share) if tariff else (),
+            # likely hot water beyond its natural expectation; a planned boost lowers `hw_share` and so the peak
+            peak_extra_kw=peak_extra_kw(self.hw_pattern, slot_starts, tz, natural) if tariff else (),
             lead_margin=lead_margins(n, self.fc_err.sigma, sim_rmse if math.isfinite(sim_rmse) else 0.0),
             p_ref=ref, prev_plan_offsets=prev, caps_hint=caps_hint or None, prev_plan_bases=prev_bases,
         )  # fmt: skip
@@ -973,10 +975,9 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         if pattern is not None or not len(bins.t):
             self.hw_pattern = pattern if pattern is not None else self.hw_pattern
 
-    def _hw_share(self, slot_starts: list[int], model: ModelFit) -> tuple[float, ...]:
+    def _hw_share(self, slot_starts: list[int], natural: tuple[float, ...]) -> tuple[float, ...]:
         """Natural hot-water share per slot, less what planned (executed) boosts cover."""
-        tz = self.hass.config.time_zone
-        share = [model.hw_profile[local_parts(s, tz)[0] // 60] for s in slot_starts]
+        share = list(natural)
         plan_, slot0 = self.hw_plan, self._hw_plan_slot0
         if plan_ is not None and slot0 is not None and self.hw_pattern is not None and self.hw_blocks:
             red = share_reduction(plan_, self.hw_pattern)

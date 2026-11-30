@@ -302,6 +302,33 @@ Assistant on a mild day while live at a negative offset, and check that 47011 re
 ]
 ```
 
+**Economics (v0.3).** With a heat-pump power input mapped, the planner keeps its own ledger of what the pump's
+electricity cost. Every quarter hour it prices the measured energy (the power input includes the immersion
+heater; the heater input is counted separately) with the same total price the planner plans with. Per day and
+month you get the cost, the *flat cost* (the same energy at that day's time-weighted mean price) and the
+**price-shift gain** = flat cost − cost: what moving energy between the day's hours earned. A quarter hour without
+a power reading is *missing*, not zero, and is left out of every sum (see `missing_h`); energy without a known
+price stays in the kWh but not in the money sums (`unpriced_kwh`). The ledger is stored and survives restarts.
+
+**Power tariff peaks (v0.3).** A peak caused by bad data, e.g. after lost recorder data where one hour carries
+the energy of many, no longer disables the peak logic for the rest of the month: meter readings or statistics that
+span a gap are not counted, and any interval above the meter's physical limit (option, default 17.3 kW =
+3 × 25 A) is rejected and logged. Stored peaks above the limit are dropped on load, and the action
+`clear_month_peak` removes a wrong peak by hand. When planning, the peak forecast adds the house's learned base
+load (meter minus heat pump, by weekday and hour), the immersion-heater risk near the degree-minute threshold and
+the hot-water cycles likely in that hour, so the planner avoids stacking pump load on the house's own peaks.
+
+**Hot-water plan (v0.3).** With the hot-water priority input (and ideally the tank temperature) mapped, the planner
+learns when hot water is used: normal cycles by hour, and *big draws* (the tank sensor falls below 20 °C, or the
+pump recharges for more than 75 minutes), how often they come and at what time. It then values a pre-charge
+(heating the tank once to the boost stop temperature, e.g. through a one-time-increase select option) in each
+cheap slot: the hot-water electricity it avoids later at the prices it would have run at, plus the immersion
+heater those cycles would likely have started and their power-tariff charge, against the boost electricity (at a
+lower COP for the hotter tank) and the extra standing loss. It plans a boost only when the net gain beats the
+minimum spread. The "Hot-water plan" sensor always shows what it would do, also in shadow mode and with hot water
+off, so you can judge it before enabling it. Until it has five days of data, hot-water boosting (when enabled)
+uses the v0.2 cheapest-window rule.
+
 If you prefer a Home Assistant-side watchdog, the diagnostic `heartbeat` sensor holds the time of the last
 completed planning round.
 
@@ -321,13 +348,17 @@ All entities belong to one device per planner. "(diag)" marks diagnostic entitie
 | Price now | total price per kWh | `spot`, `known_until`, `source`, `p_ref`, `prices` |
 | Expected savings 24 h | planned saving against holding the plain curve | costs, comfort cost, heater kWh |
 | Savings today / this month | realised saving (a model estimate) | predicted saving, degree-hours below the band |
+| Cost today / this month | measured pump electricity × slot price (only with a power input) | `kwh`, `flat_cost`, `gain`, `gain_pct`, `heater_kwh`, `heater_cost`, `share_cheap_pct` / `share_mid_pct` / `share_dear_pct` (energy in the day's cheapest / middle / dearest third of quarter hours), `missing_h`, `unpriced_kwh`, `planned_kwh` / `realized_kwh` and `planned_cost` / `realized_cost` (same quarter hours); today also `mean_price` and `history` (the last 30 days); the month also `days` and `peaks` (the heat pump's kW and share in each of the month's tariff peaks) |
+| Price-shift gain today / this month | flat cost − cost | as above |
+| Heat pump electricity today / this month, Immersion heater today / this month | kWh | as above |
+| Hot-water plan | time of the next suggested pre-charge (with the hot-water priority input) | `status` (`learning` / `ready`), `enabled`, `would_boost` (start, end, boost kWh and cost, avoided kWh and cost, heater kWh and cost, tariff value, net value), `best_rejected`, `value_24h`, `pattern` (cycles per day, cycle minutes, hot-water power and COP, big-draw days, share and hour, today's / tomorrow's big-draw probability, standing loss), `explanation` |
 | Model confidence (diag) | % | the learned parameters, fit metrics, regime breaks |
-| Month peak, day / night | the month's peak level per tariff group, kW (only with the power tariff) | `peaks`, `rate`, `planned_peak`, `cap_used` |
+| Month peak, day / night | the month's peak level per tariff group, kW (only with the power tariff) | `peaks`, `rate`, `planned_peak`, `cap_used`, `rejected` (intervals not counted: `gap` or `limit`) |
 | Next hot-water boost | time (only with hot water) | `blocks`, `last_boost`, `skipped_reason` |
 | Last write (diag), Heartbeat (diag) | times | `value`, `reason`, `writes_24h` |
 
-Large attributes (`plan`, `trajectory`, `prices`, `health`, `last_records`, `blocks`, `events`) are not stored in
-the recorder.
+Large attributes (`plan`, `trajectory`, `prices`, `health`, `last_records`, `blocks`, `events`, `history`, `peaks`,
+`would_boost`, `best_rejected`, `pattern`) are not stored in the recorder.
 
 For a chart, the `plan` attribute holds one entry per decision block: start, offset, base, supply temperature,
 indoor temperature at the end, kWh, price and reason. The `trajectory` attribute holds the predicted indoor
@@ -381,6 +412,7 @@ All actions take an optional `config_entry_id`, which is needed only when you ha
 | `heatpump_planner.set_override` | Hold `offset` for `duration` (10 min – 24 h); written in live mode. |
 | `heatpump_planner.clear_override` | End the override. |
 | `heatpump_planner.boost_hot_water` | Start a hot-water boost now (live mode only). |
+| `heatpump_planner.clear_month_peak` | Remove a wrong power-tariff peak of this month: the one containing `start`, or without `start` the highest peak of each group. That interval is never counted again this month and the next peak takes its place. |
 | `heatpump_planner.get_plan` | Returns the plan, trajectory, explanation, input health, model and prices. |
 
 ## Options
@@ -394,8 +426,8 @@ All actions take an optional `config_entry_id`, which is needed only when you ha
 | Indoor sensors: offset and weight | Per indoor sensor an offset (°C added to put it on the comfort scale, default 0; the comfort target refers to sensors with offset 0), a weight in the mean (default 1) and an optional stale time in minutes. |
 | Price source, Price composition, Fallback prices, Weather source | As in setup. Weather also takes an Open-Meteo API key and a location override. |
 | Comfort, advanced | Comfort band, morning ramp, early quiet night (e.g. a night-mode boolean, from a time on), a workday sensor (holidays count as weekends) and the summer-idle temperature. |
-| Power tariff | A monthly charge per kW of peak power: a property meter (power or energy), a 60 or 15 min interval, and day/night groups. Each group has a rate (or rate sensor), a window, weekdays, months, the number of peaks averaged, one peak per day, and a weight. The planner avoids new peaks when that is cheaper than the extra energy. |
-| Hot water | Boost hot water in cheap hours through a select (e.g. a one-time increase) or a switch, with limits (per day, gap, price spread, not at night, not in the day tariff window). Off by default: an extra cycle may use the immersion heater. |
+| Power tariff | A monthly charge per kW of peak power: a property meter (power or energy), a 60 or 15 min interval, and day/night groups. Each group has a rate (or rate sensor), a window, weekdays, months, the number of peaks averaged, one peak per day, and a weight. Optional summer months with their own day/night rates, and the meter's physical limit (default 17.3 kW; intervals above it are data errors). The planner avoids new peaks when that is cheaper than the extra energy. |
+| Hot water | Pre-charge hot water in cheap hours before the expected draws through a select (e.g. a one-time increase) or a switch, with limits (per day, gap, minimum net gain, not at night, not in the day tariff window), and the tank: volume, the pump's normal start/stop temperatures, the boost stop temperature and the big-draw threshold. Off by default: see the Hot-water plan sensor first. |
 | Learning | Learn-from date, nightly fit time, starting time constant. Shows the regime breaks. |
 | Safety | Heartbeat lease (MQTT topic or helper) and the degree-minute margin. |
 | Advanced | Horizon, decision block length, switching cost, cold-case check, stale thresholds per input. |
@@ -428,8 +460,15 @@ model fit; they only decide what "20 °C" means. A sensor that reports every 20 
 (e.g. 120 min), so the others take over sooner when it stops.
 
 **Does it control hot water?**
-Only if you enable it under Configure → Hot water. Then it boosts at most once a day by default, in the cheapest
-window, and only when the price spread is large enough.
+Only if you enable it under Configure → Hot water. Then it pre-charges at most once a day by default, before the
+draws it expects, and only when the avoided later hot water (and heater and tariff effects) pays for the boost.
+The "Hot-water plan" sensor shows what it would do before you enable it. If the power tariff is on, consider
+turning off "Avoid the day tariff window": the plan already prices a boost's effect on the peak, and the
+window otherwise rules out the cheap afternoon hours before an evening draw.
+
+**What does "price-shift gain" mean?**
+The pump's electricity priced at each quarter hour's price, compared with the same energy at the day's average
+price. It measures how well the energy was placed in time, not how much was used (that is "Savings").
 
 **Why is there a "Locked out" status?**
 Something else changed the offset three times within six hours, usually another price or indoor controller still

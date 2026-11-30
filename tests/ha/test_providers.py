@@ -97,7 +97,7 @@ async def test_nordpool_publish_timing(
     status = await provider.async_refresh(now())
     assert status.ok and status.last_error is None
     assert urls(aioclient_mock) == [f"{NP_URL}?date=2026-11-14&market=DayAhead&deliveryArea=SE3&currency=SEK"]
-    assert aioclient_mock.mock_calls[0][3]["User-Agent"] == "HomeAssistant-heatpump_planner/0.2.0"
+    assert aioclient_mock.mock_calls[0][3]["User-Agent"] == "HomeAssistant-heatpump_planner/0.3.0"
     assert status.horizon_end == int(cet(TOMORROW, 0).timestamp())
     assert status.next_attempt == int(cet(TODAY, 12, 50).timestamp())
     assert len(changes) == 1
