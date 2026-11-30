@@ -29,6 +29,7 @@ from .const import (
     CONF_DEFROST_STATES,
     CONF_DM_ENTITY,
     CONF_EARLY_START_ENTITY,
+    CONF_FLOOR_ENTITIES,
     CONF_GRID_FEE_ENTITY,
     CONF_HW_ACTIVE_ENTITY,
     CONF_HW_ACTIVE_STATES,
@@ -38,6 +39,10 @@ from .const import (
     CONF_INDOOR_STALE_H,
     CONF_INDOOR_VALIDITY_ATTRIBUTE,
     CONF_LARGE_LOAD_ENTITY,
+    CONF_LOOP_ENTITIES,
+    CONF_LOWER_ADJUST,
+    CONF_LOWER_ENTITIES,
+    CONF_LOWER_SETPOINT_ENTITIES,
     CONF_MAX_FREQ_ENTITY,
     CONF_METER_ENTITY,
     CONF_NIGHT_RATE,
@@ -110,6 +115,10 @@ class InputSnapshot:
     grid_fee: float | None = None
     large_load: bool = False
     missing: tuple[str, ...] = field(default=())  # configured entity ids without a state
+    # v0.4 lower zone (empty when not configured): room sensors, floor sensors, loop opening 0..1 per loop
+    lower: tuple[Reading, ...] = ()
+    floor: tuple[Reading, ...] = ()
+    loops: tuple[float | None, ...] = ()
 
     def health(self) -> dict[str, Health]:
         """Health per input name (indoor as the best of its sensors)."""
@@ -124,6 +133,10 @@ class InputSnapshot:
             )
         else:
             out["indoor"] = Health.NOT_CONFIGURED
+        if self.lower:  # v0.4: only when a lower zone is configured
+            out["lower"] = (
+                Health.OK if any(r.health == Health.OK for r in self.lower) else self.lower[0].health
+            )
         return out
 
 
@@ -196,6 +209,8 @@ class InputReader:
         indoor_ids = list(self.options.get(CONF_INDOOR_ENTITIES) or [])
         configured = [
             *indoor_ids,
+            *(self.options.get(CONF_LOWER_ENTITIES) or []),
+            *(self.options.get(CONF_LOWER_SETPOINT_ENTITIES) or []),
             *(
                 opt(k)
                 for k in (CONF_OUTPUT_ENTITY, CONF_OUTDOOR_ENTITY, CONF_SUPPLY_ENTITY, CONF_POWER_ENTITY,
@@ -229,6 +244,12 @@ class InputReader:
             grid_fee=self._number(opt(CONF_GRID_FEE_ENTITY)),
             large_load=self._is_on(opt(CONF_LARGE_LOAD_ENTITY)) is True,
             missing=tuple(eid for eid in configured if self.hass.states.get(eid) is None),
+            lower=tuple(
+                self._indoor(eid, now, CONF_LOWER_ADJUST)
+                for eid in self.options.get(CONF_LOWER_ENTITIES) or []
+            ),
+            floor=tuple(self._indoor(eid, now) for eid in self.options.get(CONF_FLOOR_ENTITIES) or []),
+            loops=tuple(self._loop(eid) for eid in self.options.get(CONF_LOOP_ENTITIES) or []),
         )
 
     # --- helpers --------------------------------------------------------------------------------------------
@@ -304,14 +325,29 @@ class InputReader:
         cap = constant_max_s(source, value, heating=self._heating, supply_clamps=self._clamps)
         return effective_age(own, source_age, cap)
 
-    def _indoor(self, eid: str, now: int) -> Reading:
+    def _loop(self, eid: str) -> float | None:
+        """v0.4: one floor-heating loop's opening 0..1: on/off (binary or a heat-status state) or a PI output
+        in % (0..100; a value ≤ 1 without a % unit counts as a fraction)."""
+        st = self._state(eid)
+        if st is None or is_blank_state(st.state):
+            return None
+        if st.state in (STATE_ON, "off", "true", "false", "heat", "heating", "idle"):
+            return 1.0 if st.state in (STATE_ON, "true", "heat", "heating") else 0.0
+        value = _float(st.state)
+        if value is None:
+            return None
+        if st.attributes.get(ATTR_UNIT_OF_MEASUREMENT) == "%" or value > 1.0:
+            value /= 100.0
+        return min(max(value, 0.0), 1.0)
+
+    def _indoor(self, eid: str, now: int, adjust_key: str = CONF_INDOOR_ADJUST) -> Reading:
         """Indoor reading; a state failing the validity attribute counts as MISSING."""
         st = self._state(eid)
         validity = self._opt(CONF_INDOOR_VALIDITY_ATTRIBUTE)
         if st is not None and not is_blank_state(st.state) and not validity_ok(st.attributes, validity):
             return Reading(None, Health.MISSING, now - st.last_reported_timestamp, eid)
         rule = self.rules["indoor"]
-        stale_s = indoor_adjust_for(self.options, eid)[2]
+        stale_s = indoor_adjust_for(self.options, eid, adjust_key)[2]
         if stale_s is not None:
             rule = dataclasses.replace(rule, max_age_s=stale_s)
         return self._reading(eid, now, rule, "temp")
@@ -355,10 +391,11 @@ class InputReader:
         return None if vent is None and defrost is None else True
 
 
-def indoor_adjust_for(options: Mapping[str, Any], entity_id: str) -> tuple[float, float, float | None]:
+def indoor_adjust_for(options: Mapping[str, Any], entity_id: str, key: str = CONF_INDOOR_ADJUST
+                      ) -> tuple[float, float, float | None]:  # fmt: skip
     """(comfort offset K, zone weight, stale override s or None) of one indoor sensor (option
-    `indoor_adjust`); the defaults 0, 1 and None for a sensor without settings."""
-    cfg = (options.get(CONF_INDOOR_ADJUST) or {}).get(entity_id) or {}
+    `indoor_adjust`, or `lower_adjust` for the lower zone); the defaults 0, 1 and None without settings."""
+    cfg = (options.get(key) or {}).get(entity_id) or {}
     stale = cfg.get("stale_min")
     offset, weight = cfg.get("offset"), cfg.get("weight")
     return (

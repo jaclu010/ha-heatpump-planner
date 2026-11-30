@@ -23,6 +23,7 @@ from .const import (
     SETTING_COMFORT_MIN,
     SETTING_COMFORT_TARGET,
     SETTING_DEFAULTS,
+    SETTING_LOWER_TARGET,
     SETTING_QUIET_END_WEEKDAY,
     SETTING_QUIET_END_WEEKEND,
     SETTING_QUIET_FLOOR,
@@ -52,7 +53,7 @@ _SEEDS = {
 def seed_settings(options: Mapping[str, Any]) -> dict[str, Any]:
     """Runtime settings for a new entry: seeded from the options, else their defaults."""
     seeded = {key: options.get(opt, OPTION_DEFAULTS.get(opt)) for key, opt in _SEEDS.items()}
-    return {**SETTING_DEFAULTS, **seeded}
+    return {**SETTING_DEFAULTS, **seeded, SETTING_LOWER_TARGET: seeded[SETTING_COMFORT_TARGET]}
 
 
 def default_data(options: Mapping[str, Any]) -> dict[str, Any]:
@@ -78,6 +79,7 @@ def default_data(options: Mapping[str, Any]) -> dict[str, Any]:
         "economics": {},
         "last_plan": None,
         "records": [],
+        "lower": {},  # v0.4: floor-heating mode, slab tracker and setpoint writer
     }
 
 
@@ -113,4 +115,7 @@ async def async_load_planner(store: PlannerStore, options: Mapping[str, Any]) ->
     stored = await store.async_load() or {}
     data.update(stored)
     data["settings"] = {**seed_settings(options), **(stored.get("settings") or {})}
+    # v0.4: the lower comfort target starts at the (upper) comfort target in force
+    if SETTING_LOWER_TARGET not in (stored.get("settings") or {}):
+        data["settings"][SETTING_LOWER_TARGET] = data["settings"].get(SETTING_COMFORT_TARGET)
     return data

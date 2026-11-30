@@ -28,6 +28,7 @@ from .const import (
     CONF_RADIATION_SOURCE,
     CONF_WEATHER_SOURCE,
     SETTING_MAX_AUTHORITY,
+    lower_configured,
 )
 from .coordinator import PlannerCoordinator, PlannerState
 from .core.tariff import free_cap, group_for
@@ -51,6 +52,7 @@ STATUS_STATES = [
     "stalled",
 ]
 LAST_RECORDS = 8
+LOWER_STATUS_KEYS = ("health", "identified", "trust", "joint", "effective_mode", "reason", "guard_reason")
 
 type Getter = Callable[[PlannerState, PlannerCoordinator], Any]
 
@@ -101,6 +103,45 @@ def _status_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
             for r in reversed(records)
         ],
         "warnings": list(s.warnings),
+        **({"lower": {k: s.lower.get(k) for k in LOWER_STATUS_KEYS}} if s.lower else {}),
+    }
+
+
+def _lower_setpoint_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    lo = s.lower
+    last = lo.get("last_write")
+    return {
+        "reason": lo.get("reason"),
+        "explanation": lo.get("explanation"),
+        "mode": lo.get("mode"),
+        "effective_mode": lo.get("effective_mode"),
+        "guard_reason": lo.get("guard_reason"),
+        "would_write": lo.get("would_write"),
+        "current": lo.get("current"),
+        "target": _num(lo.get("target"), 2),
+        "last_write": [_iso(last[0]), last[1]] if last else None,
+        "hold_until": _iso(lo.get("hold_until")),
+        "writes_24h": lo.get("writes_24h"),
+        "joint": lo.get("joint"),
+        "identified": lo.get("identified"),
+        "trust": lo.get("trust"),
+        "heat_kwh_24h": _num(lo.get("kwh_heat_24h"), 1),
+        "plan": [{"start": _iso(a), "end": _iso(b), "setpoint": sp} for a, b, sp in lo.get("plan") or []],
+    }
+
+
+def _lower_temp_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    lo = s.lower
+    sensors = {
+        r.entity_id: {"value": r.value, "age": _num(r.age_s, 0), "health": str(r.health)}
+        for r in (s.inputs.lower if s.inputs else ())
+    }
+    return {
+        "sigma": _num(lo.get("sigma")),
+        "slab": _num(lo.get("t_slab"), 2),
+        "loop_opening": _num(lo.get("g"), 2),
+        "sensors": sensors,
+        "trajectory": [[_iso(t), _num(v, 2)] for t, v in lo.get("trajectory") or []],
     }
 
 
@@ -478,6 +519,25 @@ ECONOMICS_SENSORS: tuple[PlannerSensorDescription, ...] = tuple(
 DAILY_KEYS = frozenset({"savings_today"} | {d.key for d in ECONOMICS_SENSORS if d.key.endswith("_today")})
 MONTHLY_KEYS = frozenset({"savings_month"} | {d.key for d in ECONOMICS_SENSORS if d.key.endswith("_month")})
 
+# v0.4 lower zone: created when a lower zone is configured
+LOWER_SENSORS: tuple[PlannerSensorDescription, ...] = (
+    PlannerSensorDescription(
+        key="lower_setpoint",
+        suggested_display_precision=1,
+        **TEMP,
+        weather=True,
+        value=lambda s, c: _num(s.lower.get("setpoint"), 2),
+        attrs=_lower_setpoint_attrs,
+    ),
+    PlannerSensorDescription(
+        key="lower_temperature",
+        suggested_display_precision=1,
+        **TEMP,
+        value=lambda s, c: _num(s.lower.get("t_low"), 2),
+        attrs=_lower_temp_attrs,
+    ),
+)
+
 HOT_WATER_SENSOR = PlannerSensorDescription(
     key="next_hot_water_boost",
     device_class=SensorDeviceClass.TIMESTAMP,
@@ -520,6 +580,8 @@ async def async_setup_entry(
         entities.append(PlannerSensor(coordinator, HOT_WATER_SENSOR))
     if rt.options.get(CONF_HW_ACTIVE_ENTITY):
         entities.append(PlannerSensor(coordinator, HOT_WATER_PLAN_SENSOR))
+    if lower_configured(rt.options):
+        entities += [PlannerSensor(coordinator, desc) for desc in LOWER_SENSORS]
     async_add_entities(entities)
 
 

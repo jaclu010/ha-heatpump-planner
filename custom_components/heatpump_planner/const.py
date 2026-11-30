@@ -195,6 +195,22 @@ CONF_HW_NORMAL_STOP_C: Final = "hw_normal_stop_c"
 CONF_HW_LUX_STOP_C: Final = "hw_lux_stop_c"
 CONF_HW_BIG_DRAW_C: Final = "hw_big_draw_c"
 
+# --- Options: lower zone (v0.4: floor heating on the same supply) -------------------------------------------
+CONF_LOWER_ENTITIES: Final = "lower_entities"  # lower-zone room sensors
+CONF_LOWER_ADJUST: Final = "lower_adjust"  # {entity_id: {"offset": K, "weight": w, "stale_min": min|None}}
+CONF_FLOOR_ENTITIES: Final = "floor_entities"  # floor temperature sensors (optional)
+CONF_LOOP_ENTITIES: Final = "loop_entities"  # loop heating on/off or PI output % (optional)
+CONF_LOWER_OPEN_SHARE_PCT: Final = "lower_open_share_pct"  # loops that are always open, % of all loops
+CONF_LOWER_SETPOINT_ENTITIES: Final = "lower_setpoint_entities"  # number / input_number / climate
+CONF_LOWER_SP_MIN: Final = "lower_sp_min"
+CONF_LOWER_SP_MAX: Final = "lower_sp_max"
+CONF_LOWER_SP_STEP: Final = "lower_sp_step"
+CONF_LOWER_MIN_INTERVAL_MIN: Final = "lower_min_interval_min"
+CONF_LOWER_MAX_WRITES_DAY: Final = "lower_max_writes_day"
+CONF_LOWER_FALLBACK_SP: Final = "lower_fallback_sp"  # None = the lower comfort target
+CONF_LOWER_BAND_BELOW: Final = "lower_band_below"
+CONF_LOWER_BAND_ABOVE: Final = "lower_band_above"
+
 # --- Options: learning --------------------------------------------------------------------------------------
 CONF_TRAINING_SINCE: Final = "training_since"
 CONF_FIT_HOUR: Final = "fit_hour"
@@ -365,6 +381,16 @@ OPTION_DEFAULTS: Final[dict[str, Any]] = {
     CONF_HW_NORMAL_STOP_C: d.HW_NORMAL_STOP_C,
     CONF_HW_LUX_STOP_C: d.HW_LUX_STOP_C,
     CONF_HW_BIG_DRAW_C: d.HW_BIG_DRAW_C,
+    CONF_LOWER_ADJUST: {},
+    CONF_LOWER_OPEN_SHARE_PCT: 0.0,
+    CONF_LOWER_SP_MIN: d.LOWER_SP_MIN,
+    CONF_LOWER_SP_MAX: d.LOWER_SP_MAX,
+    CONF_LOWER_SP_STEP: d.LOWER_SP_STEP,
+    CONF_LOWER_MIN_INTERVAL_MIN: d.LOWER_MIN_INTERVAL_MIN,
+    CONF_LOWER_MAX_WRITES_DAY: d.LOWER_MAX_WRITES_DAY,
+    CONF_LOWER_FALLBACK_SP: None,
+    CONF_LOWER_BAND_BELOW: d.LOWER_BAND_BELOW,
+    CONF_LOWER_BAND_ABOVE: d.LOWER_BAND_ABOVE,
     CONF_FIT_HOUR: _hms(d.FIT_TIME_MIN),
     CONF_PRIOR_TAU_H: d.PRIOR_TAU_H,
     CONF_LEASE_ENABLED: False,
@@ -401,6 +427,7 @@ SETTING_QUIET_END_WEEKDAY: Final = "quiet_end_weekday"
 SETTING_QUIET_END_WEEKEND: Final = "quiet_end_weekend"
 SETTING_HW_BOOST_ENABLED: Final = "hw_boost_enabled"
 SETTING_TARIFF_ACTIVE: Final = "tariff_active"
+SETTING_LOWER_TARGET: Final = "lower_comfort_target"  # v0.4; seeded from the (upper) comfort target
 
 # Settings without an option seed; the others are seeded from the options above.
 SETTING_DEFAULTS: Final[dict[str, Any]] = {
@@ -411,3 +438,9 @@ SETTING_DEFAULTS: Final[dict[str, Any]] = {
     SETTING_TARIFF_ACTIVE: True,
 }
 DEFAULT_MODE: Final = Mode.SHADOW
+DEFAULT_LOWER_MODE: Final = Mode.SHADOW  # v0.4 floor-heating control (select), independent of the mode
+
+
+def lower_configured(options: dict[str, Any] | Any) -> bool:
+    """v0.4: a lower zone is configured (at least one lower-zone room sensor)."""
+    return bool(options.get(CONF_LOWER_ENTITIES))

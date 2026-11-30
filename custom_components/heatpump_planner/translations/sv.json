@@ -927,7 +927,8 @@
           "hot_water": "Varmvatten",
           "learning": "Inlärning",
           "safety": "Säkerhet",
-          "advanced": "Avancerat"
+          "advanced": "Avancerat",
+          "lower_zone": "Golvvärme / undre zon"
         }
       },
       "price": {
@@ -945,6 +946,72 @@
         "menu_options": {
           "weather_open_meteo": "Open-Meteo (rekommenderas)",
           "weather_entity": "Väderentitet"
+        }
+      },
+      "lower_zone": {
+        "title": "Golvvärme / undre zon",
+        "description": "Valfri andra zon på samma framledning, t.ex. golvvärme i en betongplatta där egna rumstermostater öppnar och stänger slingorna. Planeraren modellerar båda zonerna och kan flytta golvvärmens börvärde (ladda plattan när elen är billig, låta den vila när den är dyr); termostaterna fortsätter att reglera. Börja i skuggläge: väljaren \"Golvvärmestyrning\" står på skugga från början och live kräver att planeraren också är live. Lämna rumsgivarna tomma för att stänga av den undre zonen.",
+        "data": {
+          "lower_entities": "Rumsgivare i undre zonen",
+          "floor_entities": "Golvtemperaturgivare",
+          "loop_entities": "Slingornas status",
+          "lower_open_share_pct": "Alltid öppna slingor",
+          "lower_setpoint_entities": "Börvärdesutgångar",
+          "lower_sp_min": "Lägsta börvärde",
+          "lower_sp_max": "Högsta börvärde",
+          "lower_sp_step": "Börvärdessteg",
+          "lower_min_interval_min": "Minsta tid mellan börvärdesändringar",
+          "lower_max_writes_day": "Börvärdesändringar per dygn",
+          "lower_fallback_sp": "Reservbörvärde",
+          "lower_band_below": "Komfortband under målet",
+          "lower_band_above": "Komfortband över målet"
+        },
+        "data_description": {
+          "lower_entities": "1–4 temperaturgivare i undre zonens rum (t.ex. värmepumpens rumsgivare på nedervåningen).",
+          "floor_entities": "Valfritt. Golv- eller plattemperaturer; de ersätter den uppskattade plattemperaturen.",
+          "loop_entities": "Valfritt. Per slinga värmestatus (på/av) eller regulatorns PI-utsignal i %. Utan dem modellerar planeraren termostaterna.",
+          "lower_open_share_pct": "Andel slingor utan termostat (alltid öppna), t.ex. 12,5 % för 1 av 8 slingor.",
+          "lower_setpoint_entities": "number-, input_number- eller climate-entiteter; samma börvärde skrivs till alla (climate via set_temperature). Börja med en platshållare (input_number) medan du granskar planen.",
+          "lower_sp_min": "Planeraren skriver aldrig lägre än så, och aldrig under komfortmålet nere minus 1,5 °C.",
+          "lower_sp_max": "Planeraren skriver aldrig högre än så.",
+          "lower_sp_step": "Börvärden avrundas till detta steg.",
+          "lower_min_interval_min": "Golvvärme reagerar på timmar; detta håller skrivningarna sällsynta.",
+          "lower_max_writes_day": "Högst så många börvärdesskrivningar per 24 timmar.",
+          "lower_fallback_sp": "Skrivs när golvvärmestyrningen lämnar live och när Home Assistant stängs av (inte vid omstart), om börvärdet fortfarande är planerarens. Tomt = komfortmålet nere.",
+          "lower_band_below": "Hur långt under komfortmålet nere zonen får gå innan det kostar komfort.",
+          "lower_band_above": "Hur långt över komfortmålet nere zonen får gå medan plattan laddas."
+        }
+      },
+      "lower_sensors": {
+        "title": "Givare i undre zonen: justering och vikt",
+        "description": "Givare i ordning:\n\n{sensors}\n\nKomfortmålet nere gäller givare med justering 0. Justeringen läggs till givarens värde så att den hamnar på samma skala.",
+        "data": {
+          "sensor_1_offset": "Givare 1: justering",
+          "sensor_1_weight": "Givare 1: vikt",
+          "sensor_1_stale_min": "Givare 1: inaktuell efter",
+          "sensor_2_offset": "Givare 2: justering",
+          "sensor_2_weight": "Givare 2: vikt",
+          "sensor_2_stale_min": "Givare 2: inaktuell efter",
+          "sensor_3_offset": "Givare 3: justering",
+          "sensor_3_weight": "Givare 3: vikt",
+          "sensor_3_stale_min": "Givare 3: inaktuell efter",
+          "sensor_4_offset": "Givare 4: justering",
+          "sensor_4_weight": "Givare 4: vikt",
+          "sensor_4_stale_min": "Givare 4: inaktuell efter"
+        },
+        "data_description": {
+          "sensor_1_offset": "°C som läggs till givarens värde innan givarna vägs ihop. 0 = givaren mäter det komfortmålet avser.",
+          "sensor_1_weight": "Givarens andel i medelvärdet. 1 = lika som de andra, 0 = används bara om ingen annan givare är aktuell.",
+          "sensor_1_stale_min": "Valfritt. Minuter utan rapport innan givaren räknas bort. Tomt = standardregeln (minst tre rapportintervall och Inomhusgivare inaktuell efter).",
+          "sensor_2_offset": "°C som läggs till givarens värde innan givarna vägs ihop. 0 = givaren mäter det komfortmålet avser.",
+          "sensor_2_weight": "Givarens andel i medelvärdet. 1 = lika som de andra, 0 = används bara om ingen annan givare är aktuell.",
+          "sensor_2_stale_min": "Valfritt. Minuter utan rapport innan givaren räknas bort. Tomt = standardregeln (minst tre rapportintervall och Inomhusgivare inaktuell efter).",
+          "sensor_3_offset": "°C som läggs till givarens värde innan givarna vägs ihop. 0 = givaren mäter det komfortmålet avser.",
+          "sensor_3_weight": "Givarens andel i medelvärdet. 1 = lika som de andra, 0 = används bara om ingen annan givare är aktuell.",
+          "sensor_3_stale_min": "Valfritt. Minuter utan rapport innan givaren räknas bort. Tomt = standardregeln (minst tre rapportintervall och Inomhusgivare inaktuell efter).",
+          "sensor_4_offset": "°C som läggs till givarens värde innan givarna vägs ihop. 0 = givaren mäter det komfortmålet avser.",
+          "sensor_4_weight": "Givarens andel i medelvärdet. 1 = lika som de andra, 0 = används bara om ingen annan givare är aktuell.",
+          "sensor_4_stale_min": "Valfritt. Minuter utan rapport innan givaren räknas bort. Tomt = standardregeln (minst tre rapportintervall och Inomhusgivare inaktuell efter)."
         }
       }
     },
@@ -964,7 +1031,9 @@
       "rate_required": "Ange pris eller prisgivare för varje aktiv grupp.",
       "hw_output_required": "Välj entiteten som startar en varmvattenhöjning.",
       "indoor_weights_zero": "Minst en givare måste ha en vikt större än 0.",
-      "hw_temperature_order": "Temperaturerna måste stiga: stort uttag < normal start < normal stopp ≤ stopp vid höjning."
+      "hw_temperature_order": "Temperaturerna måste stiga: stort uttag < normal start < normal stopp ≤ stopp vid höjning.",
+      "lower_sensor_required": "En börvärdesutgång kräver minst en rumsgivare i undre zonen.",
+      "lower_sp_range": "Börvärdesintervallet måste rymma minst ett steg."
     }
   },
   "entity": {
@@ -1094,6 +1163,12 @@
       },
       "hot_water_plan": {
         "name": "Varmvattenplan"
+      },
+      "lower_setpoint": {
+        "name": "Golvvärme: önskat börvärde"
+      },
+      "lower_temperature": {
+        "name": "Uppskattad temperatur nere"
       }
     },
     "binary_sensor": {
@@ -1113,6 +1188,14 @@
     "select": {
       "mode": {
         "name": "Läge",
+        "state": {
+          "off": "Av",
+          "shadow": "Skugga",
+          "live": "Live"
+        }
+      },
+      "lower_control": {
+        "name": "Golvvärmestyrning",
         "state": {
           "off": "Av",
           "shadow": "Skugga",
@@ -1138,6 +1221,9 @@
       },
       "quiet_floor": {
         "name": "Nattgolv"
+      },
+      "lower_comfort_target": {
+        "name": "Komfortmål nere"
       }
     },
     "switch": {

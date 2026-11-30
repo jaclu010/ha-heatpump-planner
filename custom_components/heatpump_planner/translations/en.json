@@ -927,7 +927,8 @@
           "hot_water": "Hot water",
           "learning": "Learning",
           "safety": "Safety",
-          "advanced": "Advanced"
+          "advanced": "Advanced",
+          "lower_zone": "Floor heating / lower zone"
         }
       },
       "price": {
@@ -945,6 +946,72 @@
         "menu_options": {
           "weather_open_meteo": "Open-Meteo (recommended)",
           "weather_entity": "Weather entity"
+        }
+      },
+      "lower_zone": {
+        "title": "Floor heating / lower zone",
+        "description": "Optional second zone on the same supply, e.g. a floor heating in a concrete slab whose own room thermostats open and close the loops. The planner models both zones and can shift the floor-heating setpoint (charge the slab when electricity is cheap, let it coast when it is expensive); the thermostats keep regulating. Start in shadow: the \"Floor-heating control\" select is shadow by default and live needs the planner live too. Leave the room sensors empty to turn the lower zone off.",
+        "data": {
+          "lower_entities": "Lower-zone room sensors",
+          "floor_entities": "Floor temperature sensors",
+          "loop_entities": "Loop states",
+          "lower_open_share_pct": "Always-open loops",
+          "lower_setpoint_entities": "Setpoint outputs",
+          "lower_sp_min": "Lowest setpoint",
+          "lower_sp_max": "Highest setpoint",
+          "lower_sp_step": "Setpoint step",
+          "lower_min_interval_min": "Minimum time between setpoint changes",
+          "lower_max_writes_day": "Setpoint changes per day",
+          "lower_fallback_sp": "Fallback setpoint",
+          "lower_band_below": "Comfort band below the target",
+          "lower_band_above": "Comfort band above the target"
+        },
+        "data_description": {
+          "lower_entities": "1–4 temperature sensors in the lower zone's rooms (e.g. the heat pump's room sensor downstairs).",
+          "floor_entities": "Optional. Floor or slab temperatures; they replace the estimated slab temperature.",
+          "loop_entities": "Optional. Per loop the heat status (on/off) or the controller's PI output in %. Without them the planner models the thermostats.",
+          "lower_open_share_pct": "Share of the loops without a thermostat (always open), e.g. 12.5 % for 1 of 8 loops.",
+          "lower_setpoint_entities": "number, input_number or climate entities; the same setpoint is written to all of them (climate via set_temperature). Start with a placeholder input_number while you check the plan.",
+          "lower_sp_min": "The planner never writes below this, nor below the lower comfort target minus 1.5 °C.",
+          "lower_sp_max": "The planner never writes above this.",
+          "lower_sp_step": "Setpoints are rounded to this step.",
+          "lower_min_interval_min": "A floor heating reacts over hours; this keeps the writes rare.",
+          "lower_max_writes_day": "At most this many setpoint writes in 24 hours.",
+          "lower_fallback_sp": "Written when the floor-heating control leaves live and when Home Assistant stops (not on a restart), if the setpoint still holds the planner's value. Empty = the lower comfort target.",
+          "lower_band_below": "How far below the lower comfort target the zone may go before it costs comfort.",
+          "lower_band_above": "How far above the lower comfort target the zone may go while the slab is charged."
+        }
+      },
+      "lower_sensors": {
+        "title": "Lower-zone sensors: offset and weight",
+        "description": "Sensors in order:\n\n{sensors}\n\nThe lower comfort target refers to sensors with offset 0. The offset is added to a sensor's value to put it on the same scale.",
+        "data": {
+          "sensor_1_offset": "Sensor 1: offset",
+          "sensor_1_weight": "Sensor 1: weight",
+          "sensor_1_stale_min": "Sensor 1: stale after",
+          "sensor_2_offset": "Sensor 2: offset",
+          "sensor_2_weight": "Sensor 2: weight",
+          "sensor_2_stale_min": "Sensor 2: stale after",
+          "sensor_3_offset": "Sensor 3: offset",
+          "sensor_3_weight": "Sensor 3: weight",
+          "sensor_3_stale_min": "Sensor 3: stale after",
+          "sensor_4_offset": "Sensor 4: offset",
+          "sensor_4_weight": "Sensor 4: weight",
+          "sensor_4_stale_min": "Sensor 4: stale after"
+        },
+        "data_description": {
+          "sensor_1_offset": "°C added to the sensor's value before the sensors are combined. 0 = the sensor measures what the comfort target refers to.",
+          "sensor_1_weight": "The sensor's share in the mean. 1 = like the others, 0 = only used when no other sensor is fresh.",
+          "sensor_1_stale_min": "Optional. Minutes without a report before the sensor is left out. Empty = the default rule (at least three report intervals and Indoor sensor stale after).",
+          "sensor_2_offset": "°C added to the sensor's value before the sensors are combined. 0 = the sensor measures what the comfort target refers to.",
+          "sensor_2_weight": "The sensor's share in the mean. 1 = like the others, 0 = only used when no other sensor is fresh.",
+          "sensor_2_stale_min": "Optional. Minutes without a report before the sensor is left out. Empty = the default rule (at least three report intervals and Indoor sensor stale after).",
+          "sensor_3_offset": "°C added to the sensor's value before the sensors are combined. 0 = the sensor measures what the comfort target refers to.",
+          "sensor_3_weight": "The sensor's share in the mean. 1 = like the others, 0 = only used when no other sensor is fresh.",
+          "sensor_3_stale_min": "Optional. Minutes without a report before the sensor is left out. Empty = the default rule (at least three report intervals and Indoor sensor stale after).",
+          "sensor_4_offset": "°C added to the sensor's value before the sensors are combined. 0 = the sensor measures what the comfort target refers to.",
+          "sensor_4_weight": "The sensor's share in the mean. 1 = like the others, 0 = only used when no other sensor is fresh.",
+          "sensor_4_stale_min": "Optional. Minutes without a report before the sensor is left out. Empty = the default rule (at least three report intervals and Indoor sensor stale after)."
         }
       }
     },
@@ -964,7 +1031,9 @@
       "rate_required": "Give each active group a rate or a rate sensor.",
       "hw_output_required": "Pick the entity that starts a hot-water boost.",
       "indoor_weights_zero": "At least one sensor needs a weight above 0.",
-      "hw_temperature_order": "The temperatures must rise: big draw < normal start < normal stop ≤ boost stop."
+      "hw_temperature_order": "The temperatures must rise: big draw < normal start < normal stop ≤ boost stop.",
+      "lower_sensor_required": "A setpoint output needs at least one lower-zone room sensor.",
+      "lower_sp_range": "The setpoint range must hold at least one step."
     }
   },
   "entity": {
@@ -1094,6 +1163,12 @@
       },
       "hot_water_plan": {
         "name": "Hot-water plan"
+      },
+      "lower_setpoint": {
+        "name": "Floor heating: desired setpoint"
+      },
+      "lower_temperature": {
+        "name": "Estimated temperature downstairs"
       }
     },
     "binary_sensor": {
@@ -1113,6 +1188,14 @@
     "select": {
       "mode": {
         "name": "Mode",
+        "state": {
+          "off": "Off",
+          "shadow": "Shadow",
+          "live": "Live"
+        }
+      },
+      "lower_control": {
+        "name": "Floor-heating control",
         "state": {
           "off": "Off",
           "shadow": "Shadow",
@@ -1138,6 +1221,9 @@
       },
       "quiet_floor": {
         "name": "Night floor"
+      },
+      "lower_comfort_target": {
+        "name": "Comfort target downstairs"
       }
     },
     "switch": {

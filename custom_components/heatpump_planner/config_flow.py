@@ -27,6 +27,8 @@ from .const import (
     CONF_HW_OUTPUT_ENTITY,
     CONF_INDOOR_ADJUST,
     CONF_INDOOR_ENTITIES,
+    CONF_LOWER_ADJUST,
+    CONF_LOWER_ENTITIES,
     CONF_NAME,
     CONF_NORDPOOL_AREA,
     CONF_NORDPOOL_CURRENCY,
@@ -49,7 +51,7 @@ from .storage import PlannerStore
 PRICE_STEPS = ("price_nordpool", "price_ha_nordpool", "price_entity")
 WEATHER_STEPS = ("weather_open_meteo", "weather_entity")
 OPTIONS_MENU = ("outputs", "sensors", "indoor_sensors", "heat_pump", "price", "price_model", "price_fallback", "weather",
-                "comfort_advanced", "power_tariff", "hot_water", "learning", "safety", "advanced")  # fmt: skip
+                "comfort_advanced", "power_tariff", "hot_water", "lower_zone", "learning", "safety", "advanced")  # fmt: skip
 
 
 class _SourceSteps:
@@ -404,6 +406,8 @@ class HeatpumpPlannerOptionsFlow(_SourceSteps, OptionsFlowWithReload):
                 return await self.async_step_fallback_ha_nordpool()
             if source == "entity":
                 return await self.async_step_fallback_entity()
+        if step_id == "lower_zone" and self._options.get(CONF_LOWER_ENTITIES):
+            return await self.async_step_lower_sensors()
         hw_domain = str(self._options.get(CONF_HW_OUTPUT_ENTITY, "")).partition(".")[0]
         if step_id == "hot_water" and hw_domain in fs.HW_SELECT_DOMAINS:
             return await self.async_step_hw_boost_option()
@@ -450,6 +454,27 @@ class HeatpumpPlannerOptionsFlow(_SourceSteps, OptionsFlowWithReload):
         else:
             suggested = fs.indoor_adjust_form(indoor, self._options.get(CONF_INDOOR_ADJUST) or {})
         return self._form("indoor_sensors", schema, suggested, errors, placeholders)
+
+    async def async_step_lower_zone(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """v0.4 floor heating / lower zone: sensors, loop states and the setpoint output."""
+        return await self._simple("lower_zone", fs.lower_zone_schema(), user_input,
+                                  lambda o: fs.validate_lower_zone(self.hass, o))  # fmt: skip
+
+    async def async_step_lower_sensors(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Per lower-zone sensor: comfort offset, zone weight and an optional stale override."""
+        lower = list(self._options.get(CONF_LOWER_ENTITIES) or [])
+        schema = fs.indoor_adjust_schema(len(lower))
+        placeholders = {"sensors": fs.indoor_list(self.hass, lower)}
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            adjust, errors = fs.indoor_adjust_from_form(lower, user_input)
+            if not errors:
+                self._options = {**self._options, CONF_LOWER_ADJUST: adjust}
+                return self.async_create_entry(data=self._options)
+            suggested: Mapping[str, Any] = user_input
+        else:
+            suggested = fs.indoor_adjust_form(lower, self._options.get(CONF_LOWER_ADJUST) or {})
+        return self._form("lower_sensors", schema, suggested, errors, placeholders)
 
     async def async_step_heat_pump(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Optional heat-pump signals and priors."""

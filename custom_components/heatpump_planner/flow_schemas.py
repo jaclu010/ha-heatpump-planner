@@ -82,6 +82,7 @@ from .const import (
     CONF_FINE_BLOCK_MIN,
     CONF_FINE_ZONE_H,
     CONF_FIT_HOUR,
+    CONF_FLOOR_ENTITIES,
     CONF_GRID_DAY_END,
     CONF_GRID_DAY_START,
     CONF_GRID_FEE_DAY,
@@ -123,6 +124,18 @@ from .const import (
     CONF_LEASE_KIND,
     CONF_LEASE_TOPIC,
     CONF_LON_OVERRIDE,
+    CONF_LOOP_ENTITIES,
+    CONF_LOWER_BAND_ABOVE,
+    CONF_LOWER_BAND_BELOW,
+    CONF_LOWER_ENTITIES,
+    CONF_LOWER_FALLBACK_SP,
+    CONF_LOWER_MAX_WRITES_DAY,
+    CONF_LOWER_MIN_INTERVAL_MIN,
+    CONF_LOWER_OPEN_SHARE_PCT,
+    CONF_LOWER_SETPOINT_ENTITIES,
+    CONF_LOWER_SP_MAX,
+    CONF_LOWER_SP_MIN,
+    CONF_LOWER_SP_STEP,
     CONF_MARKUP_FIXED,
     CONF_MARKUP_PCT,
     CONF_MAX_FREQ_ENTITY,
@@ -233,7 +246,7 @@ INT_CHOICE_KEYS = frozenset({CONF_INTERVAL_MIN, CONF_FINE_BLOCK_MIN, CONF_GRID_W
                              CONF_DAY_MONTHS, CONF_NIGHT_WEEKDAYS, CONF_NIGHT_MONTHS,
                              CONF_TARIFF_SUMMER_MONTHS})  # fmt: skip
 # Number selectors return floats; these options are integers.
-INT_KEYS = frozenset({CONF_OFFSET_MIN, CONF_OFFSET_MAX, CONF_FALLBACK_OFFSET, CONF_MIN_WRITE_INTERVAL_MIN,
+INT_KEYS = frozenset({CONF_LOWER_MIN_INTERVAL_MIN, CONF_LOWER_MAX_WRITES_DAY, CONF_OFFSET_MIN, CONF_OFFSET_MAX, CONF_FALLBACK_OFFSET, CONF_MIN_WRITE_INTERVAL_MIN,
                       CONF_UP_PER_WRITE, CONF_DOWN_PER_WRITE, CONF_DAILY_WRITE_BUDGET, CONF_EXTERNAL_HOLD_MIN,
                       CONF_USER_HOLD_MIN, CONF_HW_DURATION_MIN, CONF_HW_MAX_PER_DAY, CONF_HW_MIN_SPREAD_PCT,
                       CONF_DAY_TOP_N, CONF_NIGHT_TOP_N, CONF_HORIZON_H})  # fmt: skip
@@ -936,6 +949,42 @@ def hot_water_schema() -> vol.Schema:
         _opt(CONF_HW_LUX_STOP_C): _number(20, 80, 1, "°C"),
         _opt(CONF_HW_BIG_DRAW_C): _number(5, 45, 1, "°C"),
     })  # fmt: skip
+
+
+def lower_zone_schema() -> vol.Schema:
+    """v0.4 lower zone (floor heating): sensors, loop states, setpoint outputs and their limits."""
+    return vol.Schema({
+        vol.Optional(CONF_LOWER_ENTITIES): _entity("sensor", "temperature", multiple=True),
+        vol.Optional(CONF_FLOOR_ENTITIES): _entity("sensor", "temperature", multiple=True),
+        vol.Optional(CONF_LOOP_ENTITIES): _entity(["binary_sensor", "sensor", "switch"], multiple=True),
+        _opt(CONF_LOWER_OPEN_SHARE_PCT): _number(0, 100, 1, "%"),
+        vol.Optional(CONF_LOWER_SETPOINT_ENTITIES): _entity(["number", "input_number", "climate"], multiple=True),
+        _opt(CONF_LOWER_SP_MIN): _number(10, 30, 0.5, "°C"),
+        _opt(CONF_LOWER_SP_MAX): _number(10, 30, 0.5, "°C"),
+        _opt(CONF_LOWER_SP_STEP): _number(0.1, 1.0, 0.1, "°C"),
+        _opt(CONF_LOWER_MIN_INTERVAL_MIN): _number(15, 720, 5, "min"),
+        _opt(CONF_LOWER_MAX_WRITES_DAY): _number(1, 48, 1),
+        vol.Optional(CONF_LOWER_FALLBACK_SP): _number(10, 30, 0.5, "°C"),
+        _opt(CONF_LOWER_BAND_BELOW): _number(0.1, 3.0, 0.1, "°C"),
+        _opt(CONF_LOWER_BAND_ABOVE): _number(0.1, 3.0, 0.1, "°C"),
+    })  # fmt: skip
+
+
+def validate_lower_zone(hass: HomeAssistant, data: Mapping[str, Any]) -> dict[str, str]:
+    """1–4 lower room sensors at 5–35 °C (or none: no lower zone), a setpoint range that holds one step."""
+    lower = list(data.get(CONF_LOWER_ENTITIES) or [])
+    if len(lower) > INDOOR_MAX:
+        return {CONF_LOWER_ENTITIES: "indoor_count"}
+    if not all(_in_range(hass, e, 5.0, 35.0) for e in lower):
+        return {CONF_LOWER_ENTITIES: "indoor_implausible"}
+    if data.get(CONF_LOWER_SETPOINT_ENTITIES) and not lower:
+        return {CONF_LOWER_ENTITIES: "lower_sensor_required"}
+    lo = float(data.get(CONF_LOWER_SP_MIN, OPTION_DEFAULTS[CONF_LOWER_SP_MIN]))
+    hi = float(data.get(CONF_LOWER_SP_MAX, OPTION_DEFAULTS[CONF_LOWER_SP_MAX]))
+    step = float(data.get(CONF_LOWER_SP_STEP, OPTION_DEFAULTS[CONF_LOWER_SP_STEP]))
+    if hi - lo < step:
+        return {"base": "lower_sp_range"}
+    return {}
 
 
 def validate_hot_water(data: Mapping[str, Any]) -> dict[str, str]:

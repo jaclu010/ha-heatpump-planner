@@ -95,5 +95,12 @@ async def async_get_config_entry_diagnostics(
             "forecast_err": coord.fc_err.to_dict(),
             "buffer": {"rows": len(rt.buf), "events": len(rt.buf.events().t)},
             "timing": _timing(list(coord.timing)),
+            "lower": {  # v0.4 lower zone; empty report without one
+                "mode": str(coord.lower_mode),
+                "report": {k: v for k, v in coord.lower_report.items() if k != "trajectory"},
+                "slab": coord.slab.as_dict(),
+                "writer": rt.lower_writer.as_dict() if rt.lower_writer is not None else None,
+                "model": serialize.dump(rt.learner.model.lower) if rt.learner.model.lower else None,
+            },
         }
     )

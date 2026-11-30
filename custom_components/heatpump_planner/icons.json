@@ -1,6 +1,12 @@
 {
   "entity": {
     "sensor": {
+      "lower_setpoint": {
+        "default": "mdi:heating-coil"
+      },
+      "lower_temperature": {
+        "default": "mdi:home-floor-negative-1"
+      },
       "status": {
         "default": "mdi:heat-pump-outline",
         "state": {
@@ -61,12 +67,23 @@
       }
     },
     "select": {
+      "lower_control": {
+        "default": "mdi:heating-coil",
+        "state": {
+          "off": "mdi:power-off",
+          "shadow": "mdi:eye-outline",
+          "live": "mdi:play-circle-outline"
+        }
+      },
       "mode": {
         "default": "mdi:power-settings",
         "state": { "off": "mdi:power-off", "shadow": "mdi:eye-outline", "live": "mdi:play-circle-outline" }
       }
     },
     "number": {
+      "lower_comfort_target": {
+        "default": "mdi:home-thermometer-outline"
+      },
       "comfort_target": { "default": "mdi:thermometer" },
       "comfort_min": { "default": "mdi:thermometer-low" },
       "flexibility": { "default": "mdi:scale-balance" },

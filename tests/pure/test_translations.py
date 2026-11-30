@@ -60,6 +60,7 @@ def test_states_issues_and_exceptions(tr: dict[str, Any]) -> None:
     assert set(sensor["reason"]["state"]) == {str(r) for r in Reason}
     assert set(sensor["status"]["state"]) == set(STATUS)
     assert set(tr["entity"]["select"]["mode"]["state"]) == {"off", "shadow", "live"}
+    assert set(tr["entity"]["select"]["lower_control"]["state"]) == {"off", "shadow", "live"}
     assert set(tr["issues"]) == set(_module_constant("KEYS", "issues.py"))
     for key, issue in tr["issues"].items():
         assert issue["title"] and issue["description"]
@@ -92,4 +93,4 @@ def test_config_steps_have_titles_and_menus() -> None:
                 assert section["name"] and section["data"]
     assert set(EN["config"]["step"]["price_source"]["menu_options"]) == {
         "price_nordpool", "price_ha_nordpool", "price_entity"}  # fmt: skip
-    assert len(EN["options"]["step"]["init"]["menu_options"]) == 14
+    assert len(EN["options"]["step"]["init"]["menu_options"]) == 15  # v0.4: lower_zone

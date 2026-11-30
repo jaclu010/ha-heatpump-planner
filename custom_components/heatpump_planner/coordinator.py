@@ -77,12 +77,14 @@ from .const import (
     CONF_SWITCH_COST_PER_STEP_KWH,
     CONF_UP_PER_WRITE,
     CONF_USER_HOLD_MIN,
+    DEFAULT_LOWER_MODE,
     DOMAIN,
     OPTION_DEFAULTS,
     SETTING_COMFORT_MIN,
     SETTING_COMFORT_TARGET,
     SETTING_FLEXIBILITY,
     SETTING_HW_BOOST_ENABLED,
+    SETTING_LOWER_TARGET,
     SETTING_MAX_AUTHORITY,
     SETTING_QUIET_END_WEEKDAY,
     SETTING_QUIET_END_WEEKEND,
@@ -92,9 +94,10 @@ from .const import (
     SETTING_QUIET_SETBACK,
     SETTING_QUIET_START,
     SETTING_TARIFF_ACTIVE,
+    lower_configured,
 )
 from .core import defaults as d
-from .core import serialize
+from .core import serialize, zones
 from .core.baseline import quarter_savings
 from .core.comfort import ComfortSettings, build_schedule, sanitize
 from .core.curve import absolute, bias_now, supply
@@ -156,6 +159,10 @@ from .core.types import (
 from .core.weather_parse import extend_persistence
 from .hotwater_ha import hw_plan_report
 from .inputs import InputSnapshot, indoor_adjust_for
+from .lower_ha import SlabTracker, build_inputs, effective_mode, floor_mean, loop_g, lower_room, open_share
+from .lower_ha import decide as lower_decide
+from .lower_ha import explanation as lower_explanation
+from .lower_ha import prev_setpoints as lower_prev
 from .providers.price_chain import price_model_from_options, price_options_digest
 from .storage import SAVE_DELAY_S
 from .writer import ExternalState, now_ts
@@ -227,6 +234,7 @@ class PlannerState:
     regime_breaks: tuple[tuple[int, str, str], ...] = ()
     economics: dict[str, Any] = field(default_factory=dict)  # today / month / days / peaks (v0.3)
     hw_report: dict[str, Any] = field(default_factory=dict)  # hot-water pattern and pre-charge plan (v0.3)
+    lower: dict[str, Any] = field(default_factory=dict)  # v0.4 lower zone report; empty without a lower zone
 
 
 RESTART_CALL_WINDOW_S = 600  # a homeassistant.restart call this recent makes the stop a restart
@@ -319,6 +327,11 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self._refresh_task: asyncio.Task | None = None
         self._last_refresh: int | None = None
         self.timing: deque[float] = deque(maxlen=96)
+        low = stored.get("lower") or {}
+        self.lower_mode = Mode(low.get("mode") or DEFAULT_LOWER_MODE)  # v0.4 floor-heating select
+        self.slab = SlabTracker.from_dict(low.get("slab"))
+        self.lower_report: dict[str, Any] = {}
+        self._lower_inp = None
 
     def _restore_plans(self, stored: dict[str, Any]) -> None:
         try:
@@ -399,6 +412,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         """HA stop: best-effort release when live and below the fallback (not on a restart with the
         heartbeat lease enabled), then save."""
         await self.rt.writer.async_stop_release(restart=self._restarting())
+        if self.rt.lower_writer is not None:
+            await self.rt.lower_writer.async_stop_release(self._lower_target(), self._restarting())
         await self.async_save_now()
 
     # --- public API -------------------------------------------------------------------------------------------
@@ -451,6 +466,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             if mode == Mode.LIVE:
                 self._live_since = now
             await self.rt.writer.async_set_mode(mode, now)
+            await self._lower_set_effective()
             if old == Mode.LIVE:
                 await self.rt.hw.async_end_boost()
             self.rt.sampler.note("mode_live", now, 1.0 if mode == Mode.LIVE else 0.0)
@@ -458,6 +474,27 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             await self.async_save_now()
         self.async_update_listeners()
         self.request_replan("mode")
+
+    async def async_set_lower_mode(self, mode: Mode) -> None:
+        """v0.4 floor-heating select: leaving live releases the setpoint to its fallback (if still ours)."""
+        async with self._lock:
+            if mode == self.lower_mode:
+                return
+            _LOGGER.info("Floor-heating control %s -> %s", self.lower_mode, mode)
+            self.lower_mode = mode
+            await self._lower_set_effective()
+            await self.async_save_now()
+        self.async_update_listeners()
+        self.request_replan("lower_mode")
+
+    def _lower_target(self) -> float:
+        value = self.settings.get(SETTING_LOWER_TARGET)
+        return float(value if value is not None else self.settings[SETTING_COMFORT_TARGET])
+
+    async def _lower_set_effective(self) -> None:
+        lw = self.rt.lower_writer
+        if lw is not None:
+            await lw.async_set_mode(effective_mode(self.lower_mode, self.mode), self._lower_target())
 
     async def async_set_setting(self, key: str, value: Any) -> None:
         """Runtime entity change: persist and replan (no reload)."""
@@ -506,6 +543,11 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "economics": self.econ.to_dict(),
             "last_plan": serialize.dump(self.last_plan) if self.last_plan else None,
             "records": serialize.dump(list(self.records)),
+            "lower": {
+                "mode": str(self.lower_mode),
+                "slab": self.slab.as_dict(),
+                "writer": rt.lower_writer.as_dict() if rt.lower_writer is not None else {},
+            },
         }
 
     @callback
@@ -525,6 +567,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             rt = self.rt
             snap = self._snap = rt.inputs.read(now)
             rt.writer.tick(now)
+            if rt.lower_writer is not None:
+                rt.lower_writer.tick(now)
             rt.hw.enabled = bool(self.settings.get(SETTING_HW_BOOST_ENABLED))
             rt.tariff.set_rates(snap.rate_entities, now)
             rt.tariff.set_large_load(now, snap.large_load)
@@ -604,6 +648,12 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 self._idle_written = True
         if tier != ControlTier.IDLE:
             self._idle_written = False
+        if lower_configured(self.options):
+            try:
+                await self._lower_step(now, tier, inp, result)
+            except Exception as err:  # noqa: BLE001 - the lower zone never stops the tick
+                self._log_once("lower", f"Lower-zone step failed ({trigger}): {err!r}", exc=err)
+                warnings.append("lower_error")
         try:
             await self._bookkeeping(now, snap, decision, inp, result, prices)
         except Exception as err:  # noqa: BLE001 - bookkeeping never stops the tick (or trips the watchdog)
@@ -738,12 +788,15 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         hw = 1.0 if snap.hw_active else 0.0
         if snap.hw_active is None:
             hw = model.hw_profile[local_parts(now, self.hass.config.time_zone)[0] // 60]
+        t_low = self._lower_learning(now, snap, model, ts_now, hw, t_out)
         drv = StepDrivers(
             t_out=math.nan if t_out is None else t_out,
             ts=math.nan if ts_now is None else ts_now,
             ghi=self._ghi_at(weather, now),
             wind=self._series_at(weather, "wind", now) or 0.0,
-            t_adj=snap.adjacent.value if snap.adjacent.health == Health.OK else math.nan,
+            t_adj=snap.adjacent.value
+            if snap.adjacent.health == Health.OK
+            else (t_low if t_low is not None else math.nan),
             hw=hw,
             local_hour=local_parts(now, self.hass.config.time_zone)[0] // 60,
             heater_on=snap.aux.health == Health.OK and (snap.aux.value or 0.0) > d.HEATER_ON_AUX_KW,
@@ -756,6 +809,28 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             self._ts_min_since = None
         t_in, sigma = rt.estimator.zone()
         return t_in, sigma, ts_now, kind
+
+    def _lower_learning(self, now: int, snap: InputSnapshot, model: ModelFit, ts_now: float | None, hw: float,
+                        t_out: float | None) -> float | None:  # fmt: skip
+        """v0.4: lower-zone columns for the fits and the slab tracker; returns T_low (None without one)."""
+        if not lower_configured(self.options):
+            return None
+        rt, o = self.rt, self.options
+        t_low, _ = lower_room(o, snap.lower)
+        floor = floor_mean(snap.floor)
+        g = loop_g(o, snap)
+        sp = None
+        lw = rt.lower_writer
+        if lw is not None and lw.mode == Mode.LIVE:  # only a setpoint the thermostats really follow
+            sp = lw.current()
+        for col, value in (("t_low", t_low), ("t_floor", floor), ("g_low", g), ("sp_low", sp)):
+            rt.sampler.note(col, now, value)
+        p = model.lower or zones.prior(open_share(o))
+        t_up, _ = rt.estimator.zone()
+        g_track = g if g is not None else float(zones.thermostat(sp if sp is not None else self._lower_target(),
+                                                                 t_low if t_low is not None else 0.0, p))  # fmt: skip
+        self.slab.update(now, t_low, floor, ts_now, g_track, hw, p, t_out, t_up)
+        return t_low
 
     def _supply_now(self, now: int, snap: InputSnapshot, model: ModelFit, warnings: list[str]
                     ) -> tuple[float | None, str]:  # fmt: skip
@@ -912,6 +987,19 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             )
         current = snap.output.value
         minute = local_parts(now, tz)[0] % 60
+        lower = None
+        if lower_configured(self.options):
+            lw = rt.lower_writer
+            lower = build_inputs(
+                self.options, snap, self._lower_target(), model.lower, self.slab,
+                lw.current() if lw is not None else None,
+                lw.last_write[0] if lw is not None and lw.last_write else None,
+                lw.write_times(now) if lw is not None else (), lower_prev(self.last_plan),
+            )  # fmt: skip
+        t_adj = snap.adjacent.value if snap.adjacent.health == Health.OK else None
+        if t_adj is None and lower is not None and math.isfinite(lower.t_low):
+            t_adj = lower.t_low  # the lower zone is the upper zone's neighbour (adjacent-zone fallback too)
+        self._lower_inp = lower
         caps_hint = self.last_plan.caps if self.last_plan is not None and minute >= 15 else None
         return PlanInputs(
             now=now, tz=tz, deadline_s=d.SOLVE_DEADLINE_S,
@@ -922,13 +1010,14 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             dm_now=snap.dm.value if snap.dm.health == Health.OK else None,
             heater_kw_now=snap.aux.value if snap.aux.health == Health.OK else None,
             hw_now=snap.hw_active is True,
-            t_adj_now=snap.adjacent.value if snap.adjacent.health == Health.OK else None,
+            t_adj_now=t_adj,
             prices=prices, weather=weather, comfort=comfort, model=model, settings=settings,
             hw_share=hw_share, hw_blocks=self.hw_blocks, tariff=tariff,
             # likely hot water beyond its natural expectation; a planned boost lowers `hw_share` and so the peak
             peak_extra_kw=peak_extra_kw(self.hw_pattern, slot_starts, tz, natural) if tariff else (),
             lead_margin=lead_margins(n, self.fc_err.sigma, sim_rmse if math.isfinite(sim_rmse) else 0.0),
             p_ref=ref, prev_plan_offsets=prev, caps_hint=caps_hint or None, prev_plan_bases=prev_bases,
+            lower=lower,
         )  # fmt: skip
 
     def _planning_model(self) -> ModelFit:
@@ -1150,6 +1239,48 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         if gen != self._gen or fut.cancelled() or fut.exception() is not None:
             return
         self.last_plan = fut.result()
+
+    async def _lower_step(self, now: int, tier: ControlTier, inp: PlanInputs | None,
+                          result: PlanResult | None) -> None:  # fmt: skip
+        """v0.4: the floor-heating setpoint: guard, write (live) and the report for the entities."""
+        lw = self.rt.lower_writer
+        mode = effective_mode(self.lower_mode, self.mode)
+        if lw is not None:
+            lw.mode = mode
+        lz = inp.lower if inp is not None else self._lower_inp
+        plan_ = result.lower if result is not None else None
+        currents = lw.currents() if lw is not None else ()
+        dec = lower_decide(
+            now, mode, tier, plan_, lz, currents, len(lw.write_times(now)) if lw is not None else 0,
+            lw.last_write[0] if lw is not None and lw.last_write else None,
+            lw.hold_until if lw is not None else None, self._ready_since(),
+        )  # fmt: skip
+        written = None
+        live = lw is not None and mode == Mode.LIVE and dec.write and dec.value is not None
+        if live and lw is not None and dec.value is not None and await lw.async_write(dec.value, dec.reason):
+            written = dec.value
+        model = self.rt.learner.model.lower
+        t_low = lz.t_low if lz is not None and math.isfinite(lz.t_low) else None
+        self.lower_report = {
+            "mode": str(self.lower_mode), "effective_mode": str(mode),
+            "setpoint": plan_.setpoint if plan_ is not None else None,
+            "reason": str(plan_.reason) if plan_ is not None else None,
+            "explanation": lower_explanation(self.hass.config.language, plan_),
+            "guard_reason": str(dec.reason), "would_write": dec.value if mode == Mode.SHADOW else None,
+            "written": written, "current": lw.current() if lw is not None else None,
+            "last_write": list(lw.last_write) if lw is not None and lw.last_write else None,
+            "hold_until": lw.hold_until if lw is not None else None,
+            "writes_24h": len(lw.write_times(now)) if lw is not None else 0,
+            "t_low": t_low, "sigma": lz.t_low_sigma if lz is not None and t_low is not None else None,
+            "t_slab": lz.t_slab if lz is not None else None, "g": lz.g_now if lz is not None else None,
+            "target": self._lower_target(), "joint": bool(plan_.joint) if plan_ is not None else False,
+            "identified": bool(model.identified) if model is not None else False,
+            "trust": model.trust.name.lower() if model is not None else "none",
+            "plan": [[s, e, sp] for s, e, sp in plan_.blocks] if plan_ is not None else [],
+            "trajectory": list(plan_.trajectory) if plan_ is not None else [],
+            "kwh_heat_24h": plan_.kwh_heat_24h if plan_ is not None else None,
+            "health": str(self._snap.health().get("lower")) if self._snap is not None else None,
+        }  # fmt: skip
 
     # --- step 6: guard ----------------------------------------------------------------------------------------
 
@@ -1526,7 +1657,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             writes_24h=rt.writer.writes_last_24h(now),
             tariff_rates={g.name: g.rate for g in rt.tariff.spec.groups} if rt.tariff.spec else {},
             settings=dict(self.settings), regime_breaks=tuple(rt.learner.regime_breaks),
-            economics=self._economics_view(now), hw_report=self.hw_report,
+            economics=self._economics_view(now), hw_report=self.hw_report, lower=dict(self.lower_report),
         )  # fmt: skip
 
     def initial_state(self) -> PlannerState:

@@ -47,10 +47,23 @@ def _opening(g_meas: np.ndarray, sp: np.ndarray, t_low: np.ndarray, p: LowerZone
     return np.where(np.isfinite(g_meas), np.clip(g_meas, 0.0, 1.0), model)
 
 
-def _data(bins: TrainingBins, ok: np.ndarray, t_up: np.ndarray, ts: np.ndarray, sp_default: float,
+def room_setpoint(t: np.ndarray, t_low: np.ndarray) -> np.ndarray:
+    """Setpoint estimate where none was recorded: the median room temperature of the same (UTC) day; a
+    thermostat holds the room around its setpoint, so the daily median is close to it."""
+    out = np.full(len(t), math.nan)
+    day = np.asarray(t) // 86400
+    for k in np.unique(day):
+        sel = (day == k) & np.isfinite(t_low)
+        if sel.any():
+            out[day == k] = float(np.median(t_low[sel]))
+    return np.where(np.isfinite(out), out, np.nanmedian(t_low) if np.isfinite(t_low).any() else 20.0)
+
+
+def _data(bins: TrainingBins, ok: np.ndarray, t_up: np.ndarray, ts: np.ndarray, sp_default: float | None,
           p: LowerZoneParams) -> dict[str, np.ndarray]:  # fmt: skip
     t_low = _col(bins, "t_low")
-    sp = np.where(np.isfinite(_col(bins, "sp_low")), _col(bins, "sp_low"), sp_default)
+    default = room_setpoint(bins.t, t_low) if sp_default is None else np.full(len(t_low), float(sp_default))
+    sp = np.where(np.isfinite(_col(bins, "sp_low")), _col(bins, "sp_low"), default)
     return {
         "t_low": t_low, "t_out": _col(bins, "t_out"), "t_up": t_up, "ts": ts,
         "hw": np.clip(np.nan_to_num(_col(bins, "hw")), 0.0, 1.0), "dt_h": np.asarray(bins.dt_h, dtype=float),
@@ -87,7 +100,7 @@ def fit_lower(
     t_up: np.ndarray,
     ts: np.ndarray,
     prior: LowerZoneParams,
-    sp_default: float,
+    sp_default: float | None,
     elec: ElecParams,
     mask: np.ndarray | None = None,
     reasons: list[str] | None = None,
@@ -256,8 +269,8 @@ def _simulated_heat(bins: TrainingBins, d: dict[str, np.ndarray], rows: np.ndarr
     return q
 
 
-def heat_estimate(bins: TrainingBins, t_up: np.ndarray, ts: np.ndarray, p: LowerZoneParams, sp_default: float
-                  ) -> np.ndarray:  # fmt: skip
+def heat_estimate(bins: TrainingBins, t_up: np.ndarray, ts: np.ndarray, p: LowerZoneParams,
+                  sp_default: float | None) -> np.ndarray:  # fmt: skip
     """Simulated slab heat (kW) per bin (24-h closed-loop runs from the measured room); NaN where unknown."""
     ok = usable_rows(bins, t_up, ts)
     if not ok.any():

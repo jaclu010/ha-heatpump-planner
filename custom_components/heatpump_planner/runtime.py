@@ -10,7 +10,14 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 
-from .const import CONF_FALLBACK_SOURCE, CONF_INDOOR_ENTITIES, CONF_OUTPUT_ENTITY, SETTING_HW_BOOST_ENABLED
+from .const import (
+    CONF_FALLBACK_SOURCE,
+    CONF_INDOOR_ENTITIES,
+    CONF_LOWER_SETPOINT_ENTITIES,
+    CONF_OUTPUT_ENTITY,
+    SETTING_HW_BOOST_ENABLED,
+    lower_configured,
+)
 from .coordinator import PlannerCoordinator
 from .core import serialize
 from .core.bins import BinAccumulator, TrainingBuffer
@@ -23,6 +30,8 @@ from .history import HistoryLoader
 from .hotwater_ha import HotWaterExecutor
 from .inputs import InputReader
 from .learner import Learner
+from .lower_ha import effective_mode
+from .lower_writer import LowerSetpointWriter
 from .providers import PriceProvider, WeatherProvider, registry
 from .providers.price_chain import PriceChain
 from .sampler import InputSampler
@@ -58,6 +67,7 @@ class PlannerRuntime:
     tariff: TariffTracker
     weather_backfill: WeatherSeries | None = None
     writer: OutputWriter = field(init=False)
+    lower_writer: LowerSetpointWriter | None = None  # v0.4: floor-heating setpoint output
     hw: HotWaterExecutor = field(init=False)
     sampler: InputSampler = field(init=False)
     learner: Learner = field(init=False)
@@ -73,6 +83,8 @@ class PlannerRuntime:
     @callback
     def async_start(self) -> None:
         """Start listeners and timers; no network or recorder access."""
+        if self.lower_writer is not None:
+            self._unsubs.append(self.lower_writer.async_start())
         self._unsubs += [
             self.writer.async_start(),
             self.hw.async_start(),
@@ -217,6 +229,12 @@ async def async_build_runtime(hass: HomeAssistant, entry: ConfigEntry) -> Planne
     rt.writer = OutputWriter(hass, entry.entry_id, options[CONF_OUTPUT_ENTITY], options, save,
                              on_external=lambda: rt.coordinator.request_replan("external"))  # fmt: skip
     rt.writer.restore(stored.get("writer") or {})
+    if lower_configured(options) and options.get(CONF_LOWER_SETPOINT_ENTITIES):
+        rt.lower_writer = LowerSetpointWriter(
+            hass, list(options[CONF_LOWER_SETPOINT_ENTITIES]), options, save,
+            on_external=lambda: rt.coordinator.request_replan("lower_external"),
+        )  # fmt: skip
+        rt.lower_writer.restore((stored.get("lower") or {}).get("writer") or {})
     rt.hw = HotWaterExecutor(hass, entry.entry_id, options, save)
     rt.hw.restore(stored.get("hw") or {})
     rt.sampler = InputSampler(
@@ -229,6 +247,8 @@ async def async_build_runtime(hass: HomeAssistant, entry: ConfigEntry) -> Planne
     rt.tariff.restore(stored.get("tariff") or {})
     rt.coordinator = PlannerCoordinator(hass, rt, stored)
     rt.writer.mode = rt.coordinator.mode
+    if rt.lower_writer is not None:
+        rt.lower_writer.mode = effective_mode(rt.coordinator.lower_mode, rt.coordinator.mode)
     rt.hw.enabled = bool(rt.coordinator.settings.get(SETTING_HW_BOOST_ENABLED))
 
     now = now_ts()

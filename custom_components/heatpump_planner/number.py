@@ -11,9 +11,11 @@ from .const import (
     SETTING_COMFORT_MIN,
     SETTING_COMFORT_TARGET,
     SETTING_FLEXIBILITY,
+    SETTING_LOWER_TARGET,
     SETTING_MAX_AUTHORITY,
     SETTING_QUIET_FLOOR,
     SETTING_QUIET_SETBACK,
+    lower_configured,
 )
 from .coordinator import PlannerCoordinator
 from .core import defaults as d
@@ -44,6 +46,7 @@ NUMBERS: tuple[NumberEntityDescription, ...] = (
     _temp(SETTING_QUIET_FLOOR, d.QUIET_FLOOR_RANGE),
 )  # fmt: skip
 INTEGER_KEYS = (SETTING_FLEXIBILITY, SETTING_MAX_AUTHORITY)
+LOWER_TARGET = _temp(SETTING_LOWER_TARGET, d.COMFORT_TARGET_RANGE)  # v0.4 "Komfortmål nere"
 
 
 async def async_setup_entry(
@@ -52,7 +55,10 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data.coordinator
-    async_add_entities(SettingNumber(coordinator, desc) for desc in NUMBERS)
+    entities = [SettingNumber(coordinator, desc) for desc in NUMBERS]
+    if lower_configured(coordinator.options):
+        entities.append(SettingNumber(coordinator, LOWER_TARGET))
+    async_add_entities(entities)
 
 
 class SettingNumber(PlannerEntity, NumberEntity):

@@ -1263,7 +1263,7 @@ def run_fit(
     now: int,
     weather: WeatherSeries | None = None,
     lower_prior: LowerZoneParams | None = None,
-    lower_sp: float = T_REF,
+    lower_sp: float | None = None,
 ) -> tuple[ModelFit, dict]:
     """Nightly identification: quantisation, curve, capacity, electricity, DM, hot water, house, validation.
 
@@ -1375,7 +1375,7 @@ def run_fit(
 
 
 def _fit_lower(bins: TrainingBins, masks: dict[str, np.ndarray], curve: CurveParams, elec: ElecParams,
-               prev: ModelFit, prior: LowerZoneParams | None, sp: float
+               prev: ModelFit, prior: LowerZoneParams | None, sp: float | None
                ) -> tuple[LowerZoneParams | None, ElecParams, dict]:  # fmt: skip
     """v0.4 lower zone (core.identify_lower). Identified: the electric model's heat per K becomes the fitted
     radiator heat κ (k_e = κ / cop_ref, within the box), so the slab's heat is no longer folded into the

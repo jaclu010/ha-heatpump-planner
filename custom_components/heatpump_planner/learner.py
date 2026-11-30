@@ -30,8 +30,9 @@ from .const import (
     CONF_PUMP_TYPE,
     CONF_TRAINING_SINCE,
     OPTION_DEFAULTS,
+    lower_configured,
 )
-from .core import serialize
+from .core import serialize, zones
 from .core.bins import TrainingBuffer
 from .core.defaults import (
     BRAKE_H,
@@ -55,6 +56,7 @@ from .core.defaults import (
 from .core.identify import Priors, calibrate, default_priors, regular, run_fit
 from .core.trust import apply_hysteresis
 from .core.types import HOUR_S, SLOT_S, ModelFit, TrustLevel, WeatherSeries
+from .lower_ha import open_share
 
 _LOGGER = logging.getLogger(__name__)
 _DAY_S = 86400
@@ -93,9 +95,11 @@ class Learner:
             options.get(CONF_PUMP_TYPE, "other"),
             float(options.get(CONF_DESIGN_HEAT_KW, DESIGN_HEAT_KW)),
             float(options.get(CONF_PRIOR_TAU_H, PRIOR_TAU_H)),
-            bool(options.get(CONF_ADJACENT_ENTITY)),
+            bool(options.get(CONF_ADJACENT_ENTITY)) or lower_configured(options),
             float(options.get(CONF_OFFSET_GAIN_HINT, OPTION_DEFAULTS[CONF_OFFSET_GAIN_HINT])),
         )
+        # v0.4: the lower zone's prior (None without a lower zone: the v0.3 fit)
+        self.lower_prior = zones.prior(open_share(options)) if lower_configured(options) else None
         p = self.priors
         self._model = ModelFit(
             p.house, p.curve, p.elec, p.dm, (0.05,) * 24, None, 0.0, TrustLevel.NONE, "prior", 0
@@ -226,6 +230,8 @@ class Learner:
                 self.hass.config.time_zone,
                 now,
                 self._weather(),
+                self.lower_prior,
+                None,  # setpoint history where recorded, else the room's daily median (core.identify_lower)
             )
             report["reason"] = reason
             report["duration_s"] = round(time.monotonic() - started, 2)
