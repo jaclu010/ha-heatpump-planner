@@ -128,7 +128,8 @@ def _pessimistic_breach(prob: DpProblem, offsets: np.ndarray) -> bool:
     n6 = int(np.searchsorted(prob.drv.start, inp.now + ROBUST_H * HOUR_S, side="left"))
     n6 = max(1, min(n6, prob.n))
     per_slot = offsets[prob.slot_block[:n6]].astype(float)
-    tr = simulate(inp.t_in - inp.t_in_sigma, per_slot, inp, prob.hw[:n6], pessimistic=True)
+    sp = None if prob.lower_sp is None else prob.lower_sp[:n6]
+    tr = simulate(inp.t_in - inp.t_in_sigma, per_slot, inp, prob.hw[:n6], pessimistic=True, lower_sp=sp)
     return bool(np.any(tr.T < prob.floor[:n6]))
 
 

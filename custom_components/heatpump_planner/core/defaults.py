@@ -344,9 +344,10 @@ LOWER_BLOCK_H = 2.0  # setpoint decision blocks
 LOWER_DELTAS = (-1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0)  # candidate setpoints around the target (K)
 LOWER_DELTAS_BY_TRUST = {1: (-0.5, 0.0, 0.5, 1.0), 2: (-0.5, 0.0, 0.5, 1.0, 1.5), 3: LOWER_DELTAS}
 LOWER_SWITCH_KWH = 0.05  # reference kWh per setpoint change
-LOWER_SEARCH_PASSES = 8
+LOWER_SEARCH_PASSES = 5
 LOWER_SEARCH_MIN_GAIN = 0.01  # × p_ref
-LOWER_SUBSTEPS = 3  # explicit sub-steps per 15-min slot
+W_LOW_MEAN = 0.5  # lower zone: per hour × (target − 24-h mean)², one-sided
+LOWER_SUBSTEPS = 2  # explicit sub-steps per 15-min slot
 LOWER_G_DECAY_H = 1.0  # a measured loop opening fades into the thermostat model over this time
 LOWER_STALE_H = 3.0
 # identification

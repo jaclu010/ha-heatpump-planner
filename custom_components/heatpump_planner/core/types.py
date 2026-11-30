@@ -87,6 +87,7 @@ class Reason(StrEnum):
     COAST_SLAB_EXPENSIVE = "coast_slab_expensive"
     HOLD_LOW_TARGET = "hold_low_target"
     LOW_FLOOR_PROTECT = "low_floor_protect"
+    LOW_SHIFT = "low_shift"  # setpoint moved for timing/COP, not at an extreme price
     LOW_ADJACENT = "low_adjacent"  # lower zone not identified: planned as an adjacent zone (v0.3)
 
 

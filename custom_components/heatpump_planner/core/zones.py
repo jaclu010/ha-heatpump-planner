@@ -59,23 +59,29 @@ def step(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Advance `h` hours; returns (T_slab, T_low, q mean kW into the slab, g mean).
 
-    `g_meas` (0..1) fixes the opening; otherwise the thermostat model follows `sp`.
+    `g_meas` (0..1) fixes the opening; otherwise the thermostat model follows `sp`. Explicit Euler in
+    LOWER_SUBSTEPS sub-steps (stable: the fastest node, the room, has τ ≈ c_room/(k_f + ua + k_c) > 1 h).
     """
-    ts_a, slab, room = (
-        np.asarray(ts, dtype=float),
-        np.asarray(t_slab, dtype=float),
-        np.asarray(t_low, dtype=float),
-    )
+    slab = np.asarray(t_slab, dtype=float)
+    room = np.asarray(t_low, dtype=float)
+    ts_a = np.asarray(ts, dtype=float)
     dt = h / LOWER_SUBSTEPS
-    q_sum = np.zeros(np.broadcast(slab, room, ts_a).shape)
-    g_sum = np.zeros(q_sum.shape)
+    kw = p.k_w * (1.0 - min(max(hw, 0.0), 1.0))
+    open_g = 1.0 - p.g_min
+    a_slab, a_room = dt / p.c_slab, dt / p.c_room
+    loss_c = p.ua * t_out + p.gain + p.k_c * np.asarray(t_up, dtype=float)
+    loss_k = p.ua + p.k_c
+    sp_a = None if sp is None else np.asarray(sp, dtype=float)
+    q_sum = g_sum = 0.0
     for _ in range(LOWER_SUBSTEPS):
-        g = np.broadcast_to(np.asarray(g_meas, dtype=float), q_sum.shape) if g_meas is not None else thermostat(
-            sp, room, p)  # fmt: skip
-        q = water_heat(ts_a, slab, g, hw, p)
+        if g_meas is not None:
+            g = np.asarray(g_meas, dtype=float)
+        else:
+            g = p.g_min + open_g * np.clip(0.5 + (sp_a - room) / p.band, 0.0, 1.0)
+        q = kw * g * np.maximum(ts_a - slab, 0.0)
         f = p.k_f * (slab - room)
-        slab = slab + dt * (q - f) / p.c_slab
-        room = room + dt * (f - p.ua * (room - t_out) + p.k_c * (np.asarray(t_up) - room) + p.gain) / p.c_room
+        slab = slab + a_slab * (q - f)
+        room = room + a_room * (f + loss_c - loss_k * room)
         q_sum = q_sum + q
         g_sum = g_sum + g
     return slab, room, q_sum / LOWER_SUBSTEPS, g_sum / LOWER_SUBSTEPS

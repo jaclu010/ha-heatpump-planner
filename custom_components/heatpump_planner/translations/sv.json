@@ -1025,7 +1025,8 @@
           "coast_slab_expensive": "Plattan vilar (dyrt)",
           "hold_low_target": "Håller målet nere",
           "low_floor_protect": "Skyddar lägsta temperatur nere",
-          "low_adjacent": "Undervåningen ännu ej inlärd (grannzon)"
+          "low_adjacent": "Undervåningen ännu ej inlärd (grannzon)",
+          "low_shift": "Flyttar golvvärmen i tiden"
         }
       },
       "requested_offset": {

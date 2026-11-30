@@ -11,7 +11,7 @@ import numpy as np
 from .baseline import BIG, SimCost, comfort_cost, power_cost, simulate_policy, terminal_value
 from .defaults import TARIFF_BIND_MARGIN, TARIFF_CAP_STEPS, TARIFF_M, TEMP_GRID_K, W_FLOOR
 from .heatpump import heat_kw_per_k, hp_kw
-from .thermal import SlotDrivers, step_exact
+from .thermal import SlotDrivers, lower_cap, step_exact
 from .types import PlanInputs
 
 GRID_MARGIN_K = 1.5  # grid reaches this far below the lowest floor and above the highest upper band
@@ -76,6 +76,11 @@ class DpProblem:
     # of heater_start); None = no such block. `sw_hold` is `sw` with every increase excluded.
     no_raise: np.ndarray | None = None
     sw_hold: np.ndarray | None = None
+    # v0.4 two-zone (None = single zone): the incumbent lower setpoint per slot, and from a reference joint
+    # simulation the slab's heat (kW) and the lower room temperature (slot mean) the DP holds per slot
+    lower_sp: np.ndarray | None = None
+    low_q: np.ndarray | None = None
+    low_t: np.ndarray | None = None
 
     @property
     def n(self) -> int:
@@ -141,22 +146,28 @@ def _block_stage(prob: DpProblem, k: int, T: np.ndarray, caps: Mapping[str, floa
     acc_p = acc_h = 0.0
     acc_base = 0.0
     slots = prob.slots_of(k)
+    two = prob.low_q is not None and prob.low_t is not None
     for j in slots:
         ts = prob.ts[j][:, None]
+        t_adj, u_cap = d.t_adj, d.u_cap[j]
+        if two:  # v0.4: the slab's reference heat takes capacity and runs through the COP at each action's Ts
+            t_adj = float(prob.low_t[j])
+            u_cap = float(lower_cap(u_cap, np.array(prob.low_q[j]), ke, prob.hw[j]))
         T1, u_eff, dl = step_exact(
             T,
             d.t_out[j],
             ts,
             d.ghi[j],
             d.wind[j],
-            d.t_adj,
+            t_adj,
             prob.hw[j],
-            d.u_cap[j],
+            u_cap,
             prob.rho[j],
             house,
             d.h[j],
         )
-        p_hp = hp_kw(u_eff, ts, d.t_out[j], prob.hw[j], d.u_cap[j], elec)
+        u_all = u_eff + prob.low_q[j] / ke if two else u_eff
+        p_hp = hp_kw(u_all, ts, d.t_out[j], prob.hw[j], d.u_cap[j], elec)
         heat = ke * dl
         stage += power_cost(prob.price[j], p_hp, heat, prob.rho[j], d.h[j])
         stage += comfort_cost(

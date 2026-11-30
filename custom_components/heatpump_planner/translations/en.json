@@ -1025,7 +1025,8 @@
           "coast_slab_expensive": "Slab coasting (expensive)",
           "hold_low_target": "Holding the downstairs target",
           "low_floor_protect": "Protecting the downstairs minimum",
-          "low_adjacent": "Downstairs not learned yet (adjacent zone)"
+          "low_adjacent": "Downstairs not learned yet (adjacent zone)",
+          "low_shift": "Shifting the floor heating in time"
         }
       },
       "requested_offset": {

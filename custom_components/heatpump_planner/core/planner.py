@@ -30,11 +30,12 @@ from .defaults import (
 from .explain import CHEAP_PCT, DEAR_PCT, block_reason, clamp_reason, explain, explain_vars, render
 from .heatpump import heater_risk
 from .local_search import ROBUST_H, dm_repair, polish, robustness_bump
+from .lower_plan import hold_plan, lower_plan, solve_two_zone
 from .optimizer import DpProblem, DpSolution, TariffArrays, solve
 from .rule_policy import prices_known_h, rule_offset
-from .thermal import SlotDrivers, drivers, neutral_u, simulate
+from .thermal import SlotDrivers, drivers, neutral_u, simulate, two_zone
 from .timegrid import align_down
-from .types import HOUR_S, SLOT_S, ControlTier, PlanInputs, PlannedBlock, PlanResult, Reason
+from .types import HOUR_S, SLOT_S, ControlTier, LowerPlan, PlanInputs, PlannedBlock, PlanResult, Reason
 
 POLISH_PASSES = 2
 P_TERM_Q = 25
@@ -316,9 +317,17 @@ def _mpc(inp: PlanInputs, t0: float) -> PlanResult:
         return _rule_result(inp, t0, ("solver_fallback",))  # never plan blind
     deadline = t0 + inp.deadline_s
     prob = build_problem(inp)
-    sol, solves, truncated = solve(
-        prob, inp.caps_hint, lambda x: polish(prob, x, POLISH_PASSES, deadline), deadline
-    )
+    ls, sp_blocks = None, None
+    if two_zone(inp):  # v0.4: offsets and the lower setpoint jointly
+
+        def offsets(pr: DpProblem) -> tuple[DpSolution, int, bool]:
+            return solve(pr, inp.caps_hint, lambda x: polish(pr, x, POLISH_PASSES, deadline), deadline)
+
+        prob, sol, ls, sp_blocks, solves, truncated = solve_two_zone(prob, offsets, deadline)
+    else:
+        sol, solves, truncated = solve(
+            prob, inp.caps_hint, lambda x: polish(prob, x, POLISH_PASSES, deadline), deadline
+        )
     sol, heater0, warnings = dm_repair(prob, sol, inp.settings.dm_margin, deadline)
     bumped = False
     if inp.settings.robust_check:
@@ -335,7 +344,13 @@ def _mpc(inp: PlanInputs, t0: float) -> PlanResult:
         marker = Reason.TARIFF_CAP
     else:
         marker = None
-    return _result(prob, sol, base_sim, marker, solves, truncated, warnings, t0)
+    if inp.lower is None:
+        lower = None
+    elif ls is not None:
+        lower = lower_plan(prob, ls, sp_blocks, sol.sim)
+    else:
+        lower = hold_plan(inp, joint=False)
+    return _result(prob, sol, base_sim, marker, solves, truncated, warnings, t0, lower)
 
 
 def _tariff_binding(prob: DpProblem, sol: DpSolution) -> bool:
@@ -351,7 +366,8 @@ def _tariff_binding(prob: DpProblem, sol: DpSolution) -> bool:
 
 
 def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason | None, solves: int,
-            truncated: bool, warnings: tuple[str, ...], t0: float) -> PlanResult:  # fmt: skip
+            truncated: bool, warnings: tuple[str, ...], t0: float, lower: LowerPlan | None = None
+            ) -> PlanResult:  # fmt: skip
     inp, sim = prob.inp, sol.sim
     tr, h = sim.trace, prob.drv.h
     starts = prob.drv.start
@@ -359,6 +375,9 @@ def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason 
     for k in range(prob.N):
         sl = prob.slots_of(k)
         sel = slice(sl.start, sl.stop)
+        low: dict = {}
+        if tr.t_low is not None and sim.sp is not None:
+            low = {"setpoint_low": float(sim.sp[sl.start]), "t_low_end": float(tr.t_low[sl.stop - 1])}
         blocks.append(
             PlannedBlock(
                 start=int(starts[sl.start]), end=int(starts[sl.stop - 1]) + SLOT_S, offset=int(sol.offsets[k]),
@@ -369,7 +388,7 @@ def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason 
                 price_estimated=bool(prob.price_est[sel].any()), cost=float(sim.slot_money[sel].sum()),
                 target=float(prob.target[sel].mean()), lower=float(prob.lower[sel].mean()),
                 quiet=bool(prob.quiet[sel].any()), hw=bool((prob.hw[sel] >= 0.999).any()),
-                reason=Reason.HOLD_TARGET,
+                reason=Reason.HOLD_TARGET, **low,
             )
         )  # fmt: skip
     prices = np.array([b.price for b in blocks])
@@ -402,7 +421,7 @@ def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason 
         degree_hours_below=float((np.maximum(0.0, prob.lower - tr.T) * h).sum()),
         heater_kwh=float((tr.heater_kw * h).sum()), min_dm=None if tr.dm is None else float(tr.dm.min()),
         caps=dict(sol.caps), solves=solves, solve_ms=(time.monotonic() - t0) * 1000.0, truncated=truncated,
-        warnings=warnings,
+        warnings=warnings, lower=lower,
     )  # fmt: skip
     reason, text, values = explain(result, inp)
     blocks[0] = replace(blocks[0], reason=reason)
@@ -467,7 +486,7 @@ def _single(inp: PlanInputs, t0: float, tier: ControlTier, offset: int, base: in
         explain_vars={}, expected_cost=0.0, baseline_cost=0.0, comfort_cost=0.0, tariff_cost=0.0,
         expected_cost_24h=0.0, baseline_cost_24h=0.0, degree_hours_below=0.0, heater_kwh=0.0,
         min_dm=inp.dm_now, caps={}, solves=0, solve_ms=(time.monotonic() - t0) * 1000.0, truncated=False,
-        warnings=warnings,
+        warnings=warnings, lower=_safe_hold(inp),
     )  # fmt: skip
     try:
         values = explain_vars(result, inp, reason, np.array([block.price]))
@@ -475,3 +494,11 @@ def _single(inp: PlanInputs, t0: float, tier: ControlTier, offset: int, base: in
     except Exception:  # noqa: BLE001
         values, text = {"reason": str(reason)}, str(reason)
     return replace(result, explanation=text, explain_vars=values)
+
+
+def _safe_hold(inp: PlanInputs) -> LowerPlan | None:
+    """The lower zone's hold plan on a degraded result; never raises."""
+    try:
+        return hold_plan(inp, joint=two_zone(inp))
+    except Exception:  # noqa: BLE001
+        return None
