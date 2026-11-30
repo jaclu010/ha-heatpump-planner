@@ -346,11 +346,22 @@ class TariffTracker:
             target = {entries[0][0] for entries in self.state.peaks.values() if entries}
         self.state, dropped = drop_peaks(self.state, lambda _g, ts, _kw: align_down(ts, step) not in target)
         if dropped:
-            self.ignored |= {align_down(ts, step) for _, ts, _ in dropped}
+            for _, ts, _ in dropped:
+                self._ignore(ts)
             self.seeded_day = None  # reseed on the next tick
             _LOGGER.info("Cleared month peaks: %s", [(g, dt_util.utc_from_timestamp(ts).isoformat(), kw)
                                                      for g, ts, kw in dropped])  # fmt: skip
         return dropped
+
+    def _ignore(self, ts: int) -> None:
+        """Never count the interval of `ts` again this month. With a 15-min tariff, peaks older than the 5-minute
+        statistics come from hourly rows spread over the hour's four quarters: ignore the whole hour then."""
+        step = self.interval_s
+        self.ignored.add(align_down(ts, step))
+        fine_from = int(dt_util.utcnow().timestamp()) - FINE_DAYS * _DAY_S - HOUR_S
+        if step < HOUR_S and ts < fine_from:
+            hour = align_down(ts, HOUR_S)
+            self.ignored |= set(range(hour, hour + HOUR_S, step))
 
     def _drop_outliers(self) -> None:
         """Stored peaks above the physical limit (e.g. from before v0.3) are dropped on load."""
@@ -366,7 +377,7 @@ class TariffTracker:
         for g, ts, kw in dropped:
             w = weights.get(g, 1.0)
             self._reject(ts, kw / w if w > 0 else kw, "limit")
-            self.ignored.add(align_down(ts, self.interval_s))
+            self._ignore(ts)
         if dropped:
             self.seeded_day = None
 

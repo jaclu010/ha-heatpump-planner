@@ -208,7 +208,7 @@ def _tariff_arrays(
     names = tuple(sorted(ctx.free_cap))
     groups = [ctx.group_of_slot[i] if i < len(ctx.group_of_slot) else None for i in range(n)]
     base = _aligned(ctx.base_kw, d.start[0], d.start[0], n, 0.0)
-    base = base + peak_risk_kw(inp, rho if rho is not None else np.zeros(n), n)
+    risk = peak_risk_kw(inp, rho if rho is not None else np.zeros(n), n)
     return TariffArrays(
         names=names,
         group=np.array([names.index(g) if g in names else -1 for g in groups]),
@@ -218,6 +218,7 @@ def _tariff_arrays(
         rate=np.array([ctx.rate[k] for k in names]),
         top_n=np.array([ctx.top_n[k] for k in names], dtype=float),
         weight=np.array([ctx.weight[k] for k in names]),
+        risk_kw=risk,
     )
 
 
@@ -345,7 +346,7 @@ def _tariff_binding(prob: DpProblem, sol: DpSolution) -> bool:
     g = int(t.group[0])
     sel = t.interval == t.interval[0]
     h = prob.drv.h[sel]
-    load = t.weight[g] * ((t.base_kw[sel] + sol.sim.trace.p_el[sel]) * h).sum() / h.sum()
+    load = t.weight[g] * ((t.peak_base[sel] + sol.sim.trace.p_el[sel]) * h).sum() / h.sum()
     return bool(load >= sol.caps[t.names[g]] - TARIFF_BIND_MARGIN)
 
 
@@ -394,10 +395,10 @@ def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason 
         trajectory=tuple((int(t) + SLOT_S, float(v)) for t, v in zip(starts, tr.T, strict=True)),
         requested_offset=int(sol.offsets[0]), neutral_offset=float(prob.neutral[0]),
         authority=inp.settings.authority, reason=Reason.HOLD_TARGET, explanation="", explain_vars={},
-        expected_cost=sim.money + sim.charge + sim.terminal,
-        baseline_cost=base_sim.money + base_sim.charge + base_sim.terminal, comfort_cost=sim.comfort,
-        tariff_cost=sim.charge, expected_cost_24h=money24 + stored24 + sim.charge,
-        baseline_cost_24h=bmoney24 + bstored24 + base_sim.charge,
+        expected_cost=sim.money + sim.charge_expected + sim.terminal,
+        baseline_cost=base_sim.money + base_sim.charge_expected + base_sim.terminal, comfort_cost=sim.comfort,
+        tariff_cost=sim.charge_expected, expected_cost_24h=money24 + stored24 + sim.charge_expected,
+        baseline_cost_24h=bmoney24 + bstored24 + base_sim.charge_expected,
         degree_hours_below=float((np.maximum(0.0, prob.lower - tr.T) * h).sum()),
         heater_kwh=float((tr.heater_kw * h).sum()), min_dm=None if tr.dm is None else float(tr.dm.min()),
         caps=dict(sol.caps), solves=solves, solve_ms=(time.monotonic() - t0) * 1000.0, truncated=truncated,

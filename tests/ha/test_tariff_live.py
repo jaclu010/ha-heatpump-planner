@@ -277,3 +277,20 @@ async def test_clear_month_peak_service(
             "heatpump_planner", "clear_month_peak", {"start": local(11, 16, 3).isoformat()}, blocking=True
         )
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_clear_hourly_seeded_peak_with_15_min_interval(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: Any
+) -> None:
+    """Older 15-min peaks come from hourly statistics spread over four quarters: clearing ignores the hour."""
+    await hass.config.async_set_time_zone(TZ)
+    freezer.move_to(NOW)
+    tracker = TariffTracker(hass, {**OPTS, "interval_min": 15}, HistoryLoader(hass))
+    old = epoch(local(11, 2, 9))  # older than the 10 days of 5-minute statistics
+    tracker.on_interval_closed(old, 9.0, 0.0)
+    assert tracker.clear_peaks(old)
+    assert {old, old + 900, old + 1800, old + 2700} <= tracker.ignored
+    recent = epoch(local(11, 15, 9))
+    tracker.on_interval_closed(recent, 8.0, 0.0)
+    tracker.clear_peaks(recent)
+    assert recent in tracker.ignored and recent + 900 not in tracker.ignored

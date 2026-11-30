@@ -941,6 +941,11 @@ def hot_water_schema() -> vol.Schema:
 def validate_hot_water(data: Mapping[str, Any]) -> dict[str, str]:
     if data.get(CONF_HW_ENABLED) and not data.get(CONF_HW_OUTPUT_ENTITY):
         return {CONF_HW_OUTPUT_ENTITY: "hw_output_required"}
+    temps = [float(data.get(k, OPTION_DEFAULTS[k])) for k in (CONF_HW_BIG_DRAW_C, CONF_HW_NORMAL_START_C,
+                                                               CONF_HW_NORMAL_STOP_C, CONF_HW_LUX_STOP_C)]  # fmt: skip
+    big, start, stop, lux = temps
+    if not big < start < stop <= lux:
+        return {"base": "hw_temperature_order"}
     return {}
 
 

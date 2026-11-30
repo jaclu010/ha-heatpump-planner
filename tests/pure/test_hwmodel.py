@@ -239,3 +239,13 @@ def test_peak_extra(pattern: HwPattern) -> None:
     extra = peak_extra_kw(pattern, [t0], TZ, [pattern.share_mean[16]])
     assert extra[0] == pytest.approx(1.6 * (pattern.share_q[16] - pattern.share_mean[16]))
     assert peak_extra_kw(None, [t0], TZ, [0.0]) == ()
+
+
+def test_running_kept_boost_still_covers_its_draws(pattern: HwPattern) -> None:
+    last = date.fromisoformat(pattern.big_dates[-1])
+    day = last + timedelta(days=2)
+    now = int(local_midnight(day, TZ) + 13.5 * 3600)
+    running = HwBlock(start=now - 1800, end=now + 1800, kwh=0.8, planned_at=now - 7200, locked=True)
+    plan = _plan(pattern, day, 13.5, locked=(running,))
+    assert running.start in [b.start for b in plan.blocks]
+    assert sum(plan.covered) > 0  # the 16:00 draw is (partly) covered by the boost already running

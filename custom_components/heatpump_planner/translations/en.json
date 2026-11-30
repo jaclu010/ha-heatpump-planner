@@ -963,7 +963,8 @@
       "meter_required": "A property meter is needed for the power tariff.",
       "rate_required": "Give each active group a rate or a rate sensor.",
       "hw_output_required": "Pick the entity that starts a hot-water boost.",
-      "indoor_weights_zero": "At least one sensor needs a weight above 0."
+      "indoor_weights_zero": "At least one sensor needs a weight above 0.",
+      "hw_temperature_order": "The temperatures must rise: big draw < normal start < normal stop ≤ boost stop."
     }
   },
   "entity": {

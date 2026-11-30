@@ -71,6 +71,7 @@ class SimCost:
     peaks: dict[str, float]  # group -> predicted weighted interval peak
     slot_money: np.ndarray  # (n,) price × electric energy per slot (heater included)
     trace: SimTrace
+    charge_expected: float = 0.0  # the charge on the expected base load (without the peak-forecast risk)
 
     @property
     def money(self) -> float:
@@ -113,7 +114,7 @@ def simulate_batch(
     switch = prob.switch_costs(prev, idx, hold).sum(axis=1)
     block = prob.block_cost[np.arange(prob.N), idx].sum(axis=1)
     term = terminal_value(prob, tr.T[:, -1])
-    walls, charges, peaks = _tariff(prob, tr.p_el, caps)
+    walls, charges, peaks, expected = _tariff(prob, tr.p_el, caps)
     out = []
     for i in range(m):
         parts = (energy[i].sum(), heater[i].sum(), comfort[i].sum(), switch[i], block[i], walls[i], term[i])
@@ -132,6 +133,7 @@ def simulate_batch(
                 peaks={k: float(v[i]) for k, v in peaks.items()},
                 slot_money=prob.price * h * tr.p_el[i],
                 trace=_row(tr, i),
+                charge_expected=float(expected[i]),
             )
         )
     return out
@@ -145,19 +147,21 @@ def _row(tr: SimTrace, i: int) -> SimTrace:
 
 
 def _tariff(prob: DpProblem, p_el: np.ndarray, caps: Mapping[str, float] | None
-            ) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:  # fmt: skip
-    """Per plan: soft-wall cost for `caps`, expected charge and predicted peak per group (interval means)."""
+            ) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray], np.ndarray]:  # fmt: skip
+    """Per plan: soft-wall cost for `caps`, charge and predicted peak per group (interval means), all with the
+    peak-forecast risk, and the charge on the expected base load alone (for reporting)."""
     m = p_el.shape[0]
     t = prob.tariff
     if t is None:
-        return np.zeros(m), np.zeros(m), {}
+        return np.zeros(m), np.zeros(m), {}, np.zeros(m)
     h = prob.drv.h
     starts = np.flatnonzero(np.diff(t.interval, prepend=t.interval[0] - 1))
     hsum = np.add.reduceat(h, starts)
     p_mean = np.add.reduceat(p_el * h, starts, axis=1) / hsum
-    base = np.add.reduceat(t.base_kw * h, starts) / hsum
+    base = np.add.reduceat(t.peak_base * h, starts) / hsum
+    base_exp = np.add.reduceat(t.base_kw * h, starts) / hsum
     grp = t.group[starts]
-    walls, charges, peaks = np.zeros(m), np.zeros(m), {}
+    walls, charges, peaks, expected = np.zeros(m), np.zeros(m), {}, np.zeros(m)
     for gi, name in enumerate(t.names):
         sel = grp == gi
         if not sel.any():
@@ -166,9 +170,11 @@ def _tariff(prob: DpProblem, p_el: np.ndarray, caps: Mapping[str, float] | None
         peak = load.max(axis=1)
         peaks[name] = peak
         charges += t.rate[gi] * np.maximum(0.0, peak - t.free[gi]) / t.top_n[gi]
+        peak_exp = (t.weight[gi] * (base_exp[sel] + p_mean[:, sel])).max(axis=1)
+        expected += t.rate[gi] * np.maximum(0.0, peak_exp - t.free[gi]) / t.top_n[gi]
         if caps is not None and name in caps:
             walls += TARIFF_M * prob.p_ref * (np.maximum(0.0, load - caps[name]) * hsum[sel]).sum(axis=1)
-    return walls, charges, peaks
+    return walls, charges, peaks, expected
 
 
 def neutral_hold(prob: DpProblem) -> SimCost:

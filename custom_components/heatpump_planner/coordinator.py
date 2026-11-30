@@ -972,8 +972,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         except (ValueError, IndexError, KeyError) as err:
             self._log_once("hw_learn", f"Hot-water learning failed: {err!r}")
             return
-        if pattern is not None or not len(bins.t):
-            self.hw_pattern = pattern if pattern is not None else self.hw_pattern
+        if len(bins.t):  # too little recent data expires a stored pattern; an empty buffer (startup) keeps it
+            self.hw_pattern = pattern
 
     def _hw_share(self, slot_starts: list[int], natural: tuple[float, ...]) -> tuple[float, ...]:
         """Natural hot-water share per slot, less what planned (executed) boosts cover."""
@@ -1327,8 +1327,9 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         """The plan's kWh for the current slot (planned vs realized)."""
         slot = align_down(now)
         block = next((b for b in result.blocks if b.start <= slot < b.end), None)
-        if block is not None and block.end > block.start:
-            self.econ.note_planned(slot, block.e_kwh * SLOT_S / (block.end - block.start))
+        start = max(block.start, now) if block is not None else 0
+        if block is not None and block.end > start:  # block 0 may start at `now`, inside the slot
+            self.econ.note_planned(slot, block.e_kwh * SLOT_S / (block.end - start))
 
     def _economics_view(self, now: int) -> dict[str, Any]:
         """Today, this month, the last 30 days and the pump's share of this month's tariff peaks."""

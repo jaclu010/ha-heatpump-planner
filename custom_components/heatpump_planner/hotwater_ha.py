@@ -297,7 +297,7 @@ def hw_plan_report(language: str | None, pattern: Any, plan: Any, enabled: bool,
     text = _TEXT["sv" if (language or "").lower().startswith("sv") else "en"]
 
     def at(ts: int) -> str:
-        return dt_util.as_local(dt_util.utc_from_timestamp(ts)).strftime("%a %H:%M")
+        return dt_util.as_local(dt_util.utc_from_timestamp(ts)).strftime("%d/%m %H:%M")
 
     def iso(ts: int | None) -> str | None:
         return dt_util.utc_from_timestamp(ts).isoformat() if ts else None

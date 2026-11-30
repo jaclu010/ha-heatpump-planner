@@ -92,3 +92,14 @@ async def test_absent_without_power_input(
     entry = await setup_entry(hass)
     assert _state(hass, entry, "cost_today") is None
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_heater_sensors_need_the_aux_input(
+    hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker
+) -> None:
+    await prepare(hass, freezer, aioclient_mock)
+    hass.states.async_set(POWER, "2.0", {"unit_of_measurement": "kW"})
+    entry = await setup_entry(hass, {CONF_POWER_ENTITY: POWER})
+    assert _state(hass, entry, "cost_today") is not None
+    assert _state(hass, entry, "heater_energy_today") is None
+    await hass.config_entries.async_unload(entry.entry_id)

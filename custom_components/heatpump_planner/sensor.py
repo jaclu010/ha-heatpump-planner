@@ -20,6 +20,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_AUX_POWER_ENTITY,
     CONF_HW_ACTIVE_ENTITY,
     CONF_HW_OUTPUT_ENTITY,
     CONF_NORDPOOL_CURRENCY,
@@ -237,6 +238,7 @@ def _econ_attrs(scope: str, history: bool = False) -> Getter:
             "share_mid_pct": _num(sh.get("mid"), 1),
             "share_dear_pct": _num(sh.get("dear"), 1),
             "missing_h": _num(sm.get("missing_h"), 2),
+            "heater_missing_h": _num(sm.get("heater_missing_h"), 2),
             "unpriced_kwh": _num(sm.get("unpriced_kwh"), 3),
             "planned_kwh": _num(sm.get("planned_kwh"), 3),
             "realized_kwh": _num(sm.get("realized_kwh"), 3),
@@ -506,7 +508,12 @@ async def async_setup_entry(
     coordinator = rt.coordinator
     entities: list[SensorEntity] = [PlannerSensor(coordinator, desc) for desc in SENSORS]
     if rt.options.get(CONF_POWER_ENTITY):
-        entities += [PlannerSensor(coordinator, desc) for desc in ECONOMICS_SENSORS]
+        heater = bool(rt.options.get(CONF_AUX_POWER_ENTITY))  # without it the heater share is unknown, not 0
+        entities += [
+            PlannerSensor(coordinator, desc)
+            for desc in ECONOMICS_SENSORS
+            if heater or not desc.key.startswith("heater_energy")
+        ]
     if rt.tariff.spec is not None:
         entities += [MonthPeakSensor(coordinator, g) for g in rt.tariff.spec.groups]
     if rt.options.get(CONF_HW_OUTPUT_ENTITY):
@@ -577,6 +584,7 @@ class MonthPeakSensor(PlannerEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.POWER
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 2
+    _unrecorded_attributes = frozenset({"rejected"})
 
     def __init__(self, coordinator: PlannerCoordinator, group: TariffGroup) -> None:
         super().__init__(coordinator, f"month_peak_{group.name}")

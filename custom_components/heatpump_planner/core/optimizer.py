@@ -30,6 +30,13 @@ class TariffArrays:
     rate: np.ndarray
     top_n: np.ndarray
     weight: np.ndarray
+    # v0.3: peak-forecast risk per slot (likely hot water, heater). Walls, the cap sweep and the charge that
+    # compares candidates see base_kw + risk_kw; the reported charge uses base_kw alone.
+    risk_kw: np.ndarray | None = None
+
+    @property
+    def peak_base(self) -> np.ndarray:
+        return self.base_kw if self.risk_kw is None else self.base_kw + self.risk_kw
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -158,7 +165,7 @@ def _block_stage(prob: DpProblem, k: int, T: np.ndarray, caps: Mapping[str, floa
         if walled:
             acc_p = acc_p + (p_hp + prob.rho[j] * heat) * d.h[j]
             acc_h += d.h[j]
-            acc_base += t.base_kw[j] * d.h[j]
+            acc_base += t.peak_base[j] * d.h[j]
             if j + 1 == slots.stop or t.interval[j + 1] != t.interval[j]:
                 g = int(t.group[j])
                 if g >= 0 and t.names[g] in caps:

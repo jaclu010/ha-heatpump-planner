@@ -101,3 +101,14 @@ async def test_learning_status_without_history(
     assert entry.runtime_data.coordinator.hw_pattern is None
     st = _plan_state(hass, entry)
     assert st.attributes["status"] == "learning" and st.state == "unknown"
+
+
+async def test_stale_pattern_expires(
+    hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker
+) -> None:
+    entry = await _setup(hass, freezer, aioclient_mock)
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.hw_pattern is not None
+    hass.states.async_set(PRIO, "unavailable")  # the hot-water input breaks ...
+    await advance(hass, freezer, 30 * 86400)  # ... and a month later no recent day has hot-water data
+    assert coordinator.hw_pattern is None

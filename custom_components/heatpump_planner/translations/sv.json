@@ -963,7 +963,8 @@
       "meter_required": "Effektavgiften kräver en fastighetsmätare.",
       "rate_required": "Ange pris eller prisgivare för varje aktiv grupp.",
       "hw_output_required": "Välj entiteten som startar en varmvattenhöjning.",
-      "indoor_weights_zero": "Minst en givare måste ha en vikt större än 0."
+      "indoor_weights_zero": "Minst en givare måste ha en vikt större än 0.",
+      "hw_temperature_order": "Temperaturerna måste stiga: stort uttag < normal start < normal stopp ≤ stopp vid höjning."
     }
   },
   "entity": {

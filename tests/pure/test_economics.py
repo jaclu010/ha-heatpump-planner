@@ -57,8 +57,9 @@ def test_shifting_to_cheap_slots_earns_gain_and_thirds() -> None:
     led.add_rows(
         _rows(D0, 96, lambda i: 3.0 if i < 32 else 0.0, aux=lambda i: 1.0 if i < 4 else 0.0), TZ, True
     )
-    s = led.today(TZ, D0 + 96 * SLOT_S - 60)
-    # 95 slots elapsed; all energy in the first 32
+    led.add_rows(_rows(D0 + 96 * SLOT_S, 1, 0.0), TZ, True)  # closes the day
+    s = led.days[-1]
+    # all energy in the first 32 slots
     assert s["kwh"] == pytest.approx(24.0)
     assert s["cost"] == pytest.approx(24.0)
     mean = (32 * 1.0 + 32 * 2.0 + 32 * 4.0) / 96
@@ -83,9 +84,25 @@ def test_gaps_are_not_zero_energy() -> None:
     day = led.days[-1]
     assert day["missing_h"] == pytest.approx(12.0)
     assert day["kwh"] == pytest.approx(24.0)
-    # the flat price is the day's mean (2.0), but only for the energy that was measured
-    assert day["flat_cost"] == pytest.approx(24.0 * 2.0)
-    assert day["cost"] == pytest.approx(24.0)
+    # a flat load with the dear afternoon unmeasured: the flat price is the mean of the measured slots, so
+    # the gap does not look like price shifting
+    assert day["flat_cost"] == pytest.approx(24.0) and day["cost"] == pytest.approx(24.0)
+    assert day["gain"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_today_flat_price_uses_elapsed_slots_only() -> None:
+    """At noon after a cheap morning, a flat load has no gain (the dear evening is still to come)."""
+    led = EconomicsLedger()
+    led.note_prices(D0, [1.0 if i < 48 else 4.0 for i in range(96)], [False] * 96)
+    led.add_rows(_rows(D0, 48, 1.0), TZ, True)
+    s = led.today(TZ, D0 + 48 * SLOT_S)
+    assert s["gain"] == pytest.approx(0.0, abs=1e-9) and s["mean_price"] == pytest.approx(1.0)
+
+
+def test_heater_missing_hours() -> None:
+    led = EconomicsLedger()
+    led.add_rows(_rows(D0, 4, 2.0, aux=float("nan")), TZ, True)
+    assert led.today(TZ, D0 + 4 * SLOT_S)["heater_missing_h"] == pytest.approx(1.0)
 
 
 def test_unknown_heater_input_counts_as_missing_heater_not_zero() -> None:
@@ -183,3 +200,24 @@ def test_round_trip_and_bad_data() -> None:
     assert back.today(TZ, D0 + 8 * SLOT_S) == led.today(TZ, D0 + 8 * SLOT_S)
     assert EconomicsLedger.from_dict({"records": "garbage"}).records == {}
     assert EconomicsLedger.from_dict(None).day is None
+
+
+def test_new_day_before_its_first_bin_is_empty_not_unknown() -> None:
+    led = EconomicsLedger()
+    led.note_prices(D0, [2.0] * 96, [False] * 96)
+    led.add_rows(_rows(D0, 96, 1.0), TZ, True)  # all of the day, the next day's first bin not closed yet
+    just_after = D0 + 96 * SLOT_S + 300  # 00:05 next day
+    today = led.today(TZ, just_after)
+    assert today is not None and today["kwh"] == 0.0 and today["date"] != DAY.isoformat()
+    month = led.this_month(TZ, just_after)  # 1 Dec: a new month, November is not in it
+    assert month["month"] == "2026-12" and month["kwh"] == 0.0
+    mid = local_midnight(date(2026, 11, 15), TZ)
+    led2 = EconomicsLedger()
+    led2.add_rows(_rows(mid, 96, 1.0), TZ, True)
+    m = led2.this_month(TZ, mid + 96 * SLOT_S + 300)  # 16 Nov 00:05: yesterday still counts
+    assert m["kwh"] == pytest.approx(24.0) and m["days"] == 2
+
+
+def test_from_dict_never_raises() -> None:
+    assert EconomicsLedger.from_dict("x").day is None  # type: ignore[arg-type]
+    assert EconomicsLedger.from_dict({"days": 5}).days == []

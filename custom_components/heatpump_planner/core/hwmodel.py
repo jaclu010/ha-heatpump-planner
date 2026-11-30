@@ -451,9 +451,9 @@ def plan_precharge(pat: HwPattern, tank: HwTank, prices: PriceSeries, comfort: C
     for t in taken:
         per_day[local_parts(t, tz)[3]] = per_day.get(local_parts(t, tz)[3], 0) + 1
     covered = np.zeros(n)
-    for b in kept:  # a kept boost covers its draws first
-        j0 = (b.start - slot0) // SLOT_S
-        if 0 <= j0 < n and (ev := evaluate(max(0, j0), remaining)) is not None:
+    for b in kept:  # a kept boost (also one already running) covers its draws first
+        j0 = max(0, (b.start - slot0) // SLOT_S)
+        if j0 < n and (ev := evaluate(j0, remaining)) is not None:
             remaining -= ev[1]
             covered += ev[1]
     chosen: list[HwCandidate] = []

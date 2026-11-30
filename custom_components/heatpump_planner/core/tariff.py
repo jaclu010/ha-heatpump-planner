@@ -11,7 +11,7 @@ import numpy as np
 
 from .defaults import METER_ZERO_RUN, METER_ZERO_SPIKE, TARIFF_HEADROOM_PREV
 from .timegrid import align_down, local_parts, zone
-from .types import PeakState, TariffContext, TariffGroup, TariffSpec
+from .types import HOUR_S, PeakState, TariffContext, TariffGroup, TariffSpec
 
 NEXT_SUFFIX = "@next"  # context group name for slots after a period rollover inside the horizon
 
@@ -186,9 +186,10 @@ def clean_meter_rows(rows: Sequence[tuple[int, float]], step_s: int, max_kw: flo
 
     Energy meters give each row the change since the previous one, so a row that does not directly follow
     another (`step_s` apart) spans missing data: its energy belongs to the whole gap, not to that interval
-    ("gap"). The same holds after a run of `zero_run` zero-change rows (the recorder filled missing hours
-    with "no change", e.g. after a database restore) when the row is above `zero_spike` × the median
-    non-zero row ("gap"). Any row above the physical limit `max_kw` is rejected too ("limit").
+    ("gap"). The same holds after `zero_run` hours of zero-change rows (the recorder filled missing hours
+    with "no change", e.g. after a database restore) when the row is above `zero_spike` × the median non-zero
+    row and holds at least half the energy the zero hours would have used at that median ("gap"); a solar
+    house's first evening hour after a zero-import day is normally far below that. Any row above the physical limit `max_kw` is rejected too ("limit").
     """
     rows = sorted(rows)
     nonzero = sorted(kw for _, kw in rows if math.isfinite(kw) and kw > 0)
@@ -201,14 +202,15 @@ def clean_meter_rows(rows: Sequence[tuple[int, float]], step_s: int, max_kw: flo
         why = None
         if not math.isfinite(kw):
             why = "invalid"
+        elif energy and (prev is None or ts - prev != step_s):
+            why = "gap"
         elif (
             energy
-            and (prev is None or ts - prev != step_s)
-            or energy
-            and zeros >= zero_run
+            and zeros * step_s >= zero_run * HOUR_S
             and kw > zero_spike * median
+            and kw >= 0.5 * zeros * step_s / HOUR_S * median
         ):
-            why = "gap"
+            why = "gap"  # the zero hours' energy (at least half of it at the median load) arrived at once
         elif kw > max_kw:
             why = "limit"
         zeros = zeros + 1 if math.isfinite(kw) and kw == 0 else 0

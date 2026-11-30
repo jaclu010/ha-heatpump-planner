@@ -249,3 +249,11 @@ async def test_first_spot_source_asks_for_price_model(
     await save(hass, result, {"vat_pct": 25, "energy_tax": 0.45, "grid": {}})
     assert entry.options["price_source"] == "nordpool"
     assert entry.options["vat_pct"] == 25 and entry.options["energy_tax"] == 0.45
+
+
+async def test_hot_water_temperature_order(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    result = await open_step(hass, entry, "hot_water")
+    result = await configure(
+        hass, result["flow_id"], {"hw_normal_start_c": 50, "hw_normal_stop_c": 45}, "options"
+    )
+    assert result["errors"] == {"base": "hw_temperature_order"}

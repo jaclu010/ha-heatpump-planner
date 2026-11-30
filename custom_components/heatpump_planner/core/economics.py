@@ -6,7 +6,8 @@ price of that slot. A day's "flat cost" prices the same energy at the day's time
 `gain = flat − actual` is what moving energy between the day's hours earned (or cost).
 
 Missing data is not zero energy: a bin without a pump reading counts as missing (`missing_h`) and is left
-out of every sum, priced or flat alike, so the gain compares like with like. A slot without a known price
+out of every sum, priced or flat alike, and the flat price is the mean over the measured slots only, so the
+gain compares like with like (a gap in the dear hours does not look like shifting). A slot without a known price
 keeps its energy in `kwh` but not in the priced sums (`unpriced_kwh`).
 """
 
@@ -56,20 +57,24 @@ def summarize(d: date, records: Mapping[int, tuple[float | None, float | None]],
     """Summary of local day `d` from its slot records; `until` ends the elapsed part (today), else whole day."""
     slots = day_slots(d, tz)
     elapsed = [s for s in slots if until is None or s + SLOT_S <= until]
-    day_prices = [prices[s] for s in slots if s in prices]
-    mean_price = sum(day_prices) / len(day_prices) if day_prices else None
+    # the flat price: the time-weighted mean over the slots that were both measured and priced (all of a
+    # complete day; only the elapsed, measured part of today or of a day with gaps: like with like)
+    used = [prices[s] for s in elapsed if s in prices and (records.get(s) or (None,))[0] is not None]
+    mean_price = sum(used) / len(used) if used else None
     thirds = third_of(prices, slots)
     kwh = heater = cost = heater_cost = priced = unpriced = 0.0
     third_kwh = [0.0, 0.0, 0.0]
     plan_kwh = plan_cost = real_kwh = real_cost = 0.0
-    known = 0
+    known = heater_missing = 0
     for s in elapsed:
         e, h = records.get(s, (None, None))
         if e is None:
             continue
         known += 1
         kwh += e
-        h = h or 0.0
+        if h is None:
+            heater_missing += 1
+            h = 0.0
         heater += h
         p = prices.get(s)
         if p is None:
@@ -98,6 +103,7 @@ def summarize(d: date, records: Mapping[int, tuple[float | None, float | None]],
         "priced_kwh": priced,
         "unpriced_kwh": unpriced,
         "missing_h": (len(elapsed) - known) * SLOT_S / HOUR_S,
+        "heater_missing_h": heater_missing * SLOT_S / HOUR_S,
         "hours": len(elapsed) * SLOT_S / HOUR_S,
         **{f"kwh_{name}": v for name, v in zip(_THIRDS, third_kwh, strict=True)},
         "planned_kwh": plan_kwh,
@@ -109,7 +115,7 @@ def summarize(d: date, records: Mapping[int, tuple[float | None, float | None]],
 
 
 _SUM_KEYS = ("kwh", "cost", "flat_cost", "heater_kwh", "heater_cost", "priced_kwh", "unpriced_kwh", "missing_h",
-             "hours", "kwh_cheap", "kwh_mid", "kwh_dear", "planned_kwh", "planned_cost", "realized_kwh",
+             "heater_missing_h", "hours", "kwh_cheap", "kwh_mid", "kwh_dear", "planned_kwh", "planned_cost", "realized_kwh",
              "realized_cost")  # fmt: skip
 
 
@@ -204,18 +210,27 @@ class EconomicsLedger:
     # --- views ------------------------------------------------------------------------------------------------
 
     def today(self, tz: str, now: int) -> dict[str, Any] | None:
-        """Summary of the current local day so far; None before any bin of it was seen."""
-        iso = local_date(now, tz).isoformat()
-        if self.day != iso:
+        """Summary of the current local day so far; None before the ledger saw any bin.
+
+        Between midnight and the first closed bin of the new day this is the new, empty day (not unknown).
+        """
+        if self.day is None:
             return None
-        return summarize(date.fromisoformat(iso), self.records, self.prices, self.planned, tz, until=now)
+        d = local_date(now, tz)
+        records = self.records if self.day == d.isoformat() else {}
+        return summarize(d, records, self.prices, self.planned, tz, until=now)
 
     def this_month(self, tz: str, now: int) -> dict[str, Any] | None:
-        month = local_date(now, tz).isoformat()[:7]
+        if self.day is None:
+            return None
+        today = local_date(now, tz).isoformat()
+        month = today[:7]
         days = [d for d in self.days if d["date"][:7] == month]
-        if (today := self.today(tz, now)) is not None:
-            days.append(today)
-        return aggregate(month, days) if days else None
+        if self.day < today and self.day[:7] == month and all(d["date"] != self.day for d in days):
+            # yesterday is finalised only when the first bin of today closes
+            days.append(summarize(date.fromisoformat(self.day), self.records, self.prices, self.planned, tz))
+        days.append(self.today(tz, now))  # type: ignore[arg-type]
+        return aggregate(month, days)
 
     def history(self, n: int = HISTORY_DAYS) -> list[dict[str, Any]]:
         return self.days[-n:]
@@ -245,7 +260,7 @@ class EconomicsLedger:
     def from_dict(cls, d: Mapping[str, Any] | None) -> EconomicsLedger:
         """Inverse of `to_dict`; unreadable parts start empty (never fails the setup)."""
         led = cls()
-        if not d:
+        if not d or not isinstance(d, Mapping):
             return led
         try:
             led.day = d.get("day")
@@ -256,6 +271,6 @@ class EconomicsLedger:
             led.month = d.get("month")
             led.month_kw = {int(s): float(v) for s, v in d.get("month_kw") or [] if _fin(v) is not None}
             led.last_slot = int(d["last_slot"]) if d.get("last_slot") is not None else None
-        except (TypeError, ValueError, KeyError):
+        except (TypeError, ValueError, KeyError, AttributeError):
             return cls()
         return led

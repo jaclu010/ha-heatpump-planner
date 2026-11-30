@@ -8,6 +8,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from custom_components.heatpump_planner.core.baseline import simulate_policy
 from custom_components.heatpump_planner.core.planner import build_problem, peak_risk_kw, plan
 from custom_components.heatpump_planner.core.tariff import clean_meter_rows, drop_peaks
 from custom_components.heatpump_planner.core.types import ControlTier, PeakState, TariffContext
@@ -26,13 +27,18 @@ def test_energy_row_after_missing_rows_is_a_gap() -> None:
 
 def test_zero_filled_hours_then_spike_is_a_gap() -> None:
     """After a database restore the recorder fills the lost hours with 'no change'; the next hour has it all."""
-    rows = [(i * H, 2.0) for i in range(10)] + [((10 + i) * H, 0.0) for i in range(46)]
-    rows += [(56 * H, 92.0 / 10), (57 * H, 2.1)]  # a shorter loss: 9.2 kW, below the physical limit
+    rows = [(i * H, 2.0) for i in range(10)] + [((10 + i) * H, 0.0) for i in range(8)]
+    rows += [(18 * H, 12.0), (19 * H, 2.1)]  # 8 lost hours at ~1.5 kW: 12 kW, below the physical limit
     kept, rejected = clean_meter_rows(rows, H, 17.3, energy=True)
-    assert (56 * H, 9.2, "gap") in rejected and (57 * H, 2.1) in kept
-    # a normal evening after a solar-like zero run is kept (not above 2 × the median)
-    rows2 = [(i * H, 2.0) for i in range(10)] + [((10 + i) * H, 0.0) for i in range(4)] + [(14 * H, 3.5)]
-    assert (14 * H, 3.5) in clean_meter_rows(rows2, H, 17.3, energy=True)[0]
+    assert (18 * H, 12.0, "gap") in rejected and (19 * H, 2.1) in kept
+    # a solar house: zero import all day, then a real evening peak (4.5 kW) is kept
+    rows2 = [(i * H, 2.0) for i in range(10)] + [((10 + i) * H, 0.0) for i in range(7)] + [(17 * H, 4.5)]
+    assert (17 * H, 4.5) in clean_meter_rows(rows2, H, 17.3, energy=True)[0]
+    # 5-minute rows: 45 minutes of zero import is no gap
+    rows3 = (
+        [(i * 300, 1.0) for i in range(20)] + [((20 + i) * 300, 0.0) for i in range(9)] + [(29 * 300, 6.0)]
+    )
+    assert (29 * 300, 6.0) in clean_meter_rows(rows3, 300, 17.3, energy=True)[0]
 
 
 def test_power_meter_rows_only_limit_checked() -> None:
@@ -56,8 +62,8 @@ def test_peak_risk_terms() -> None:
     assert peak_risk_kw(inp, np.zeros(n), n).tolist() == [1.0, 0.5] + [0.0] * 6
     dm_inp = inputs(fit=model(dm=DM_ON), dm_now=-650.0)
     rho = np.linspace(0.0, 1.0, n)
-    # heater risk: ρ × heater_step_kw (0.5) × 2 steps
-    assert peak_risk_kw(dm_inp, rho, n) == pytest.approx(rho * 1.0)
+    # heater risk: ρ × heater_step_kw (0.5) × 1 step
+    assert peak_risk_kw(dm_inp, rho, n) == pytest.approx(rho * 0.5)
     assert peak_risk_kw(replace(dm_inp, dm_now=None), rho, n).tolist() == [0.0] * n  # no DM input: no term
 
 
@@ -70,8 +76,25 @@ def test_extra_reaches_the_tariff_base() -> None:
     inp = inputs(tariff=_ctx(n, 5.0), peak_extra_kw=(2.0,) * 4)
     prob = build_problem(inp)
     assert prob.tariff is not None
-    assert prob.tariff.base_kw[:4] == pytest.approx([3.0] * 4) and prob.tariff.base_kw[4] == pytest.approx(
-        1.0
+    assert prob.tariff.peak_base[:4] == pytest.approx([3.0] * 4) and prob.tariff.peak_base[
+        4
+    ] == pytest.approx(1.0)
+    assert prob.tariff.base_kw[:4] == pytest.approx([1.0] * 4)  # the expected base load stays as it is
+
+
+def test_reported_charge_ignores_the_risk() -> None:
+    """The risk shapes the plan; the reported tariff cost and the savings use the expected base load."""
+    n = 152
+    base = inputs(price_values=[0.3] * 16 + [2.0] * 136, t_out=-10.0, t_in=19.6, settings={"authority": 3})
+    inp = replace(base, tariff=_ctx(n, 3.0), peak_extra_kw=(1.5,) * 8)
+    prob = build_problem(inp)
+    sim = simulate_policy(prob, prob.base, None, hold=False)
+    assert sim.charge > sim.charge_expected  # the risk raises the charge the candidates are compared with ...
+    no_risk = simulate_policy(build_problem(replace(inp, peak_extra_kw=())), prob.base, None, hold=False)
+    assert sim.charge_expected == pytest.approx(no_risk.charge)  # ... but not the one that is reported
+    r = plan(inp, ControlTier.MPC)
+    assert r.baseline_cost_24h == pytest.approx(
+        plan(replace(inp, peak_extra_kw=()), ControlTier.MPC).baseline_cost_24h
     )
 
 
