@@ -34,6 +34,8 @@ from homeassistant.helpers.event import async_track_state_change_event
 from .const import (
     CONF_EXTERNAL_HOLD_MIN,
     CONF_LOWER_FALLBACK_SP,
+    CONF_LOWER_SP_MAX,
+    CONF_LOWER_SP_MIN,
     CONF_RESTORE_ON_STOP,
     CONF_USER_HOLD_MIN,
     OPTION_DEFAULTS,
@@ -46,6 +48,18 @@ _LOGGER = logging.getLogger(__name__)
 _CONTEXTS = 32
 _EVENTS = 50
 _EQ = 0.01
+
+
+def entity_step(state: State | None) -> float:
+    """The setpoint resolution an entity reports (climate `target_temp_step`, number `step`), default 0.5."""
+    if state is None:
+        return 0.5
+    key = "target_temp_step" if split_entity_id(state.entity_id)[0] == "climate" else "step"
+    try:
+        step = float(state.attributes.get(key) or 0.5)
+    except (TypeError, ValueError):
+        return 0.5
+    return step if step > 0 else 0.5
 
 
 def setpoint_of(state: State | None) -> float | None:
@@ -78,11 +92,11 @@ class LowerSetpointWriter:
         )  # effective: live only while the floor-heating select and the planner are live
         self._contexts: deque[str] = deque(maxlen=_CONTEXTS)
         self._last_write: tuple[int, float] | None = None
+        self._values: dict[str, float] = {}  # entity -> the last value written to it successfully
         self._writes: list[list[Any]] = []  # [ts, value, reason]
         self._events: deque[dict[str, Any]] = deque(maxlen=_EVENTS)
         self._hold_until: int | None = None
         self._hold_reason: Reason | None = None
-        self._fail = 0
         self._unsub: CALLBACK_TYPE | None = None
         self._stopped = False
 
@@ -133,53 +147,73 @@ class LowerSetpointWriter:
     def write_times(self, now: int) -> tuple[int, ...]:
         return tuple(int(w[0]) for w in self._writes if w[0] > now - 86400)
 
+    def _ours(self, eid: str) -> bool:
+        """The entity still shows the value we last wrote to it (within half its own step: devices round)."""
+        value = self._values.get(eid)
+        state = self.hass.states.get(eid)
+        cur = setpoint_of(state)
+        return value is not None and cur is not None and abs(cur - value) <= max(_EQ, entity_step(state) / 2)
+
     def holds_our_value(self) -> bool:
-        if self._last_write is None:
-            return False
-        known = [v for v in self.currents() if v is not None]
-        return bool(known) and all(abs(v - self._last_write[1]) <= _EQ for v in known)
+        """At least one entity still holds our last value (each is released on its own)."""
+        return any(self._ours(e) for e in self.entity_ids)
 
     def fallback(self, target: float) -> float:
         fb = self._opt.get(CONF_LOWER_FALLBACK_SP)
-        return float(fb) if fb is not None else float(target)
+        value = float(fb) if fb is not None else float(target)
+        lo, hi = float(self._opt[CONF_LOWER_SP_MIN]), float(self._opt[CONF_LOWER_SP_MAX])
+        return min(max(value, lo), max(hi, lo))
 
     # --- writes ---------------------------------------------------------------------------------------------
 
-    async def async_write(self, value: float, reason: Reason, *, live_only: bool = True) -> bool:
-        """Write `value` to every entity; True when at least one call succeeded."""
-        if (live_only and self.mode != Mode.LIVE) or self._stopped or not self.entity_ids:
+    async def async_write(self, value: float, reason: Reason, *, live_only: bool = True,
+                          only: list[str] | None = None, timeout_s: float = d.WRITE_TIMEOUT_S) -> bool:  # fmt: skip
+        """Write `value` to every entity (or `only` these); True when at least one call succeeded. The write is
+        logged before the calls (persisted) and taken back when every call failed."""
+        targets = self.entity_ids if only is None else only
+        if (live_only and self.mode != Mode.LIVE) or self._stopped or not targets:
             return False
         now = now_ts()
+        prev = self._last_write
         self._last_write = (now, float(value))
-        self._writes = [w for w in self._writes if w[0] > now - d.WRITE_LOG_S] + [
-            [now, float(value), str(reason)]
-        ]
+        logged = [now, float(value), str(reason)]
+        self._writes = [w for w in self._writes if w[0] > now - d.WRITE_LOG_S] + [logged]
         await self._save()
-        if live_only and (self.mode != Mode.LIVE or self._stopped):
+        ok_ids: list[str] = []
+        if not (live_only and (self.mode != Mode.LIVE or self._stopped)):
+            results = await asyncio.gather(*(self._call(eid, value, timeout_s) for eid in targets))
+            ok_ids = [eid for eid, ok in zip(targets, results, strict=True) if ok]
+        if not ok_ids:
+            self._writes = [w for w in self._writes if w is not logged]
+            self._last_write = prev
             return False
-        ok = False
-        for eid in self.entity_ids:
-            ctx = Context()
-            self._contexts.append(ctx.id)
-            domain = split_entity_id(eid)[0]
-            if domain == "climate":
-                service, data = "set_temperature", {"entity_id": eid, "temperature": value}
-            else:
-                service, data = "set_value", {"entity_id": eid, "value": value}
-            try:
-                async with asyncio.timeout(d.WRITE_TIMEOUT_S):
-                    await self.hass.services.async_call(domain, service, data, blocking=True, context=ctx)
-                ok = True
-            except (HomeAssistantError, TimeoutError, vol.Invalid) as err:
-                _LOGGER.warning("Writing the floor-heating setpoint %s = %s failed: %r", eid, value, err)
-        self._fail = 0 if ok else self._fail + 1
-        return ok
+        for eid in ok_ids:
+            self._values[eid] = float(value)
+        return True
 
-    async def async_release(self, target: float) -> bool:
-        """Write the fallback setpoint if the entities still hold our last value (leaving live)."""
-        if not self.holds_our_value():
+    async def _call(self, eid: str, value: float, timeout_s: float) -> bool:
+        ctx = Context()
+        self._contexts.append(ctx.id)
+        domain = split_entity_id(eid)[0]
+        if domain == "climate":
+            service, data = "set_temperature", {"entity_id": eid, "temperature": value}
+        else:
+            service, data = "set_value", {"entity_id": eid, "value": value}
+        try:
+            async with asyncio.timeout(timeout_s):
+                await self.hass.services.async_call(domain, service, data, blocking=True, context=ctx)
+        except (HomeAssistantError, TimeoutError, vol.Invalid) as err:
+            _LOGGER.warning("Writing the floor-heating setpoint %s = %s failed: %r", eid, value, err)
             return False
-        return await self.async_write(self.fallback(target), Reason.RELEASE_FALLBACK, live_only=False)
+        return True
+
+    async def async_release(self, target: float, timeout_s: float = d.WRITE_TIMEOUT_S) -> bool:
+        """Write the fallback setpoint to each entity that still holds our last value for it."""
+        ours = [e for e in self.entity_ids if self._ours(e)]
+        if not ours:
+            return False
+        return await self.async_write(self.fallback(target), Reason.RELEASE_FALLBACK, live_only=False, only=ours,
+                                      timeout_s=timeout_s)  # fmt: skip
 
     async def async_set_mode(self, mode: Mode, target: float) -> bool:
         old, self.mode = self.mode, mode
@@ -188,10 +222,10 @@ class LowerSetpointWriter:
         return False
 
     async def async_stop_release(self, target: float, restart: bool) -> bool:
-        """HA stop (not a restart): back to the fallback while live and still ours."""
+        """HA stop (not a restart): back to the fallback while live and still ours (short timeout)."""
         if self.mode != Mode.LIVE or restart or not self._opt.get(CONF_RESTORE_ON_STOP, True):
             return False
-        return await self.async_release(target)
+        return await self.async_release(target, d.STOP_RELEASE_TIMEOUT_S)
 
     # --- external changes -----------------------------------------------------------------------------------
 
@@ -202,7 +236,8 @@ class LowerSetpointWriter:
         if new is None or old is None or abs(new - old) <= _EQ:
             return
         ctx, last = event.context, self._last_write
-        echo = last is not None and abs(new - last[1]) <= _EQ and now - last[0] <= d.OUR_ECHO_S
+        tol = max(_EQ, entity_step(event.data["new_state"]) / 2)  # devices round our value to their step
+        echo = last is not None and abs(new - last[1]) <= tol and now - last[0] <= d.OUR_ECHO_S
         if echo or ctx.id in self._contexts or ctx.parent_id in self._contexts:
             return
         self._events.append({"ts": now, "entity_id": event.data["entity_id"], "old": old, "new": new,
@@ -226,6 +261,7 @@ class LowerSetpointWriter:
             "external_events": list(self._events),
             "hold_until": self._hold_until,
             "hold_reason": self._hold_reason,
+            "values": dict(self._values),
         }
 
     def restore(self, data: Mapping[str, Any]) -> None:
@@ -236,3 +272,4 @@ class LowerSetpointWriter:
         self._hold_until = data.get("hold_until")
         reason = data.get("hold_reason")
         self._hold_reason = Reason(reason) if reason else None
+        self._values = {str(k): float(v) for k, v in (data.get("values") or {}).items()}

@@ -124,3 +124,40 @@ async def test_persistence_round_trip(hass: HomeAssistant, calls: dict[str, list
     w2 = LowerSetpointWriter(hass, [NUM], {}, _noop)
     w2.restore(data)
     assert w2.last_write == w.last_write and w2.hold_until == w.hold_until and w2.hold_reason == w.hold_reason
+
+
+async def test_device_rounding_is_our_echo(hass: HomeAssistant, calls: dict[str, list]) -> None:
+    """A climate entity that rounds our 21.3 to its 0.5 step is our echo, not an external change."""
+    _states(hass)
+    hass.states.async_set(CLIMATE, "heat", {"temperature": 20.0, "target_temp_step": 0.5})
+    w = LowerSetpointWriter(hass, [CLIMATE], {}, _noop)
+    w.mode = Mode.LIVE
+    w.async_start()
+    await w.async_write(21.3, Reason.CHARGE_SLAB_CHEAP)
+    hass.states.async_set(CLIMATE, "heat", {"temperature": 21.5, "target_temp_step": 0.5})
+    await hass.async_block_till_done()
+    assert w.hold_until is None and w.holds_our_value()
+
+
+async def test_partial_failure_releases_the_entities_that_took_it(hass: HomeAssistant) -> None:
+    """One entity fails: the one that took our value is still released; a write where all calls fail is
+    taken back (no phantom write counting against the limits)."""
+    _states(hass)
+    num = async_mock_service(hass, "number", "set_value")
+    w = LowerSetpointWriter(hass, [NUM, CLIMATE], {}, _noop)  # no climate service: that call fails
+    w.mode = Mode.LIVE
+    w.async_start()
+    assert await w.async_write(22.0, Reason.CHARGE_SLAB_CHEAP)
+    hass.states.async_set(NUM, "22.0")
+    assert await w.async_set_mode(Mode.SHADOW, 20.0)
+    assert [c.data["value"] for c in num] == [22.0, 20.0] and num[-1].data["entity_id"] == NUM
+    w2 = LowerSetpointWriter(hass, [CLIMATE], {}, _noop)
+    w2.mode = Mode.LIVE
+    assert not await w2.async_write(21.0, Reason.CHARGE_SLAB_CHEAP)
+    assert w2.last_write is None and not w2.write_times(10**10 - 1)
+
+
+async def test_fallback_is_clamped_to_the_range(hass: HomeAssistant, calls: dict[str, list]) -> None:
+    w = LowerSetpointWriter(hass, [NUM], {"lower_sp_max": 23.0}, _noop)
+    assert w.fallback(24.5) == 23.0
+    assert LowerSetpointWriter(hass, [NUM], {"lower_fallback_sp": 17.0}, _noop).fallback(20.0) == 18.0

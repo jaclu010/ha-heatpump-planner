@@ -1033,7 +1033,9 @@
       "indoor_weights_zero": "Minst en givare måste ha en vikt större än 0.",
       "hw_temperature_order": "Temperaturerna måste stiga: stort uttag < normal start < normal stopp ≤ stopp vid höjning.",
       "lower_sensor_required": "En börvärdesutgång kräver minst en rumsgivare i undre zonen.",
-      "lower_sp_range": "Börvärdesintervallet måste rymma minst ett steg."
+      "lower_sp_range": "Börvärdesintervallet måste rymma minst ett steg.",
+      "lower_count": "Välj högst 4 rumsgivare i undre zonen (inga stänger av den undre zonen).",
+      "lower_fallback_range": "Reservbörvärdet måste ligga inom börvärdesintervallet."
     }
   },
   "entity": {

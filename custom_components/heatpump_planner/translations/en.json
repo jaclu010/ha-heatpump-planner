@@ -1033,7 +1033,9 @@
       "indoor_weights_zero": "At least one sensor needs a weight above 0.",
       "hw_temperature_order": "The temperatures must rise: big draw < normal start < normal stop ≤ boost stop.",
       "lower_sensor_required": "A setpoint output needs at least one lower-zone room sensor.",
-      "lower_sp_range": "The setpoint range must hold at least one step."
+      "lower_sp_range": "The setpoint range must hold at least one step.",
+      "lower_count": "Choose at most 4 lower-zone room sensors (none turns the lower zone off).",
+      "lower_fallback_range": "The fallback setpoint must lie within the setpoint range."
     }
   },
   "entity": {

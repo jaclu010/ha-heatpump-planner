@@ -441,6 +441,11 @@ DEFAULT_MODE: Final = Mode.SHADOW
 DEFAULT_LOWER_MODE: Final = Mode.SHADOW  # v0.4 floor-heating control (select), independent of the mode
 
 
+LOWER_ENTITY_KEYS: Final = frozenset(
+    {"lower_comfort_target", "lower_control", "lower_setpoint", "lower_temperature"}
+)
+
+
 def lower_configured(options: dict[str, Any] | Any) -> bool:
     """v0.4: a lower zone is configured (at least one lower-zone room sensor)."""
     return bool(options.get(CONF_LOWER_ENTITIES))

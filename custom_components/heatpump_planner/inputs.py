@@ -211,6 +211,8 @@ class InputReader:
             *indoor_ids,
             *(self.options.get(CONF_LOWER_ENTITIES) or []),
             *(self.options.get(CONF_LOWER_SETPOINT_ENTITIES) or []),
+            *(self.options.get(CONF_FLOOR_ENTITIES) or []),
+            *(self.options.get(CONF_LOOP_ENTITIES) or []),
             *(
                 opt(k)
                 for k in (CONF_OUTPUT_ENTITY, CONF_OUTDOOR_ENTITY, CONF_SUPPLY_ENTITY, CONF_POWER_ENTITY,

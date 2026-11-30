@@ -63,6 +63,7 @@ from .const import (
     CONF_HW_TEMP_ENTITY,
     CONF_INDOOR_ENTITIES,
     CONF_INDOOR_STALE_H,
+    CONF_LOWER_SETPOINT_ENTITIES,
     CONF_MAX_SUPPLY_C,
     CONF_MIN_WRITE_INTERVAL_MIN,
     CONF_MORNING_RAMP_H,
@@ -163,6 +164,7 @@ from .lower_ha import SlabTracker, build_inputs, effective_mode, floor_mean, loo
 from .lower_ha import decide as lower_decide
 from .lower_ha import explanation as lower_explanation
 from .lower_ha import prev_setpoints as lower_prev
+from .lower_writer import LowerSetpointWriter
 from .providers.price_chain import price_model_from_options, price_options_digest
 from .storage import SAVE_DELAY_S
 from .writer import ExternalState, now_ts
@@ -332,6 +334,18 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self.slab = SlabTracker.from_dict(low.get("slab"))
         self.lower_report: dict[str, Any] = {}
         self._lower_inp = None
+        # setpoint entities written while live that are no longer configured: released once (v0.4)
+        lw_stored = low.get("writer") or {}
+        configured = (
+            set(self.options.get(CONF_LOWER_SETPOINT_ENTITIES) or [])
+            if lower_configured(self.options)
+            else set()
+        )
+        self._lower_orphans: dict[str, float] = {
+            str(e): float(v)
+            for e, v in {**(lw_stored.get("orphans") or {}), **(lw_stored.get("values") or {})}.items()
+            if e not in configured
+        }
 
     def _restore_plans(self, stored: dict[str, Any]) -> None:
         try:
@@ -546,7 +560,10 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "lower": {
                 "mode": str(self.lower_mode),
                 "slab": self.slab.as_dict(),
-                "writer": rt.lower_writer.as_dict() if rt.lower_writer is not None else {},
+                "writer": {
+                    **(rt.lower_writer.as_dict() if rt.lower_writer is not None else {}),
+                    "orphans": dict(self._lower_orphans),
+                },
             },
         }
 
@@ -567,8 +584,11 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             rt = self.rt
             snap = self._snap = rt.inputs.read(now)
             rt.writer.tick(now)
+            self._lower_inp = None
             if rt.lower_writer is not None:
                 rt.lower_writer.tick(now)
+            if self._lower_orphans:
+                await self._release_orphans()
             rt.hw.enabled = bool(self.settings.get(SETTING_HW_BOOST_ENABLED))
             rt.tariff.set_rates(snap.rate_entities, now)
             rt.tariff.set_large_load(now, snap.large_load)
@@ -605,6 +625,12 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             price=None, health={k: str(v) for k, v in snap.health().items()}, explanation="",
         )  # fmt: skip
         self.records.append(record)
+        if lower_configured(self.options):  # the lower zone shows its temperature and that nothing is planned
+            t_low, sigma = lower_room(self.options, snap.lower)
+            self.lower_report = {**self.lower_report, "effective_mode": str(Mode.OFF), "mode": str(self.lower_mode),
+                                 "t_low": t_low, "sigma": sigma if t_low is not None else None, "setpoint": None,
+                                 "guard_reason": str(Reason.MODE_OFF), "would_write": None, "plan": [],
+                                 "trajectory": [], "health": str(snap.health().get("lower"))}  # fmt: skip
         return self._state(now, snap, ControlTier.IDLE, None, None, record, (), None, None, None)
 
     async def _plan_tick(
@@ -648,7 +674,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 self._idle_written = True
         if tier != ControlTier.IDLE:
             self._idle_written = False
-        if lower_configured(self.options):
+        if lower_configured(self.options) and not self._stopped:
             try:
                 await self._lower_step(now, tier, inp, result)
             except Exception as err:  # noqa: BLE001 - the lower zone never stops the tick
@@ -1241,6 +1267,16 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             return
         self.last_plan = fut.result()
 
+    async def _release_orphans(self) -> None:
+        """Setpoint entities the planner wrote but that are no longer configured (lower zone or output removed):
+        back to the fallback once, if they still hold the planner's value."""
+        orphans, self._lower_orphans = self._lower_orphans, {}
+        tmp = LowerSetpointWriter(self.hass, list(orphans), self.options, self.async_save_now)
+        tmp.restore({"values": orphans})
+        if await tmp.async_release(self._lower_target()):
+            _LOGGER.info("Released no longer configured floor-heating setpoints %s", list(orphans))
+        self.async_schedule_save()
+
     async def _lower_step(self, now: int, tier: ControlTier, inp: PlanInputs | None,
                           result: PlanResult | None) -> None:  # fmt: skip
         """v0.4: the floor-heating setpoint: guard, write (live) and the report for the entities."""
@@ -1700,6 +1736,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         current = rt.writer.current()
         if self.mode == Mode.LIVE and current is not None and current < fallback:
             await rt.writer.async_release(fallback, Reason.RELEASE_FALLBACK, d.WRITE_TIMEOUT_S)
+        if rt.lower_writer is not None and rt.lower_writer.mode == Mode.LIVE:
+            await rt.lower_writer.async_release(self._lower_target())  # stalled: the setpoint back too
         if self.data is not None:
             self.async_set_updated_data(replace(self.data, tier=ControlTier.HOLD, status="stalled"))
 

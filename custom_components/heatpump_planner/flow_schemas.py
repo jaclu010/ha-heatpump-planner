@@ -974,7 +974,7 @@ def validate_lower_zone(hass: HomeAssistant, data: Mapping[str, Any]) -> dict[st
     """1–4 lower room sensors at 5–35 °C (or none: no lower zone), a setpoint range that holds one step."""
     lower = list(data.get(CONF_LOWER_ENTITIES) or [])
     if len(lower) > INDOOR_MAX:
-        return {CONF_LOWER_ENTITIES: "indoor_count"}
+        return {CONF_LOWER_ENTITIES: "lower_count"}
     if not all(_in_range(hass, e, 5.0, 35.0) for e in lower):
         return {CONF_LOWER_ENTITIES: "indoor_implausible"}
     if data.get(CONF_LOWER_SETPOINT_ENTITIES) and not lower:
@@ -984,6 +984,9 @@ def validate_lower_zone(hass: HomeAssistant, data: Mapping[str, Any]) -> dict[st
     step = float(data.get(CONF_LOWER_SP_STEP, OPTION_DEFAULTS[CONF_LOWER_SP_STEP]))
     if hi - lo < step:
         return {"base": "lower_sp_range"}
+    fb = data.get(CONF_LOWER_FALLBACK_SP)
+    if fb is not None and not lo <= float(fb) <= hi:
+        return {CONF_LOWER_FALLBACK_SP: "lower_fallback_range"}
     return {}
 
 

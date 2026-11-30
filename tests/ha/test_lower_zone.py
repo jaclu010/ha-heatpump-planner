@@ -152,14 +152,15 @@ async def test_live_writes_then_holds_and_releases(
     assert lw.hold_until is not None
     await advance(hass, freezer, 900)
     assert len(lower_calls["climate"]) == 1 and c.data.lower["guard_reason"] == str(Reason.EXTERNAL_HOLD)
-    # leaving live: the entities no longer all hold our value, so no release
+    # leaving live: the input_number still holds our value and is released (to the fallback, the lower target);
+    # the thermostat someone turned up is left alone
     await c.async_set_lower_mode(Mode.SHADOW)
-    assert len(lower_calls["input_number"]) == 1
-    lw.resume()
-    hass.states.async_set(CLIMATE, "heat", {"temperature": 20.0})
-    await c.async_set_lower_mode(Mode.LIVE)
-    await c.async_set_mode(Mode.SHADOW)  # the planner leaves live: release to the fallback (the lower target)
     assert len(lower_calls["input_number"]) == 2 and lower_calls["input_number"][-1].data["value"] == 20.0
+    assert len(lower_calls["climate"]) == 1
+    lw.resume()
+    await c.async_set_lower_mode(Mode.LIVE)
+    await c.async_set_mode(Mode.SHADOW)  # the planner leaves live: release again (still ours)
+    assert len(lower_calls["input_number"]) == 3 and len(lower_calls["climate"]) == 1
     assert lw.mode == Mode.SHADOW
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -176,7 +177,7 @@ async def test_no_lower_zone_is_v03(
     assert c.data.lower == {} and "lower" not in c.data.health and c._lower_inp is None
     assert entry.runtime_data.lower_writer is None and not calls
     assert c.data.plan is not None and c.data.plan.lower is None
-    assert c.store_data()["lower"]["writer"] == {}
+    assert c.store_data()["lower"]["writer"] == {"orphans": {}}
 
 
 @pytest.mark.usefixtures("runtime_env")
@@ -296,3 +297,27 @@ def test_new_options_have_defaults() -> None:
     assert (d["lower_sp_min"], d["lower_sp_max"], d["lower_sp_step"]) == (18.0, 23.0, 0.5)
     assert (d["lower_min_interval_min"], d["lower_max_writes_day"]) == (60, 12)
     assert (d["lower_band_below"], d["lower_band_above"]) == (0.8, 0.8)
+
+
+@pytest.mark.usefixtures("runtime_env", "offset_calls")
+async def test_removed_setpoint_output_is_released(
+    hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker, lower_calls: dict[str, list],
+    hass_storage: dict[str, Any],
+) -> None:  # fmt: skip
+    """The planner wrote a setpoint while live; the output is then removed from the options: on the next
+    setup the entity is set back to the fallback once, if it still holds that value."""
+    await prepare(hass, freezer, aioclient_mock)
+    _lower_states(hass, sp=18.5)
+    hass_storage[f"{DOMAIN}.planner1"] = {
+        "version": 1, "minor_version": 1, "key": f"{DOMAIN}.planner1",
+        "data": {"mode": "live", "settings": {SETTING_COMFORT_TARGET: 20.0},
+                 "lower": {"mode": "live", "writer": {"values": {INUM: 18.5, CLIMATE: 21.0}}}},
+    }  # fmt: skip
+    entry = await setup_entry(hass, {CONF_LOWER_ENTITIES: [LOWER]})  # no setpoint outputs any more
+    await advance(hass, freezer, 61)
+    assert [c.data["value"] for c in lower_calls["input_number"]] == [20.0]
+    assert not lower_calls["climate"]  # it shows 18.5, not our 21.0: left alone
+    assert entry.runtime_data.coordinator.store_data()["lower"]["writer"]["orphans"] == {}
+    await advance(hass, freezer, 900)
+    assert len(lower_calls["input_number"]) == 1  # once
+    assert await hass.config_entries.async_unload(entry.entry_id)
