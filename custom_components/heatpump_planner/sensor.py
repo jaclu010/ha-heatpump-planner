@@ -573,4 +573,5 @@ class MonthPeakSensor(PlannerEntity, SensorEntity):
             "rate": s.tariff_rates.get(name),
             "planned_peak": _num(max(planned), 3) if planned else None,
             "cap_used": _num(s.plan.caps.get(name), 3) if s.plan else None,
+            "rejected": [[_iso(ts), _num(kw), why] for ts, kw, why in self.coordinator.rt.tariff.rejected],
         }

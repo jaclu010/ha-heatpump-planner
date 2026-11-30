@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -11,6 +12,7 @@ from typing import Any
 
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
 
 from .const import (
@@ -18,6 +20,7 @@ from .const import (
     CONF_DAY_DISTINCT_DAYS,
     CONF_DAY_END,
     CONF_DAY_MONTHS,
+    CONF_DAY_RATE_SUMMER,
     CONF_DAY_START,
     CONF_DAY_TOP_N,
     CONF_DAY_WEEKDAYS,
@@ -25,10 +28,12 @@ from .const import (
     CONF_HP_POWER_FOR_BASE,
     CONF_INTERVAL_MIN,
     CONF_METER_ENTITY,
+    CONF_METER_MAX_KW,
     CONF_NIGHT_DISTINCT_DAYS,
     CONF_NIGHT_ENABLED,
     CONF_NIGHT_END,
     CONF_NIGHT_MONTHS,
+    CONF_NIGHT_RATE_SUMMER,
     CONF_NIGHT_START,
     CONF_NIGHT_TOP_N,
     CONF_NIGHT_WEEKDAYS,
@@ -36,11 +41,20 @@ from .const import (
     CONF_POWER_ENTITY,
     CONF_TARIFF_ENABLED,
     CONF_TARIFF_PRESET,
+    CONF_TARIFF_SUMMER_MONTHS,
     OPTION_DEFAULTS,
 )
 from .core import serialize
-from .core.defaults import BASE_QUANTILE
-from .core.tariff import base_profile, context, period_of, seed_peaks, update_peaks
+from .core.defaults import BASE_QUANTILE, METER_MAX_KW
+from .core.tariff import (
+    base_profile,
+    clean_meter_rows,
+    context,
+    drop_peaks,
+    period_of,
+    seed_peaks,
+    update_peaks,
+)
 from .core.timegrid import align_down, local_parts, zone
 from .core.types import HOUR_S, SLOT_S, PeakState, TariffContext, TariffGroup, TariffSpec
 from .history import HistoryLoader
@@ -53,6 +67,7 @@ LARGE_LOAD_HOLD_S = 2 * HOUR_S
 PROFILE_DAYS = 28
 FINE_DAYS = 10  # 5-minute statistics are kept this long
 _DAY_S = 86400
+REJECTED_KEPT = 20  # rejected intervals kept for the attribute / diagnostics
 
 
 def _minutes(value: Any) -> int:
@@ -103,6 +118,15 @@ class TariffTracker:
             options.get(CONF_HP_POWER_FOR_BASE) or options.get(CONF_POWER_ENTITY) or None
         )
         self.quantile = float(options.get(CONF_BASE_QUANTILE) or BASE_QUANTILE)
+        self.max_kw = float(options.get(CONF_METER_MAX_KW) or METER_MAX_KW)
+        self.summer_months = {int(m) for m in options.get(CONF_TARIFF_SUMMER_MONTHS) or []}
+        self.summer_rates = {
+            name: float(v)
+            for name, key in (("day", CONF_DAY_RATE_SUMMER), ("night", CONF_NIGHT_RATE_SUMMER))
+            if (v := options.get(key)) not in (None, "")
+        }
+        self.ignored: set[int] = set()  # interval starts cleared by the user (never a peak again)
+        self.rejected: deque[tuple[int, float, str]] = deque(maxlen=REJECTED_KEPT)  # (start, kW, why)
         self.state: PeakState | None = None
         self.profile: dict[tuple[int, int], float] = {}
         self.live_base: float | None = None
@@ -123,10 +147,15 @@ class TariffTracker:
     def tz(self) -> str:
         return self.hass.config.time_zone
 
-    def set_rates(self, rates: Mapping[str, float | None]) -> None:
-        """Group rates from the rate numbers or entities (read every tick); unknown keeps the last rate."""
+    def set_rates(self, rates: Mapping[str, float | None], now: int | None = None) -> None:
+        """Group rates from the rate numbers or entities (read every tick); unknown keeps the last rate.
+
+        In the summer months (`tariff_summer_months`) a group's summer rate replaces it when one is set.
+        """
         if self.spec is None:
             return
+        if now is not None and self.summer_rates and local_parts(now, self.tz)[2] in self.summer_months:
+            rates = {**rates, **self.summer_rates}
         groups = tuple(
             replace(g, rate=float(r)) if (r := rates.get(g.name)) is not None else g for g in self.spec.groups
         )
@@ -152,11 +181,11 @@ class TariffTracker:
     ) -> list[tuple[int, float]]:
         """(start, mean kW) rows from LTS; energy sensors use the per-period change."""
         if energy:
+            step = 300 if period == "5minute" else HOUR_S
             stats = await self.loader.async_stats([eid], start, end, period, {"change"},  # type: ignore[arg-type]
                                                   {"energy": UnitOfEnergy.KILO_WATT_HOUR})  # fmt: skip
-            per_h = HOUR_S / (300 if period == "5minute" else HOUR_S)
             return [
-                (r["start"], float(r["change"]) * per_h)
+                (r["start"], float(r["change"]) * HOUR_S / step)
                 for r in stats.get(eid, [])
                 if r["change"] is not None
             ]
@@ -174,10 +203,15 @@ class TariffTracker:
         this_start = int(t.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
         prev_start = int((datetime.fromtimestamp(this_start, zone(self.tz)) - timedelta(days=1))
                          .replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())  # fmt: skip
-        hourly = await self._async_series(self.meter, prev_start, now, "hour", energy)
+        hourly = self._clean(
+            await self._async_series(self.meter, prev_start - HOUR_S, now, "hour", energy), HOUR_S, energy
+        )
         rows = hourly
         if self.spec.interval_min == 15:
-            fine = await self._async_series(self.meter, now - FINE_DAYS * _DAY_S, now, "5minute", energy)
+            since = now - FINE_DAYS * _DAY_S
+            fine = self._clean(
+                await self._async_series(self.meter, since - 300, now, "5minute", energy), 300, energy
+            )
             quarters: dict[int, list[float]] = {}
             for ts, kw in fine:
                 quarters.setdefault(align_down(ts, SLOT_S), []).append(kw)
@@ -186,18 +220,45 @@ class TariffTracker:
             rows = [
                 (ts + k * SLOT_S, kw) for ts, kw in hourly if ts + HOUR_S <= first for k in range(4)
             ] + q_rows
+        rows = [(ts, kw) for ts, kw in rows if align_down(ts, self.interval_s) not in self.ignored]
         this = [(ts, kw) for ts, kw in rows if ts >= this_start]
-        prev = [(ts, kw) for ts, kw in rows if ts < this_start]
+        prev = [(ts, kw) for ts, kw in rows if prev_start <= ts < this_start]
+        self.ignored = {t for t in self.ignored if t >= prev_start}
         self.state = seed_peaks(this, prev, self.tz, self.spec, now)
         await self._async_profile(now, hourly, energy)
         _LOGGER.debug("Tariff seeded: %s", self.state)
+
+    def _clean(self, rows: list[tuple[int, float]], step: int, energy: bool) -> list[tuple[int, float]]:
+        """Meter rows without gap-spanning or physically impossible ones (logged, kept as `rejected`)."""
+        kept, rejected = clean_meter_rows(rows, step, self.max_kw, energy)
+        first = min((ts for ts, _ in rows), default=None)
+        for ts, kw, why in rejected:
+            if ts == first and why == "gap":
+                continue  # the row before the window: no predecessor to compare with, never a peak here
+            self._reject(ts, kw, why)
+        return kept
+
+    def _reject(self, ts: int, kw: float, why: str) -> None:
+        entry = (int(ts), float(kw), why)
+        if entry in self.rejected:
+            return
+        self.rejected.append(entry)
+        if why == "limit" or kw > self.max_kw:
+            _LOGGER.warning(
+                "Meter interval %s: %.1f kW %s; not used as a tariff peak",
+                dt_util.utc_from_timestamp(ts).isoformat(), kw,
+                "exceeds the physical limit" if why == "limit" else "spans missing data",
+            )  # fmt: skip
+        else:
+            _LOGGER.info("Meter interval %s spans missing data (%.1f kW); ignored",
+                         dt_util.utc_from_timestamp(ts).isoformat(), kw)  # fmt: skip
 
     async def _async_profile(self, now: int, meter_rows: list[tuple[int, float]], energy: bool) -> None:
         since = now - PROFILE_DAYS * _DAY_S
         hp: dict[int, float] = {}
         if self.hp_entity:
             hp = dict(await self._async_series(self.hp_entity, since, now, "hour", False))
-        hours = [(ts, kw - hp.get(ts, 0.0)) for ts, kw in meter_rows if ts >= since]
+        hours = [(ts, max(0.0, kw - hp.get(ts, 0.0))) for ts, kw in meter_rows if ts >= since]
         if hours:
             self.profile = base_profile(hours, self.tz, self.quantile)
 
@@ -238,8 +299,14 @@ class TariffTracker:
         return changed
 
     def on_interval_closed(self, interval_start: int, kw: float, blank_ratio: float) -> None:
-        """One finished interval's mean kW; ignored when more than 20 % of it was blank."""
+        """One finished interval's mean kW; ignored when more than 20 % of it was blank, when the user cleared
+        it, or above the physical limit (logged)."""
         if self.spec is None or blank_ratio > BLANK_MAX or not math.isfinite(kw):
+            return
+        if interval_start in self.ignored:
+            return
+        if kw > self.max_kw:
+            self._reject(interval_start, kw, "limit")
             return
         if self.state is None:
             self.state = PeakState(period=period_of(interval_start, self.tz), peaks={}, prev_period_nth={})
@@ -266,6 +333,43 @@ class TariffTracker:
             live_until,
         )
 
+    def clear_peaks(self, at: int | None) -> list[tuple[str, int, float]]:
+        """Drop this month's peak containing `at` (all groups), or the highest peak of each group when `at` is
+        None. Cleared intervals are never counted again this month (also not by the next seed); the next tick
+        reseeds from LTS so the following peak takes the cleared one's place. Returns what was dropped."""
+        if self.state is None:
+            return []
+        step = self.interval_s
+        if at is not None:
+            target = {align_down(at, step)}
+        else:
+            target = {entries[0][0] for entries in self.state.peaks.values() if entries}
+        self.state, dropped = drop_peaks(self.state, lambda _g, ts, _kw: align_down(ts, step) not in target)
+        if dropped:
+            self.ignored |= {align_down(ts, step) for _, ts, _ in dropped}
+            self.seeded_day = None  # reseed on the next tick
+            _LOGGER.info("Cleared month peaks: %s", [(g, dt_util.utc_from_timestamp(ts).isoformat(), kw)
+                                                     for g, ts, kw in dropped])  # fmt: skip
+        return dropped
+
+    def _drop_outliers(self) -> None:
+        """Stored peaks above the physical limit (e.g. from before v0.3) are dropped on load."""
+        if self.state is None or self.spec is None:
+            return
+        weights = {g.name: g.weight for g in self.spec.groups}
+
+        def plausible(g: str, _ts: int, kw: float) -> bool:
+            w = weights.get(g, 1.0)
+            return (kw / w if w > 0 else kw) <= self.max_kw
+
+        self.state, dropped = drop_peaks(self.state, plausible)
+        for g, ts, kw in dropped:
+            w = weights.get(g, 1.0)
+            self._reject(ts, kw / w if w > 0 else kw, "limit")
+            self.ignored.add(align_down(ts, self.interval_s))
+        if dropped:
+            self.seeded_day = None
+
     # --- persistence ------------------------------------------------------------------------------------------
 
     def as_dict(self) -> dict[str, Any]:
@@ -275,6 +379,8 @@ class TariffTracker:
             "bins": [[t, serialize.dump(m), serialize.dump(h)] for t, (m, h) in self._bins.items()],
             "done": self._done,
             "seeded_day": self.seeded_day,
+            "ignored": sorted(self.ignored),
+            "rejected": [list(r) for r in self.rejected],
         }
 
     def restore(self, d: Mapping[str, Any]) -> None:
@@ -286,3 +392,9 @@ class TariffTracker:
         }
         self._done = d.get("done")
         self.seeded_day = d.get("seeded_day")
+        self.ignored = {int(t) for t in d.get("ignored") or []}
+        self.rejected = deque(
+            (tuple(r) for r in d.get("rejected") or [] if isinstance(r, list) and len(r) == 3),  # type: ignore[misc]
+            maxlen=REJECTED_KEPT,
+        )
+        self._drop_outliers()

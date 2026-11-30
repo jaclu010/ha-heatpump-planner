@@ -117,6 +117,11 @@ TARIFF_HEADROOM_PREV = 0.8
 TARIFF_BIND_MARGIN = 0.1
 TARIFF_CAP_STEPS = (0.0, 0.25, 0.5, 1.0, 2.0)
 BASE_QUANTILE = 0.75
+METER_MAX_KW = 17.3  # physical limit of an interval mean: 3 × 25 A at 230 V
+METER_GAP_MARGIN_S = 300  # meter readings further apart than the interval + this span a gap
+METER_ZERO_RUN = 3  # an energy-meter hour after this many zero-change hours is suspect ...
+METER_ZERO_SPIKE = 2.0  # ... and dropped when above this × the median non-zero hour
+HEATER_PEAK_STEPS = 2  # heater steps the tariff peak forecast adds at full heater risk (ρ = 1)
 HW_MAX_PER_DAY = 1
 HW_DURATION_MIN = 60
 HW_MIN_GAP_H = 8.0

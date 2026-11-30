@@ -495,7 +495,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             snap = self._snap = rt.inputs.read(now)
             rt.writer.tick(now)
             rt.hw.enabled = bool(self.settings.get(SETTING_HW_BOOST_ENABLED))
-            rt.tariff.set_rates(snap.rate_entities)
+            rt.tariff.set_rates(snap.rate_entities, now)
             rt.tariff.set_large_load(now, snap.large_load)
             warnings: list[str] = []
             if self.mode == Mode.OFF:

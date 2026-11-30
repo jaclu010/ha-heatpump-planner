@@ -27,7 +27,7 @@ from custom_components.heatpump_planner.const import (
     CONF_VENTILATION_OK_MIN,
 )
 from custom_components.heatpump_planner.core.bins import BinAccumulator, TrainingBuffer
-from custom_components.heatpump_planner.sampler import InputSampler, _BlankFilter
+from custom_components.heatpump_planner.sampler import InputSampler, _BlankFilter, _Pipeline
 
 START = datetime(2026, 11, 10, 10, 0, tzinfo=UTC)
 OPTS = {
@@ -145,3 +145,15 @@ async def test_reload_keeps_held_values(hass: HomeAssistant, freezer: Any) -> No
     rows = sampler.close(t0 + 900)
     unsub()
     assert rows[0]["t_out"] == -5.0
+
+
+def test_meter_readings_across_a_gap_give_no_power() -> None:
+    """v0.3: energy spanning more than the tariff interval (+ 5 min) is a gap, not one interval's load."""
+    pipe = _Pipeline({"interval_min": 60}, BinAccumulator(), TrainingBuffer(), {}, None)
+    assert pipe._meter_power(0, 100.0) is None
+    assert pipe._meter_power(600, 100.5) == pytest.approx(3.0)
+    assert pipe._meter_power(600 + 46 * 3600, 253.0) is None  # 46 h later: unknown, not 3.3 kW (or 153 kW)
+    assert pipe._meter_power(600 + 46 * 3600 + 360, 253.3) == pytest.approx(3.0)
+    pipe15 = _Pipeline({"interval_min": 15}, BinAccumulator(), TrainingBuffer(), {}, None)
+    pipe15._meter_power(0, 1.0)
+    assert pipe15._meter_power(1300, 1.5) is None  # > 15 + 5 min

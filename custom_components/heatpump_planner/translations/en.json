@@ -739,7 +739,9 @@
           "tariff_preset": "Tariff type",
           "hp_power_for_base": "Heat pump power for base load",
           "base_quantile": "Base load quantile",
-          "large_load_entity": "Large load active"
+          "large_load_entity": "Large load active",
+          "tariff_summer_months": "Summer months",
+          "meter_max_kw": "Physical limit of the meter"
         },
         "data_description": {
           "tariff_enabled": "Plan around a monthly peak power charge.",
@@ -747,7 +749,9 @@
           "interval_min": "Minutes per billed interval.",
           "hp_power_for_base": "Defaults to the heat pump power sensor.",
           "base_quantile": "Higher = more careful.",
-          "large_load_entity": "e.g. EV charging; holds the live base load for 2 h."
+          "large_load_entity": "e.g. EV charging; holds the live base load for 2 h.",
+          "tariff_summer_months": "Months that use the summer rates below, when set.",
+          "meter_max_kw": "Intervals above this mean power are data errors and never count as a peak. 3 × 25 A ≈ 17.3 kW."
         },
         "sections": {
           "day": {
@@ -762,14 +766,16 @@
               "day_months": "Months",
               "day_top_n": "Peaks averaged",
               "day_distinct_days": "One peak per day",
-              "day_weight": "Weight"
+              "day_weight": "Weight",
+              "day_rate_summer": "Day rate per kW, summer"
             },
             "data_description": {
               "day_rate": "Per kW of the billed peak, per month.",
               "day_rate_entity": "Instead of a fixed rate.",
               "day_top_n": "The charge uses the mean of this many highest peaks.",
               "day_distinct_days": "Only each day's highest interval counts.",
-              "day_weight": "Factor applied to the measured kW."
+              "day_weight": "Factor applied to the measured kW.",
+              "day_rate_summer": "Used in the summer months instead of the day rate."
             }
           },
           "night": {
@@ -785,14 +791,16 @@
               "night_months": "Months",
               "night_top_n": "Peaks averaged",
               "night_distinct_days": "One peak per day",
-              "night_weight": "Weight"
+              "night_weight": "Weight",
+              "night_rate_summer": "Night rate per kW, summer"
             },
             "data_description": {
               "night_rate": "Per kW of the billed peak, per month.",
               "night_rate_entity": "Instead of a fixed rate.",
               "night_top_n": "The charge uses the mean of this many highest peaks.",
               "night_distinct_days": "Only each day's highest interval counts.",
-              "night_weight": "Factor applied to the measured kW."
+              "night_weight": "Factor applied to the measured kW.",
+              "night_rate_summer": "Used in the summer months instead of the night rate."
             }
           }
         }
@@ -1164,6 +1172,12 @@
     },
     "duration_out_of_range": {
       "message": "The duration must be between 10 minutes and 24 hours."
+    },
+    "tariff_off": {
+      "message": "The power tariff is not enabled."
+    },
+    "peak_not_found": {
+      "message": "No month peak at that time."
     }
   },
   "issues": {
@@ -1436,6 +1450,20 @@
         "config_entry_id": {
           "name": "Planner",
           "description": "Which planner. Optional when there is only one."
+        }
+      }
+    },
+    "clear_month_peak": {
+      "name": "Clear month peak",
+      "description": "Removes a wrong peak from this month's power-tariff peaks, e.g. after lost meter data. The interval is never counted again this month; the next peak takes its place.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planner",
+          "description": "Which planner. Optional when there is only one."
+        },
+        "start": {
+          "name": "Interval",
+          "description": "A time inside the peak interval to remove. Empty removes the highest peak of each group."
         }
       }
     }

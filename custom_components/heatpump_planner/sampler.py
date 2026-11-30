@@ -29,6 +29,7 @@ from .const import (
     CONF_HW_ACTIVE_STATES,
     CONF_INDOOR_ENTITIES,
     CONF_INDOOR_VALIDITY_ATTRIBUTE,
+    CONF_INTERVAL_MIN,
     CONF_MAX_FREQ_ENTITY,
     CONF_METER_ENTITY,
     CONF_OUTDOOR_ENTITY,
@@ -44,7 +45,7 @@ from .const import (
     OPTION_DEFAULTS,
 )
 from .core.bins import BinAccumulator, TrainingBuffer
-from .core.defaults import BLANK_TOLERANCE_S, EST_Q_PRIOR, REPLAY_DAYS, ZERO_BLANK_PREV_KW
+from .core.defaults import BLANK_TOLERANCE_S, EST_Q_PRIOR, METER_GAP_MARGIN_S, REPLAY_DAYS, ZERO_BLANK_PREV_KW
 from .core.health import DEFAULT_RULES, is_blank_state, validity_ok
 from .core.identify import sensor_quantisation
 from .core.types import HOUR_S
@@ -167,6 +168,8 @@ class _Pipeline:
         self.indoor_state: dict[str, tuple[float | None, int | None]] = {e: (None, None) for e in self.indoor}
         self.vent: dict[str, bool | None] = {"vent": None, "defrost": None}
         self.meter_prev: tuple[int, float] | None = None
+        interval_min = _float(options.get(CONF_INTERVAL_MIN)) or OPTION_DEFAULTS[CONF_INTERVAL_MIN]
+        self.meter_gap_s = int(interval_min * 60) + METER_GAP_MARGIN_S
 
     @property
     def entity_ids(self) -> list[str]:
@@ -220,9 +223,13 @@ class _Pipeline:
         return value
 
     def _meter_power(self, ts: int, kwh: float) -> float | None:
-        """Mean kW since the previous reading of an energy meter (None on the first one or a reset)."""
+        """Mean kW since the previous reading of an energy meter.
+
+        None on the first reading, a reset, or readings further apart than the tariff interval (+ 5 min): that
+        energy belongs to a gap (HA down, data lost), not to the interval the next reading lands in.
+        """
         prev, self.meter_prev = self.meter_prev, (ts, kwh)
-        if prev is None or ts <= prev[0] or kwh < prev[1]:
+        if prev is None or ts <= prev[0] or kwh < prev[1] or ts - prev[0] > self.meter_gap_s:
             return None
         return (kwh - prev[1]) / ((ts - prev[0]) / HOUR_S)
 

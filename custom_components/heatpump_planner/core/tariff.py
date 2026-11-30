@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 
 import numpy as np
 
-from .defaults import TARIFF_HEADROOM_PREV
+from .defaults import METER_ZERO_RUN, METER_ZERO_SPIKE, TARIFF_HEADROOM_PREV
 from .timegrid import align_down, local_parts, zone
 from .types import PeakState, TariffContext, TariffGroup, TariffSpec
 
@@ -177,3 +177,55 @@ def context(st: PeakState, spec: TariffSpec, profile: Mapping[tuple[int, int], f
 def charge(peak_kw: float, free_kw: float, rate: float, top_n: int) -> float:
     """Marginal charge of a weighted interval peak above the free level."""
     return rate * max(0.0, peak_kw - free_kw) / top_n
+
+
+def clean_meter_rows(rows: Sequence[tuple[int, float]], step_s: int, max_kw: float, energy: bool,
+                     zero_run: int = METER_ZERO_RUN, zero_spike: float = METER_ZERO_SPIKE
+                     ) -> tuple[list[tuple[int, float]], list[tuple[int, float, str]]]:  # fmt: skip
+    """(kept, rejected) (start, kW) meter rows; rejected rows carry why.
+
+    Energy meters give each row the change since the previous one, so a row that does not directly follow
+    another (`step_s` apart) spans missing data: its energy belongs to the whole gap, not to that interval
+    ("gap"). The same holds after a run of `zero_run` zero-change rows (the recorder filled missing hours
+    with "no change", e.g. after a database restore) when the row is above `zero_spike` × the median
+    non-zero row ("gap"). Any row above the physical limit `max_kw` is rejected too ("limit").
+    """
+    rows = sorted(rows)
+    nonzero = sorted(kw for _, kw in rows if math.isfinite(kw) and kw > 0)
+    median = nonzero[len(nonzero) // 2] if nonzero else math.inf
+    kept: list[tuple[int, float]] = []
+    rejected: list[tuple[int, float, str]] = []
+    prev: int | None = None
+    zeros = 0
+    for ts, kw in rows:
+        why = None
+        if not math.isfinite(kw):
+            why = "invalid"
+        elif (
+            energy
+            and (prev is None or ts - prev != step_s)
+            or energy
+            and zeros >= zero_run
+            and kw > zero_spike * median
+        ):
+            why = "gap"
+        elif kw > max_kw:
+            why = "limit"
+        zeros = zeros + 1 if math.isfinite(kw) and kw == 0 else 0
+        prev = ts
+        if why is None:
+            kept.append((ts, kw))
+        else:
+            rejected.append((ts, kw, why))
+    return kept, rejected
+
+
+def drop_peaks(
+    st: PeakState, keep: Callable[[str, int, float], bool]
+) -> tuple[PeakState, list[tuple[str, int, float]]]:
+    """PeakState without the entries `keep(group, start, kw)` refuses; returns the dropped entries."""
+    dropped = [(g, ts, kw) for g, entries in st.peaks.items() for ts, kw in entries if not keep(g, ts, kw)]
+    if not dropped:
+        return st, []
+    peaks = {g: tuple(p for p in entries if keep(g, *p)) for g, entries in st.peaks.items()}
+    return PeakState(period=st.period, peaks=peaks, prev_period_nth=st.prev_period_nth), dropped

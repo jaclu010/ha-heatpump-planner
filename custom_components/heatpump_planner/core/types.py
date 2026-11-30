@@ -361,6 +361,9 @@ class PlanInputs:
     prev_plan_bases: tuple[
         tuple[int, int], ...
     ] = ()  # (slot_start, base offset) of the last plan (hysteresis)
+    # v0.3: extra kW per slot (from the current one) that only the tariff peak forecast adds, e.g. the
+    # hot-water cycles likely in that slot beyond their expected share
+    peak_extra_kw: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

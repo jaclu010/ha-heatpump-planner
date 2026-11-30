@@ -739,7 +739,9 @@
           "tariff_preset": "Typ av effektavgift",
           "hp_power_for_base": "Värmepumpens effekt för baslast",
           "base_quantile": "Kvantil för baslast",
-          "large_load_entity": "Stor last aktiv"
+          "large_load_entity": "Stor last aktiv",
+          "tariff_summer_months": "Sommarmånader",
+          "meter_max_kw": "Mätarens fysiska gräns"
         },
         "data_description": {
           "tariff_enabled": "Planera kring en månatlig effektavgift.",
@@ -747,7 +749,9 @@
           "interval_min": "Minuter per debiterat intervall.",
           "hp_power_for_base": "Standard är värmepumpens effektgivare.",
           "base_quantile": "Högre = försiktigare.",
-          "large_load_entity": "T.ex. elbilsladdning; håller kvar aktuell baslast i 2 h."
+          "large_load_entity": "T.ex. elbilsladdning; håller kvar aktuell baslast i 2 h.",
+          "tariff_summer_months": "Månader som använder sommarpriserna nedan, om de är angivna.",
+          "meter_max_kw": "Intervall med högre medeleffekt än så här är datafel och räknas aldrig som topp. 3 × 25 A ≈ 17,3 kW."
         },
         "sections": {
           "day": {
@@ -762,14 +766,16 @@
               "day_months": "Månader",
               "day_top_n": "Antal toppar",
               "day_distinct_days": "En topp per dag",
-              "day_weight": "Vikt"
+              "day_weight": "Vikt",
+              "day_rate_summer": "Dagpris per kW, sommar"
             },
             "data_description": {
               "day_rate": "Per kW av den debiterade toppen, per månad.",
               "day_rate_entity": "I stället för ett fast pris.",
               "day_top_n": "Avgiften räknas på medel av så här många högsta toppar.",
               "day_distinct_days": "Bara dygnets högsta intervall räknas.",
-              "day_weight": "Faktor på uppmätt kW."
+              "day_weight": "Faktor på uppmätt kW.",
+              "day_rate_summer": "Gäller sommarmånaderna i stället för dagpriset."
             }
           },
           "night": {
@@ -785,14 +791,16 @@
               "night_months": "Månader",
               "night_top_n": "Antal toppar",
               "night_distinct_days": "En topp per dag",
-              "night_weight": "Vikt"
+              "night_weight": "Vikt",
+              "night_rate_summer": "Nattpris per kW, sommar"
             },
             "data_description": {
               "night_rate": "Per kW av den debiterade toppen, per månad.",
               "night_rate_entity": "I stället för ett fast pris.",
               "night_top_n": "Avgiften räknas på medel av så här många högsta toppar.",
               "night_distinct_days": "Bara dygnets högsta intervall räknas.",
-              "night_weight": "Faktor på uppmätt kW."
+              "night_weight": "Faktor på uppmätt kW.",
+              "night_rate_summer": "Gäller sommarmånaderna i stället för nattpriset."
             }
           }
         }
@@ -1164,6 +1172,12 @@
     },
     "duration_out_of_range": {
       "message": "Tiden måste vara mellan 10 minuter och 24 timmar."
+    },
+    "tariff_off": {
+      "message": "Effektavgiften är inte aktiverad."
+    },
+    "peak_not_found": {
+      "message": "Ingen månadstopp vid den tiden."
     }
   },
   "issues": {
@@ -1436,6 +1450,20 @@
         "config_entry_id": {
           "name": "Planerare",
           "description": "Vilken planerare. Valfritt när det bara finns en."
+        }
+      }
+    },
+    "clear_month_peak": {
+      "name": "Rensa månadstopp",
+      "description": "Tar bort en felaktig topp ur månadens effekttoppar, t.ex. efter förlorad mätardata. Intervallet räknas aldrig igen denna månad; nästa topp tar dess plats.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Planerare",
+          "description": "Vilken planerare. Valfritt när det bara finns en."
+        },
+        "start": {
+          "name": "Intervall",
+          "description": "En tidpunkt inom toppintervallet som ska bort. Tomt tar bort varje grupps högsta topp."
         }
       }
     }

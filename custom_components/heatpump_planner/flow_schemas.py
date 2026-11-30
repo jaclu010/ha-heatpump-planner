@@ -123,6 +123,7 @@ from .const import (
     CONF_MAX_FREQ_ENTITY,
     CONF_MAX_SUPPLY_C,
     CONF_METER_ENTITY,
+    CONF_METER_MAX_KW,
     CONF_MIN_WRITE_INTERVAL_MIN,
     CONF_MORNING_RAMP_H,
     CONF_NAME,
@@ -171,6 +172,7 @@ from .const import (
     CONF_SWITCH_COST_PER_STEP_KWH,
     CONF_TARIFF_ENABLED,
     CONF_TARIFF_PRESET,
+    CONF_TARIFF_SUMMER_MONTHS,
     CONF_TRAINING_SINCE,
     CONF_UP_PER_WRITE,
     CONF_USER_HOLD_MIN,
@@ -223,7 +225,8 @@ HW_SELECT_DOMAINS = ("select", "input_select")
 
 # Selector values are strings; these options are stored as ints (lists of ints).
 INT_CHOICE_KEYS = frozenset({CONF_INTERVAL_MIN, CONF_FINE_BLOCK_MIN, CONF_GRID_WINTER_MONTHS, CONF_DAY_WEEKDAYS,
-                             CONF_DAY_MONTHS, CONF_NIGHT_WEEKDAYS, CONF_NIGHT_MONTHS})  # fmt: skip
+                             CONF_DAY_MONTHS, CONF_NIGHT_WEEKDAYS, CONF_NIGHT_MONTHS,
+                             CONF_TARIFF_SUMMER_MONTHS})  # fmt: skip
 # Number selectors return floats; these options are integers.
 INT_KEYS = frozenset({CONF_OFFSET_MIN, CONF_OFFSET_MAX, CONF_FALLBACK_OFFSET, CONF_MIN_WRITE_INTERVAL_MIN,
                       CONF_UP_PER_WRITE, CONF_DOWN_PER_WRITE, CONF_DAILY_WRITE_BUDGET, CONF_EXTERNAL_HOLD_MIN,
@@ -860,11 +863,12 @@ def comfort_advanced_schema() -> vol.Schema:
 
 
 def _tariff_group(prefix: str) -> dict[Any, Any]:
-    keys = {name: f"{prefix}_{name}" for name in ("rate", "rate_entity", "start", "end", "weekdays", "months",
-                                                   "top_n", "distinct_days", "weight")}  # fmt: skip
+    keys = {name: f"{prefix}_{name}" for name in ("rate", "rate_entity", "rate_summer", "start", "end", "weekdays",
+                                                   "months", "top_n", "distinct_days", "weight")}  # fmt: skip
     return {
         vol.Optional(keys["rate"]): _number(0, 10000, "any"),
         vol.Optional(keys["rate_entity"]): _entity("sensor"),
+        vol.Optional(keys["rate_summer"]): _number(0, 10000, "any"),
         _opt(keys["start"]): TimeSelector(),
         _opt(keys["end"]): TimeSelector(),
         _opt(keys["weekdays"]): _select([str(i) for i in range(7)], "weekdays", multiple=True),
@@ -890,6 +894,8 @@ def power_tariff_schema() -> vol.Schema:
         vol.Optional(CONF_HP_POWER_FOR_BASE): _entity("sensor", "power"),
         _opt(CONF_BASE_QUANTILE): _number(0.5, 1.0, 0.05),
         vol.Optional(CONF_LARGE_LOAD_ENTITY): _entity("binary_sensor"),
+        _opt(CONF_TARIFF_SUMMER_MONTHS): _select([str(m) for m in range(1, 13)], "months", multiple=True),
+        _opt(CONF_METER_MAX_KW): _number(1, 200, 0.1, "kW"),
     })  # fmt: skip
 
 

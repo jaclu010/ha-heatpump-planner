@@ -28,6 +28,7 @@ ATTR_AT = "at"
 ATTR_NOTE = "note"
 ATTR_OFFSET = "offset"
 ATTR_DURATION = "duration"
+ATTR_START = "start"
 
 SERVICE_REPLAN = "replan"
 SERVICE_REFIT_MODEL = "refit_model"
@@ -38,6 +39,7 @@ SERVICE_SET_OVERRIDE = "set_override"
 SERVICE_CLEAR_OVERRIDE = "clear_override"
 SERVICE_BOOST_HOT_WATER = "boost_hot_water"
 SERVICE_GET_PLAN = "get_plan"
+SERVICE_CLEAR_MONTH_PEAK = "clear_month_peak"
 
 OVERRIDE_MIN = timedelta(minutes=10)
 OVERRIDE_MAX = timedelta(hours=24)
@@ -50,6 +52,7 @@ ADD_BREAK_SCHEMA = vol.Schema(
     {**_ENTRY, vol.Required(ATTR_AT): cv.datetime, vol.Optional(ATTR_NOTE, default=""): cv.string}
 )
 REMOVE_BREAK_SCHEMA = vol.Schema({**_ENTRY, vol.Required(ATTR_AT): cv.datetime})
+CLEAR_PEAK_SCHEMA = vol.Schema({**_ENTRY, vol.Optional(ATTR_START): cv.datetime})
 OVERRIDE_SCHEMA = vol.Schema(
     {**_ENTRY, vol.Required(ATTR_OFFSET): vol.Coerce(int), vol.Required(ATTR_DURATION): cv.time_period}
 )
@@ -158,6 +161,16 @@ def async_setup_services(hass: HomeAssistant) -> None:
         if await rt.hw.async_boost_now():
             rt.coordinator.request_replan("hw_started")
 
+    async def clear_month_peak(call: ServiceCall) -> None:
+        rt = _runtime(hass, call)
+        if rt.tariff.spec is None:
+            raise _error("tariff_off")
+        start = call.data.get(ATTR_START)
+        if not rt.tariff.clear_peaks(_epoch(start) if start else None):
+            raise _error("peak_not_found")
+        rt.coordinator.async_schedule_save()
+        rt.coordinator.request_replan("peak")
+
     async def get_plan(call: ServiceCall) -> ServiceResponse:
         return plan_response(_runtime(hass, call))
 
@@ -170,6 +183,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         (SERVICE_SET_OVERRIDE, set_override, OVERRIDE_SCHEMA),
         (SERVICE_CLEAR_OVERRIDE, clear_override, BASE_SCHEMA),
         (SERVICE_BOOST_HOT_WATER, boost_hot_water, BASE_SCHEMA),
+        (SERVICE_CLEAR_MONTH_PEAK, clear_month_peak, CLEAR_PEAK_SCHEMA),
     ):
         hass.services.async_register(DOMAIN, name, handler, schema=schema)
     hass.services.async_register(

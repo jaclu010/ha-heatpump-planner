@@ -16,6 +16,7 @@ from .comfort import schedule_arrays
 from .curve import neutral_offset, supply
 from .defaults import (
     BASE_HYSTERESIS,
+    HEATER_PEAK_STEPS,
     HW_CYCLE_DM,
     HW_NO_RAISE_SHARE,
     LOWER_MARGIN_MAX,
@@ -181,13 +182,33 @@ def _sw_hold(sw: np.ndarray, actions: np.ndarray, start: int) -> np.ndarray:
     return hold
 
 
-def _tariff_arrays(inp: PlanInputs, d: SlotDrivers, n: int) -> TariffArrays | None:
+def peak_risk_kw(inp: PlanInputs, rho: np.ndarray, n: int) -> np.ndarray:
+    """kW the tariff peak forecast adds per slot on top of the base load and the plan's own power.
+
+    `peak_extra_kw` (likely hot-water cycles beyond their expected share) plus, with a DM input, the heater:
+    ρ (the reference plan's heater risk) × HEATER_PEAK_STEPS heater steps. Both only shape the peak the
+    optimizer avoids stacking pump load onto; energy and money stay the expected values.
+    """
+    extra = np.zeros(n)
+    if inp.peak_extra_kw:
+        k = min(n, len(inp.peak_extra_kw))
+        extra[:k] = np.nan_to_num(np.asarray(inp.peak_extra_kw[:k], dtype=float), nan=0.0).clip(min=0.0)
+    dm = inp.model.dm
+    if dm.enabled and inp.dm_now is not None:
+        extra += np.clip(rho[:n], 0.0, 1.0) * dm.heater_step_kw * HEATER_PEAK_STEPS
+    return extra
+
+
+def _tariff_arrays(
+    inp: PlanInputs, d: SlotDrivers, n: int, rho: np.ndarray | None = None
+) -> TariffArrays | None:
     ctx = inp.tariff
     if ctx is None or not ctx.free_cap:
         return None
     names = tuple(sorted(ctx.free_cap))
     groups = [ctx.group_of_slot[i] if i < len(ctx.group_of_slot) else None for i in range(n)]
     base = _aligned(ctx.base_kw, d.start[0], d.start[0], n, 0.0)
+    base = base + peak_risk_kw(inp, rho if rho is not None else np.zeros(n), n)
     return TariffArrays(
         names=names,
         group=np.array([names.index(g) if g in names else -1 for g in groups]),
@@ -273,14 +294,15 @@ def build_problem(inp: PlanInputs) -> DpProblem:
     known = price[~price_est]
     p_term = float(np.percentile(known if len(known) else price, P_TERM_Q))
     dm_ref = _dm_ref(inp, d, hw, base_slots)
+    rho = _rho(inp, dm_ref, n)
     sw = _switch_matrix(actions, start, inp)
     return DpProblem(
         inp=inp, drv=d, hw=hw, slot_block=slot_block, block_lo=lo, actions=actions, start=start, base=base,
-        neutral=neutral, ts=ts, rho=_rho(inp, dm_ref, n), price=price, price_est=price_est,
+        neutral=neutral, ts=ts, rho=rho, price=price, price_est=price_est,
         target=c["target"], lower=c["lower"], lower_eff=lower_eff, upper=c["upper"], floor=c["floor"],
         quiet=c["quiet"].astype(bool), ramp=c["ramp"].astype(bool), block_cost=block_cost, quiet_lifted=lifted,
         sw=sw, p_ref=inp.p_ref, flex=s.flex_scale, p_term=p_term,
-        e_k=model.elec.k_e / model.house.b, tariff=_tariff_arrays(inp, d, n),
+        e_k=model.elec.k_e / model.house.b, tariff=_tariff_arrays(inp, d, n, rho),
         no_raise=no_raise_blocks(inp, hw, dm_ref, bounds), sw_hold=_sw_hold(sw, actions, start),
     )  # fmt: skip
 

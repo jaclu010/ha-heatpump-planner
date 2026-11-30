@@ -171,6 +171,10 @@ CONF_NIGHT_WEIGHT: Final = "night_weight"
 CONF_HP_POWER_FOR_BASE: Final = "hp_power_for_base"
 CONF_BASE_QUANTILE: Final = "base_quantile"
 CONF_LARGE_LOAD_ENTITY: Final = "large_load_entity"
+CONF_METER_MAX_KW: Final = "meter_max_kw"
+CONF_TARIFF_SUMMER_MONTHS: Final = "tariff_summer_months"
+CONF_DAY_RATE_SUMMER: Final = "day_rate_summer"
+CONF_NIGHT_RATE_SUMMER: Final = "night_rate_summer"
 
 # --- Options: hot water -------------------------------------------------------------------------------------
 CONF_HW_ENABLED: Final = "hw_enabled"
@@ -340,6 +344,8 @@ OPTION_DEFAULTS: Final[dict[str, Any]] = {
     CONF_NIGHT_DISTINCT_DAYS: False,
     CONF_NIGHT_WEIGHT: 1.0,
     CONF_BASE_QUANTILE: d.BASE_QUANTILE,
+    CONF_METER_MAX_KW: d.METER_MAX_KW,
+    CONF_TARIFF_SUMMER_MONTHS: [],
     CONF_HW_ENABLED: False,
     CONF_HW_DURATION_MIN: d.HW_DURATION_MIN,
     CONF_HW_START_BELOW_C: d.HW_START_BELOW_C,

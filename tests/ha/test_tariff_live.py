@@ -174,3 +174,106 @@ async def test_coordinator_live_peaks(
     assert state.tariff_rates == {"day": 50.0, "night": 10.0}
     assert entry.runtime_data.tariff.live_base == pytest.approx(3.0)  # no heat-pump power entity mapped
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+# --- v0.3 WP2: robustness ------------------------------------------------------------------------------------
+
+
+async def test_seed_skips_energy_that_spans_lost_data(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: Any
+) -> None:
+    """A database restore left 46 h without statistics; the next hour's change holds all of it (153 kWh)."""
+    tracker = await _tracker(hass, freezer, unit="kWh")
+    start = local(11, 10, 7)
+    rows, total = [], 0.0
+    for i in range(6):  # 07:00–12:00 at 2.0 kWh/h
+        rows.append({"start": start + timedelta(hours=i), "state": total, "sum": total})
+        total += 2.0
+    gap_end = start + timedelta(hours=6 + 46)
+    total += 151.0  # what the 46 lost hours used, reported in one hour
+    rows.append({"start": gap_end, "state": total, "sum": total})
+    total += 2.5
+    rows.append({"start": gap_end + timedelta(hours=1), "state": total, "sum": total})
+    async_import_statistics(hass, _meta(METER, "kWh", "energy", has_sum=True), rows)
+    await async_wait_recording_done(hass)
+    await tracker.async_seed(epoch(NOW))
+    peaks = tracker.state.peaks["day"]
+    assert max(kw for _, kw in peaks) < 10.0
+    assert any(why == "gap" for _, _, why in tracker.rejected)
+
+
+async def test_live_interval_above_limit_rejected_and_logged(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: Any, caplog: Any
+) -> None:
+    tracker = await _tracker(hass, freezer)
+    h0 = epoch(local(11, 16, 9))
+    tracker.feed(_bins(h0, [3.0] * 4))
+    tracker.feed(_bins(h0 + 3600, [153.0] * 4))
+    tracker.process(h0 + 2 * 3600 + 300)
+    assert tracker.state.peaks["day"] == ((h0, 3.0),)
+    assert tracker.rejected[-1][2] == "limit"
+    assert "physical limit" in caplog.text
+
+
+async def test_stored_outlier_peak_dropped_on_load(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: Any
+) -> None:
+    tracker = await _tracker(hass, freezer)
+    bad = epoch(local(11, 16, 8))
+    stored = {
+        "peaks": {"period": "2026-11", "peaks": {"day": [[bad, 153.013]], "night": [[bad - 9 * 3600, 4.0]]},
+                  "prev_period_nth": {"day": 5.0, "night": 3.0}},
+        "seeded_day": 99,
+    }  # fmt: skip
+    tracker.restore(stored)
+    assert tracker.state.peaks["day"] == ()
+    assert tracker.state.peaks["night"] == ((bad - 9 * 3600, 4.0),)
+    assert bad in tracker.ignored and tracker.seeded_day is None  # reseeded on the next tick
+    tracker.on_interval_closed(bad, 6.0, 0.0)  # the cleared interval never comes back this month
+    assert tracker.state.peaks["day"] == ()
+
+
+async def test_clear_peaks(recorder_mock: Recorder, hass: HomeAssistant, freezer: Any) -> None:
+    tracker = await _tracker(hass, freezer)
+    h0 = epoch(local(11, 16, 9))
+    tracker.feed(_bins(h0, [6.0] * 4))
+    tracker.process(h0 + 3600 + 300)
+    assert tracker.clear_peaks(h0 + 1800) == [("day", h0, 6.0)]
+    assert tracker.state.peaks["day"] == () and h0 in tracker.ignored
+    assert tracker.clear_peaks(h0) == []
+    restored = TariffTracker(hass, OPTS, HistoryLoader(hass))
+    restored.restore(tracker.as_dict())
+    assert restored.ignored == {h0}
+
+
+async def test_summer_rates(recorder_mock: Recorder, hass: HomeAssistant, freezer: Any) -> None:
+    await hass.config.async_set_time_zone(TZ)
+    freezer.move_to(NOW)
+    opts = {**OPTS, "tariff_summer_months": [4, 5, 6, 7, 8, 9, 10], "day_rate_summer": 23.0,
+            "night_rate_summer": 8.0}  # fmt: skip
+    tracker = TariffTracker(hass, opts, HistoryLoader(hass))
+    tracker.set_rates({"day": 45.0, "night": 12.0}, epoch(NOW))
+    assert [g.rate for g in tracker.spec.groups] == [45.0, 12.0]
+    tracker.set_rates({"day": 45.0, "night": 12.0}, epoch(local(6, 1, 12)))
+    assert [g.rate for g in tracker.spec.groups] == [23.0, 8.0]
+
+
+@pytest.mark.usefixtures("runtime_env")
+async def test_clear_month_peak_service(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker
+) -> None:
+    from homeassistant.exceptions import ServiceValidationError
+
+    await prepare(hass, freezer, aioclient_mock)
+    hass.states.async_set(METER, "3.0", {"unit_of_measurement": "kW"})
+    entry = await setup_entry(hass, OPTS)
+    tracker = entry.runtime_data.tariff
+    h0 = epoch(local(11, 16, 9))
+    tracker.on_interval_closed(h0, 9.0, 0.0)
+    await hass.services.async_call("heatpump_planner", "clear_month_peak", {}, blocking=True)
+    assert tracker.state.peaks["day"] == () and h0 in tracker.ignored
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            "heatpump_planner", "clear_month_peak", {"start": local(11, 16, 3).isoformat()}, blocking=True
+        )
+    assert await hass.config_entries.async_unload(entry.entry_id)

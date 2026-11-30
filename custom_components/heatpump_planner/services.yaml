@@ -61,6 +61,13 @@ boost_hot_water:
   fields:
     config_entry_id: *entry
 
+clear_month_peak:
+  fields:
+    config_entry_id: *entry
+    start:
+      selector:
+        datetime:
+
 get_plan:
   fields:
     config_entry_id: *entry
