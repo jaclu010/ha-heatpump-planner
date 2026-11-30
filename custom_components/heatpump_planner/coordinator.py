@@ -31,6 +31,7 @@ from homeassistant.util import dt as dt_util
 
 from . import issues
 from .const import (
+    CONF_AUX_POWER_ENTITY,
     CONF_BAND_ABOVE,
     CONF_BAND_BELOW,
     CONF_DAILY_WRITE_BUDGET,
@@ -62,6 +63,7 @@ from .const import (
     CONF_NORDPOOL_CURRENCY,
     CONF_OFFSET_MAX,
     CONF_OFFSET_MIN,
+    CONF_POWER_ENTITY,
     CONF_ROBUST_CHECK,
     CONF_SUMMER_IDLE_TEMP,
     CONF_SUPPLY_KIND,
@@ -90,6 +92,7 @@ from .core import serialize
 from .core.baseline import quarter_savings
 from .core.comfort import ComfortSettings, build_schedule, sanitize
 from .core.curve import absolute, bias_now, supply
+from .core.economics import EconomicsLedger, shares
 from .core.estimator import StepDrivers
 from .core.guard import decide_write
 from .core.hotwater import HwSettings, plan_boosts
@@ -203,6 +206,7 @@ class PlannerState:
     tariff_rates: dict[str, float] = field(default_factory=dict)
     settings: dict[str, Any] = field(default_factory=dict)
     regime_breaks: tuple[tuple[int, str, str], ...] = ()
+    economics: dict[str, Any] = field(default_factory=dict)  # today / month / days / peaks (v0.3)
 
 
 RESTART_CALL_WINDOW_S = 600  # a homeassistant.restart call this recent makes the stop a restart
@@ -259,6 +263,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self._tf_ts: int | None = cf.get("tf_ts")
         self._ts_last: tuple[float, int, float] | None = tuple(cf["ts_last"]) if cf.get("ts_last") else None
         self.savings: dict[str, Any] = stored.get("savings") or {}
+        self.econ = EconomicsLedger.from_dict(stored.get("economics"))
         self._lock = asyncio.Lock()
         self._unsubs: list[CALLBACK_TYPE] = []
         self._replan_unsub: CALLBACK_TYPE | None = None
@@ -467,6 +472,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "grid_check": asdict(self.grid_check),
             "price_check": self.price_check.to_dict(),
             "savings": self.savings,
+            "economics": self.econ.to_dict(),
             "last_plan": serialize.dump(self.last_plan) if self.last_plan else None,
             "records": serialize.dump(list(self.records)),
         }
@@ -510,7 +516,12 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         """Mode off: no planning; providers refresh hourly for diagnostics."""
         if self._last_refresh is None or now - self._last_refresh >= OFF_REFRESH_S:
             self._refresh_sources(now)
-        self.rt.sampler.close(now)
+        self._econ_rows(self.rt.sampler.close(now))
+        try:
+            prices = self._prices(now)
+            self.econ.note_prices(prices.start, prices.total, prices.estimated)
+        except Exception as err:  # noqa: BLE001 - prices are only for the economics ledger here
+            self._log_once("off_prices", f"Prices for the economics ledger failed: {err!r}")
         t_in, sigma = self.rt.estimator.zone()
         record = DecisionRecord(
             ts=now, mode=Mode.OFF, tier=ControlTier.IDLE, requested=0, written=None,
@@ -533,6 +544,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             weather = self._weather(now, snap)
             t_in, sigma, ts_now, ts_kind = self._learning_step(now, snap, weather, warnings)
             prices = self._prices(now)
+            self.econ.note_prices(prices.start, prices.total, prices.estimated)
             comfort = self._comfort(now, snap)
             price_now = self._price_at(prices, now)
             rt.sampler.note("price", now, price_now)
@@ -568,6 +580,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             warnings.append("bookkeeping_error")
         record = self._record(now, tier, requested, written, decision, result, inp, snap, price_now)
         self.records.append(record)
+        if result is not None and tier == ControlTier.MPC:
+            self._econ_planned(now, result)
         if (
             result is not None
             and result is not self.last_plan
@@ -672,6 +686,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         rt, model = self.rt, self.rt.learner.model
         rows = rt.sampler.close(now)
         rt.tariff.feed(rows)
+        self._econ_rows(rows)
         self._recent_rows.extend(rows)
         rt.sampler.note("mode_live", now, 1.0 if self.mode == Mode.LIVE else 0.0)
         t_out = (
@@ -1173,6 +1188,46 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "kh_below_baseline_month": month.get("kh_below_baseline") or 0.0,
         }
 
+    def _econ_rows(self, rows: list[dict[str, float]]) -> None:
+        """Closed bins to the economics ledger (needs the heat-pump power input)."""
+        if rows and self.options.get(CONF_POWER_ENTITY):
+            self.econ.add_rows(
+                rows, self.hass.config.time_zone, bool(self.options.get(CONF_AUX_POWER_ENTITY))
+            )
+
+    def _econ_planned(self, now: int, result: PlanResult) -> None:
+        """The plan's kWh for the current slot (planned vs realized)."""
+        slot = align_down(now)
+        block = next((b for b in result.blocks if b.start <= slot < b.end), None)
+        if block is not None and block.end > block.start:
+            self.econ.note_planned(slot, block.e_kwh * SLOT_S / (block.end - block.start))
+
+    def _economics_view(self, now: int) -> dict[str, Any]:
+        """Today, this month, the last 30 days and the pump's share of this month's tariff peaks."""
+        if not self.options.get(CONF_POWER_ENTITY):
+            return {}
+        tz, tariff = self.hass.config.time_zone, self.rt.tariff
+        today, month = self.econ.today(tz, now), self.econ.this_month(tz, now)
+        peaks = []
+        if tariff.spec is not None and tariff.state is not None:
+            weights = {g.name: g.weight for g in tariff.spec.groups}
+            for name, entries in tariff.state.peaks.items():
+                for start, kw in entries:
+                    pump = self.econ.pump_kw(start, tariff.interval_s)
+                    w = weights.get(name, 1.0)
+                    peaks.append({
+                        "group": name, "start": start, "peak_kw": kw / w if w else kw, "pump_kw": pump,
+                        "share": pump * w / kw if pump is not None and kw > 0 else None,
+                    })  # fmt: skip
+        return {
+            "today": today,
+            "month": month,
+            "shares_today": shares(today) if today else None,
+            "shares_month": shares(month) if month else None,
+            "days": self.econ.history(),
+            "peaks": peaks,
+        }
+
     def _sync_issues(self, now: int, snap: InputSnapshot, dec: WriteDecision, prices: PriceSeries | None,
                      inp: PlanInputs | None) -> None:  # fmt: skip
         """Create or clear the repair issues owned by the tick."""
@@ -1342,6 +1397,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             writes_24h=rt.writer.writes_last_24h(now),
             tariff_rates={g.name: g.rate for g in rt.tariff.spec.groups} if rt.tariff.spec else {},
             settings=dict(self.settings), regime_breaks=tuple(rt.learner.regime_breaks),
+            economics=self._economics_view(now),
         )  # fmt: skip
 
     def initial_state(self) -> PlannerState:

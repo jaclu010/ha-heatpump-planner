@@ -1045,6 +1045,30 @@
       },
       "heartbeat": {
         "name": "Hjärtslag"
+      },
+      "cost_today": {
+        "name": "Kostnad i dag"
+      },
+      "cost_month": {
+        "name": "Kostnad denna månad"
+      },
+      "shift_gain_today": {
+        "name": "Prisflyttsvinst i dag"
+      },
+      "shift_gain_month": {
+        "name": "Prisflyttsvinst denna månad"
+      },
+      "pump_energy_today": {
+        "name": "Värmepumpens el i dag"
+      },
+      "pump_energy_month": {
+        "name": "Värmepumpens el denna månad"
+      },
+      "heater_energy_today": {
+        "name": "Elpatron i dag"
+      },
+      "heater_energy_month": {
+        "name": "Elpatron denna månad"
       }
     },
     "binary_sensor": {

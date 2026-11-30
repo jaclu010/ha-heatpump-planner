@@ -14,7 +14,7 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfPower, UnitOfTemperature
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfEnergy, UnitOfPower, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
@@ -22,6 +22,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_HW_OUTPUT_ENTITY,
     CONF_NORDPOOL_CURRENCY,
+    CONF_POWER_ENTITY,
     CONF_RADIATION_SOURCE,
     CONF_WEATHER_SOURCE,
     SETTING_MAX_AUTHORITY,
@@ -208,6 +209,69 @@ def _savings_attrs(scope: str) -> Getter:
     return attrs
 
 
+def _econ(scope: str, key: str, nd: int = 2) -> Getter:
+    def value(s: PlannerState, c: PlannerCoordinator) -> float | None:
+        summary = s.economics.get(scope)
+        return _num(summary.get(key), nd) if summary else None
+
+    return value
+
+
+def _econ_attrs(scope: str, history: bool = False) -> Getter:
+    """Details of the economics summary `scope` ("today" / "month"); the cost sensors add the history."""
+
+    def attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+        e = s.economics
+        sm = e.get(scope) or {}
+        sh = e.get(f"shares_{scope}") or {}
+        out: dict[str, Any] = {
+            "kwh": _num(sm.get("kwh"), 3),
+            "cost": _num(sm.get("cost"), 2),
+            "flat_cost": _num(sm.get("flat_cost"), 2),
+            "gain": _num(sm.get("gain"), 2),
+            "gain_pct": _num(sm.get("gain_pct"), 1),
+            "heater_kwh": _num(sm.get("heater_kwh"), 3),
+            "heater_cost": _num(sm.get("heater_cost"), 2),
+            "share_cheap_pct": _num(sh.get("cheap"), 1),
+            "share_mid_pct": _num(sh.get("mid"), 1),
+            "share_dear_pct": _num(sh.get("dear"), 1),
+            "missing_h": _num(sm.get("missing_h"), 2),
+            "unpriced_kwh": _num(sm.get("unpriced_kwh"), 3),
+            "planned_kwh": _num(sm.get("planned_kwh"), 3),
+            "realized_kwh": _num(sm.get("realized_kwh"), 3),
+            "planned_cost": _num(sm.get("planned_cost"), 2),
+            "realized_cost": _num(sm.get("realized_cost"), 2),
+        }
+        if scope == "today":
+            out["mean_price"] = _num(sm.get("mean_price"), 4)
+        else:
+            out["days"] = sm.get("days")
+            out["peaks"] = [
+                {
+                    "group": p["group"], "start": _iso(p["start"]), "peak_kw": _num(p["peak_kw"]),
+                    "pump_kw": _num(p["pump_kw"]), "pump_share_pct": _num(
+                        p["share"] * 100 if p["share"] is not None else None, 1),
+                }
+                for p in e.get("peaks") or []
+            ]  # fmt: skip
+        if history:
+            out["history"] = [
+                {
+                    "date": d.get("date"), "kwh": _num(d.get("kwh"), 2), "cost": _num(d.get("cost"), 2),
+                    "flat_cost": _num(d.get("flat_cost"), 2), "gain": _num(d.get("gain"), 2),
+                    "gain_pct": _num(d.get("gain_pct"), 1), "heater_kwh": _num(d.get("heater_kwh"), 2),
+                    "heater_cost": _num(d.get("heater_cost"), 2), "mean_price": _num(d.get("mean_price"), 4),
+                    "missing_h": _num(d.get("missing_h"), 2), "kwh_cheap": _num(d.get("kwh_cheap"), 2),
+                    "kwh_mid": _num(d.get("kwh_mid"), 2), "kwh_dear": _num(d.get("kwh_dear"), 2),
+                    "planned_kwh": _num(d.get("planned_kwh"), 2), "realized_kwh": _num(d.get("realized_kwh"), 2),
+                }
+                for d in e.get("days") or []
+            ]  # fmt: skip
+        return out
+
+    return attrs
+
+
 def _model_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
     m = s.model
     h, cu, el = m.house, m.curve, m.elec
@@ -382,6 +446,35 @@ SENSORS: tuple[PlannerSensorDescription, ...] = (
     ),
 )
 
+ENERGY_TOTAL = {
+    "native_unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR,
+    "device_class": SensorDeviceClass.ENERGY,
+    "state_class": SensorStateClass.TOTAL,
+}
+
+# Economics (v0.3): created when the heat-pump power input is mapped. key -> (scope, value key, kind)
+ECONOMICS_SENSORS: tuple[PlannerSensorDescription, ...] = tuple(
+    PlannerSensorDescription(
+        key=key,
+        suggested_display_precision=2,
+        **(MONEY_TOTAL if kind == "money" else ENERGY_TOTAL),
+        value=_econ(scope, field),
+        attrs=_econ_attrs(scope, history=key == "cost_today"),
+    )
+    for key, scope, field, kind in (
+        ("cost_today", "today", "cost", "money"),
+        ("cost_month", "month", "cost", "money"),
+        ("shift_gain_today", "today", "gain", "money"),
+        ("shift_gain_month", "month", "gain", "money"),
+        ("pump_energy_today", "today", "kwh", "energy"),
+        ("pump_energy_month", "month", "kwh", "energy"),
+        ("heater_energy_today", "today", "heater_kwh", "energy"),
+        ("heater_energy_month", "month", "heater_kwh", "energy"),
+    )
+)
+DAILY_KEYS = frozenset({"savings_today"} | {d.key for d in ECONOMICS_SENSORS if d.key.endswith("_today")})
+MONTHLY_KEYS = frozenset({"savings_month"} | {d.key for d in ECONOMICS_SENSORS if d.key.endswith("_month")})
+
 HOT_WATER_SENSOR = PlannerSensorDescription(
     key="next_hot_water_boost",
     device_class=SensorDeviceClass.TIMESTAMP,
@@ -398,6 +491,8 @@ async def async_setup_entry(
     rt = entry.runtime_data
     coordinator = rt.coordinator
     entities: list[SensorEntity] = [PlannerSensor(coordinator, desc) for desc in SENSORS]
+    if rt.options.get(CONF_POWER_ENTITY):
+        entities += [PlannerSensor(coordinator, desc) for desc in ECONOMICS_SENSORS]
     if rt.tariff.spec is not None:
         entities += [MonthPeakSensor(coordinator, g) for g in rt.tariff.spec.groups]
     if rt.options.get(CONF_HW_OUTPUT_ENTITY):
@@ -413,7 +508,9 @@ class PlannerSensor(PlannerEntity, SensorEntity):
     """A sensor reading one value (and its attributes) from PlannerState."""
 
     entity_description: PlannerSensorDescription
-    _unrecorded_attributes = frozenset({"health", "last_records", "plan", "trajectory", "prices", "blocks"})
+    _unrecorded_attributes = frozenset(
+        {"health", "last_records", "plan", "trajectory", "prices", "blocks", "history", "peaks", "shadow"}
+    )
 
     def __init__(self, coordinator: PlannerCoordinator, description: PlannerSensorDescription) -> None:
         super().__init__(coordinator, description.key)
@@ -436,13 +533,13 @@ class PlannerSensor(PlannerEntity, SensorEntity):
 
     @property
     def last_reset(self) -> datetime | None:
-        """Savings restart at local midnight / the 1st of the month."""
+        """Daily totals restart at local midnight, monthly ones on the 1st of the month."""
         key = self.entity_description.key
-        if key not in ("savings_today", "savings_month"):
+        if key not in DAILY_KEYS and key not in MONTHLY_KEYS:
             return None
         local = datetime.fromtimestamp(self.coordinator.data.now, zone(self.hass.config.time_zone))
         start = local.replace(hour=0, minute=0, second=0, microsecond=0)
-        return start.replace(day=1) if key == "savings_month" else start
+        return start.replace(day=1) if key in MONTHLY_KEYS else start
 
 
 class MonthPeakSensor(PlannerEntity, SensorEntity):

@@ -1045,6 +1045,30 @@
       },
       "heartbeat": {
         "name": "Heartbeat"
+      },
+      "cost_today": {
+        "name": "Cost today"
+      },
+      "cost_month": {
+        "name": "Cost this month"
+      },
+      "shift_gain_today": {
+        "name": "Price-shift gain today"
+      },
+      "shift_gain_month": {
+        "name": "Price-shift gain this month"
+      },
+      "pump_energy_today": {
+        "name": "Heat pump electricity today"
+      },
+      "pump_energy_month": {
+        "name": "Heat pump electricity this month"
+      },
+      "heater_energy_today": {
+        "name": "Immersion heater today"
+      },
+      "heater_energy_month": {
+        "name": "Immersion heater this month"
       }
     },
     "binary_sensor": {

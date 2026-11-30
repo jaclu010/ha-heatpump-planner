@@ -75,6 +75,7 @@ def default_data(options: Mapping[str, Any]) -> dict[str, Any]:
         "grid_check": {},
         "price_check": {},
         "savings": {},
+        "economics": {},
         "last_plan": None,
         "records": [],
     }
