@@ -4,6 +4,26 @@ Each version's section is also its GitHub release text: the release workflow
 (`.github/workflows/release.yaml`) copies the section whose heading starts
 with `## <version>` when the tag `v<version>` is pushed.
 
+## 0.4.1 – 2026-12-01
+
+Better house model for exhaust-air pumps in mild weather.
+
+- **Capacity from frequency headroom.** An exhaust-air pump's capacity (the
+  highest supply-minus-indoor lift it can reach) was assumed to be 1.3 × the
+  current lift, i.e. that the pump runs at 77 % of what it can do. In mild
+  weather it runs at 40–50 Hz of 85–120, so the house model saw much of its
+  data clipped at a ceiling that wasn't there. The factor is now the pump's
+  frequency headroom (max frequency / running frequency, 1.3–2.5) when the
+  pump reports frequencies, and the capacity is fitted from 10 hours at max
+  frequency instead of 20.
+- **Effect on one house's 12 days of data:** prediction error of the indoor
+  temperature 0.42 → 0.33 K, skill 0.18 → 0.36, model confidence about a
+  quarter higher.
+- **Known:** on the same data the electricity model is still rejected
+  (`elec_out_of_range`): its two curvature terms split unphysically, and part
+  of the pump's power heats a floor slab the single-zone model doesn't know
+  about. It keeps its defaults until a two-zone electricity fit exists.
+
 ## 0.4.0 – 2026-11-30
 
 Two zones: a floor heating in a concrete slab on the same supply can be

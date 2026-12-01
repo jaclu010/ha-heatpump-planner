@@ -91,6 +91,8 @@ from .defaults import (
     SUN_FIX_GHI,
     U_DESIGN_K,
     UCAP_EXHAUST,
+    UCAP_HEADROOM,
+    UCAP_HEADROOM_MIN_ROWS,
     VALID_HOLDOUT,
     VALID_HOLDOUT_DAYS,
     VALID_RESTART_H,
@@ -314,11 +316,28 @@ def default_priors(
     )
 
 
-def _ucap_prior(pump_type: str, u_op: float) -> float:
+def _ucap_prior(pump_type: str, u_op: float, headroom: float | None = None) -> float:
+    """Capacity as lift (K) for an exhaust-air pump: the operating lift times a factor, within bounds.
+
+    The factor is the pump's frequency headroom when it is known (see `_freq_headroom`), else 1.3.
+    """
     if pump_type != "exhaust_air":
         return math.inf
     factor, lo, hi = UCAP_EXHAUST
+    if headroom is not None:
+        factor = min(UCAP_HEADROOM[1], max(UCAP_HEADROOM[0], headroom))
     return min(hi, max(lo, factor * u_op))
+
+
+def _freq_headroom(bins: TrainingBins, sel: np.ndarray) -> float | None:
+    """max_freq / median running frequency over the heating rows in `sel`, or None without the data."""
+    freq, max_freq = _col(bins, "freq"), _col(bins, "max_freq")
+    run = sel & (np.nan_to_num(freq) > 5.0)
+    f_max = _median(max_freq[sel])
+    if run.sum() < UCAP_HEADROOM_MIN_ROWS or not math.isfinite(f_max):
+        return None
+    f_run = float(np.median(freq[run]))
+    return f_max / f_run if f_run > 0 else None
 
 
 def _window(bins: TrainingBins, now: int) -> np.ndarray:
@@ -355,7 +374,7 @@ def calibrate(bins: TrainingBins, events: IndoorEvents, pri: Priors, now: int) -
         tf = lowpass(t_out, step_h, curve.tau_f_h)[last[-1]]
         curve = replace(curve, beta0=float(ts_c[last[-1]] - curve.s * (T_REF - tf) - curve.g * off[last[-1]]))
 
-    elec = replace(pri.elec, u_cap_ref=_ucap_prior(pri.pump_type, t_s - t))
+    elec = replace(pri.elec, u_cap_ref=_ucap_prior(pri.pump_type, t_s - t, _freq_headroom(bins, sel)))
     power = _power(bins)
     use = sel & (np.nan_to_num(_col(bins, "hw")) < ELEC_HW_MAX) & np.isfinite(power)
     ts_rows = np.where(np.isfinite(ts_c), ts_c, _col(bins, "ts_meas"))[use]

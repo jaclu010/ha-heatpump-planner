@@ -81,7 +81,13 @@ P0_KW = 0.03
 P_HW_KW = 1.5
 U_DESIGN_K = 25.0
 DESIGN_HEAT_KW = 5.0
-UCAP_EXHAUST = (1.3, 10.0, 25.0)
+UCAP_EXHAUST = (1.3, 10.0, 25.0)  # (factor on the operating lift without frequency data, min K, max K)
+# v0.4.1: with frequency data the factor is the pump's headroom, max_freq / running frequency (heat
+# output ~ compressor speed), within these bounds. 1.3 assumed the pump runs at 77 % of capacity,
+# which an exhaust-air pump at 40–50 Hz of 85–120 in mild weather is far from: the fit then saw 41 %
+# of the rows clipped at capacity.
+UCAP_HEADROOM = (1.3, 2.5)
+UCAP_HEADROOM_MIN_ROWS = 8  # running heating bins (2 h) in the window before the headroom is used
 DM_PRIOR = {"exhaust_air": -700.0, "default": -400.0}
 DM_HYST = 100.0
 K_CAP = 60.0
@@ -286,7 +292,7 @@ ELEC_MIN_ROWS = 24
 ELEC_HW_MAX = 0.1
 HEATER_ON_AUX_KW = 0.1
 CAP_FREQ_SHARE = 0.9
-CAP_MIN_H = 20.0
+CAP_MIN_H = 10.0  # hours at max frequency before u_cap_ref is fitted (v0.4.1: was 20)
 CAP_PERCENTILE = 95.0
 CAP_FACTOR_CLIP = (0.3, 1.0)
 CAP_FACTOR_DAYS = 14

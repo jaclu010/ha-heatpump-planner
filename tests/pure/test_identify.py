@@ -212,6 +212,24 @@ def test_calibrate_elec_and_dm_enable() -> None:
     assert exhaust.elec.u_cap_ref == pytest.approx(1.3 * 14.0)
 
 
+def test_calibrate_capacity_from_frequency_headroom() -> None:
+    """v0.4.1: with frequency data an exhaust-air pump's capacity is the operating lift times its
+    headroom, max_freq / running frequency, within 1.3–2.5 and the 10–25 K bounds."""
+    bins = steady_bins(days=4)
+    bins.cols["hw"][:] = 0.0
+    now = int(bins.t[-1]) + 900
+    events = IndoorEvents(np.array(["s"]), np.array([now - 3600]), np.array([19.0]), np.zeros(1))
+    ex = default_priors("exhaust_air", 5.0, 40.0, False)
+    bins.cols["freq"][:], bins.cols["max_freq"][:] = 60.0, 90.0  # u_op 14 K, headroom 1.5
+    assert calibrate(bins, events, ex, now).elec.u_cap_ref == pytest.approx(1.5 * 14.0)
+    bins.cols["max_freq"][:] = 66.0  # headroom 1.1: never below the old factor
+    assert calibrate(bins, events, ex, now).elec.u_cap_ref == pytest.approx(1.3 * 14.0)
+    bins.cols["freq"][:], bins.cols["max_freq"][:] = 20.0, 120.0  # headroom 6 → 2.5 → 35 K → 25 K
+    assert calibrate(bins, events, ex, now).elec.u_cap_ref == pytest.approx(25.0)
+    bins.cols["freq"][:] = 0.0  # compressor never running: no headroom, the old factor
+    assert calibrate(bins, events, ex, now).elec.u_cap_ref == pytest.approx(1.3 * 14.0)
+
+
 def test_default_priors_by_pump_type() -> None:
     ex = default_priors("exhaust_air", 5.0, 40.0, False, gain=1.6)
     assert ex.elec.cop_ref == 3.0 and ex.elec.eta == 0.3 and ex.elec.u_cap_ref == pytest.approx(19.5)
