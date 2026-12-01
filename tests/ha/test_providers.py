@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -32,6 +34,12 @@ from custom_components.heatpump_planner.core.price_model import PriceHistory, bu
 from custom_components.heatpump_planner.providers import price_nordpool, registry
 from custom_components.heatpump_planner.providers.price_chain import PriceChain, price_model_from_options
 from tests.fixtures import load_json
+
+# The User-Agent carries the manifest version; read it so a version bump needs no test edit.
+MANIFEST_VERSION = json.loads(
+    (Path(__file__).parents[2] / "custom_components/heatpump_planner/manifest.json").read_text()
+)["version"]
+
 
 CET = ZoneInfo("Europe/Oslo")
 NP_URL = "https://dataportal-api.nordpoolgroup.com/api/DayAheadPrices"
@@ -97,7 +105,9 @@ async def test_nordpool_publish_timing(
     status = await provider.async_refresh(now())
     assert status.ok and status.last_error is None
     assert urls(aioclient_mock) == [f"{NP_URL}?date=2026-11-14&market=DayAhead&deliveryArea=SE3&currency=SEK"]
-    assert aioclient_mock.mock_calls[0][3]["User-Agent"] == "HomeAssistant-heatpump_planner/0.4.0"
+    assert (
+        aioclient_mock.mock_calls[0][3]["User-Agent"] == f"HomeAssistant-heatpump_planner/{MANIFEST_VERSION}"
+    )
     assert status.horizon_end == int(cet(TOMORROW, 0).timestamp())
     assert status.next_attempt == int(cet(TODAY, 12, 50).timestamp())
     assert len(changes) == 1
