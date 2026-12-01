@@ -94,11 +94,13 @@ async def test_abandoned_solve_ignored(
     release, slow = await _blocked_solve(hass, freezer, monkeypatch, coordinator)
     try:
         assert coordinator._solve is not None
+        fut = coordinator._solve[0]
         freezer.tick(timedelta(seconds=61))
         await coordinator.async_watchdog()  # older than 60 s: abandoned
         assert coordinator._solve is None
     finally:
         release.set()
+    await fut  # the late result has arrived (and been ignored) before the assertion
     await _settle(hass)
     assert coordinator.last_plan is not slow[0]  # the late result is ignored
     assert await hass.config_entries.async_unload(entry.entry_id)
@@ -111,7 +113,9 @@ async def test_late_solve_adopted_when_not_abandoned(
     entry = await setup_entry(hass)
     coordinator = entry.runtime_data.coordinator
     release, slow = await _blocked_solve(hass, freezer, monkeypatch, coordinator)
+    fut = coordinator._solve[0]
     release.set()
+    await fut  # the solver thread is done; _late_result was registered first, so it has run
     await _settle(hass)
     assert coordinator.last_plan is slow[0] and coordinator._solve is None
     assert await hass.config_entries.async_unload(entry.entry_id)
