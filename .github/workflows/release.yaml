@@ -1,0 +1,55 @@
+name: Release
+
+# HACS / the Home Assistant Marketplace show a version only when the repository
+# has a published GitHub release; with tags alone they show a commit hash.
+# On every tag push this creates the release for each v* tag that lacks one,
+# oldest first (so the newest version is also the newest release), with the
+# notes from that version's section in CHANGELOG.md.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create missing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tags=$(git tag -l 'v*' | sort -V)
+          newest=$(echo "$tags" | grep -v -F -e '-' | tail -n1 || true)
+          for tag in $tags; do
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "$tag: release exists"
+              continue
+            fi
+            ver=${tag#v}
+            awk -v v="$ver" '
+              /^## / { if (found) exit; found = ($2 == v); next }
+              found
+            ' CHANGELOG.md > notes.md
+            if ! grep -q '[^[:space:]]' notes.md; then
+              echo "See CHANGELOG.md." > notes.md
+            fi
+            flags=(--verify-tag --title "$tag" --notes-file notes.md)
+            if [[ "$tag" == *-* ]]; then
+              flags+=(--prerelease --latest=false)
+            elif [[ "$tag" == "$newest" ]]; then
+              flags+=(--latest)
+            else
+              flags+=(--latest=false)
+            fi
+            gh release create "$tag" "${flags[@]}"
+            echo "$tag: release created"
+          done

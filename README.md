@@ -90,6 +90,9 @@ hot water does not move it.
 The integration is not yet in the HACS default list or the Home Assistant Marketplace. Until it is, use the
 custom repository above.
 
+Each version is published as a GitHub release, so HACS shows the installed version and offers new ones as
+updates. What changed is in [CHANGELOG.md](CHANGELOG.md).
+
 ### Manual
 
 Copy `custom_components/heatpump_planner` into your `config/custom_components/` folder and restart Home
