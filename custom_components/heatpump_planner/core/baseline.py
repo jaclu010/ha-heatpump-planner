@@ -79,6 +79,7 @@ class SimCost:
     comfort_low: float = 0.0  # v0.4: the lower zone's comfort cost (in `total`)
     terminal_low: float = 0.0  # v0.4: value of the heat stored in the lower zone at the end (in `total`)
     sp: np.ndarray | None = None  # v0.4: the lower setpoint per slot this cost was simulated with
+    dm_term: float = 0.0  # v0.4.2: heater cost of the DM deficit left at the horizon end (in `total`)
 
     @property
     def money(self) -> float:
@@ -116,7 +117,12 @@ def simulate_batch(
     if sp_used is not None:
         sp_used = np.broadcast_to(np.asarray(sp_used, dtype=float), (m, prob.n))
     tr = simulate(
-        np.full(m, inp.t_in), plans[:, prob.slot_block].astype(float), inp, prob.hw, lower_sp=sp_used
+        np.full(m, inp.t_in),
+        plans[:, prob.slot_block].astype(float),
+        inp,
+        prob.hw,
+        lower_sp=sp_used,
+        heater_cap=prob.heater_cap,
     )
     h = prob.drv.h
     ke = heat_kw_per_k(inp.model.elec)
@@ -134,10 +140,11 @@ def simulate_batch(
     term = terminal_value(prob, tr.T[:, -1])
     walls, charges, peaks, expected = _tariff(prob, tr.p_el, caps)
     c_low, t_low = lower_costs(prob, tr)
+    dm_t = dm_terminal(prob, tr)
     out = []
     for i in range(m):
         parts = (energy[i].sum(), heater[i].sum(), comfort[i].sum(), switch[i], block[i], walls[i], term[i],
-                 c_low[i], t_low[i])  # fmt: skip
+                 c_low[i], t_low[i], dm_t[i])  # fmt: skip
         out.append(
             SimCost(
                 offsets=plans[i],
@@ -157,9 +164,34 @@ def simulate_batch(
                 comfort_low=float(c_low[i]),
                 terminal_low=float(t_low[i]),
                 sp=None if sp_used is None else sp_used[i],
+                dm_term=float(dm_t[i]),
             )
         )
     return out
+
+
+def dm_terminal(prob: DpProblem, tr: SimTrace) -> np.ndarray:
+    """v0.4.2: per plan, the heater energy a degree-minute deficit left at the horizon end still costs.
+
+    Below heater_start + hysteresis the heater keeps running until DM has recovered (at k_rec per hour), at
+    the power of its DM step; that heat comes at COP 1 instead of the compressor's, so the loss is
+    (1 − 1/cop_ref) of it, valued at p_term. Zero without DM data or while the end DM is above that level,
+    so a plan cannot push a heater run past the horizon for free."""
+    m = tr.T.shape[0] if tr.T.ndim == 2 else 1
+    dmp = prob.inp.model.dm
+    if tr.dm is None or not dmp.enabled:
+        return np.zeros(m)
+    end = np.atleast_2d(tr.dm)[:, -1]
+    stop = dmp.heater_start + dmp.heater_hyst
+    below = np.maximum(stop - end, 0.0)
+    if not below.any():
+        return np.zeros(m)
+    from .heatpump import heater_kw
+
+    kw, _ = heater_kw(np.minimum(end, dmp.heater_start), np.ones(m, dtype=bool), dmp)
+    hours = below / max(dmp.k_rec, 1e-6)
+    cop = prob.inp.model.elec.cop_ref or 3.0
+    return prob.p_term * np.asarray(kw) * hours * max(0.0, 1.0 - 1.0 / cop)
 
 
 def _row(tr: SimTrace, i: int) -> SimTrace:

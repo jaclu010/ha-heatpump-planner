@@ -237,6 +237,10 @@ def drivers(inp: PlanInputs, n_slots: int, t_out_shift: float = 0.0) -> SlotDriv
         if key not in hours:
             hours[key] = u_cap_at(inp.model.elec, local_parts(s, inp.tz)[0] // 60)
         u_cap[j] = hours[key]
+    live = live_cap_weight(inp, start)
+    if live is not None:  # v0.4.2: the pump's live max frequency sets the first hour's capacity
+        w, share = live
+        u_cap = (1.0 - w) * u_cap + w * inp.model.elec.u_cap_ref * share
     c = inp.model.curve
     tf_now = next((v for v in (inp.t_out_f_now, inp.t_out_meas) if v is not None), None)
     if tf_now is None:
@@ -254,6 +258,21 @@ def drivers(inp: PlanInputs, n_slots: int, t_out_shift: float = 0.0) -> SlotDriv
         dt_from_now_h=np.maximum(start - inp.now, 0) / HOUR_S,
         bias=0.0 if inp.ts_now is None else bias_now(c, inp.ts_now, tf_now, inp.offset_now),
     )
+
+
+LIVE_CAP_H = 1.0  # the live max frequency holds this long, then fades into the hourly profile ...
+LIVE_CAP_FADE_H = 1.0  # ... over this long
+LIVE_CAP_CLIP = (0.2, 1.2)
+
+
+def live_cap_weight(inp: PlanInputs, start: np.ndarray) -> tuple[np.ndarray, float] | None:
+    """(weight per slot, live share) of the live max frequency; None without it or an uncapped model."""
+    share = inp.max_freq_now
+    if share is None or not math.isfinite(share) or share <= 0 or not math.isfinite(inp.model.elec.u_cap_ref):
+        return None
+    dt = np.maximum(start - inp.now, 0) / HOUR_S
+    w = np.clip(1.0 - (dt - LIVE_CAP_H) / LIVE_CAP_FADE_H, 0.0, 1.0)
+    return w, float(np.clip(share, *LIVE_CAP_CLIP))
 
 
 def two_zone(inp: PlanInputs) -> bool:
@@ -289,6 +308,15 @@ def g_weight(inp: PlanInputs, d: SlotDrivers) -> np.ndarray:
     return np.exp(-d.dt_from_now_h / LOWER_G_DECAY_H)
 
 
+def heater_cap_now(inp: PlanInputs) -> float:
+    """The heater's max power in force (v0.4.2 output); unlimited when not configured or unknown."""
+    h = inp.heater
+    if h is None:
+        return math.inf
+    cur = h.current_kw if h.current_kw is not None and math.isfinite(h.current_kw) else h.nominal_kw
+    return float(cur)
+
+
 def lower_cap(u_cap: float, q: np.ndarray, ke: float, hw: float) -> float | np.ndarray:
     """Upper-zone capacity (K, before the hot-water share) left after the slab's heat `q` (kW)."""
     if not math.isfinite(u_cap) or hw >= 1.0 or ke <= 0:
@@ -303,13 +331,15 @@ def simulate(
     hw_slot: np.ndarray,
     pessimistic: bool = False,
     lower_sp: np.ndarray | None = None,
+    heater_cap: np.ndarray | None = None,
 ) -> SimTrace:
     """Exact simulation of a plan from `t0`, with DM proxy and heater.
 
     `offsets_per_slot` is (n,) or a batch (m, n) of plans; `t0` is a scalar or (m,). `pessimistic`
     applies a cold case (a×1.3, b×0.7, c×0.5, d−0.03, To−1 K, ucap×0.85); the caller passes t_in − σ as `t0`.
     With DM data the heater follows its hysteresis and covers the deficit up to its step power, and DM
-    drains only by the unserved deficit; without DM data ρ is the no-DM fallback.
+    drains only by the unserved deficit; without DM data ρ is the no-DM fallback. `heater_cap` (v0.4.2) is the
+    heater's max power per slot ((n,) or (m, n)); default: the cap in force, else unlimited.
     """
     offs = np.asarray(offsets_per_slot, dtype=float)
     plans = np.atleast_2d(offs)
@@ -339,6 +369,9 @@ def simulate(
     else:
         on = dm <= dmp.heater_start
     rho_fb = float(heater_risk(np.nan, dmp))
+    if heater_cap is None:
+        heater_cap = np.full(n, heater_cap_now(inp))
+    cap_hk = np.broadcast_to(np.asarray(heater_cap, dtype=float), (m, n))
     out = {k: np.empty((m, n)) for k in ("T", "p_el", "heater_kw", "dm", "u_eff", "deficit", "rho")}
     temp = np.broadcast_to(np.asarray(t0, dtype=float), (m,)).copy()
     lz = two_zone(inp)
@@ -369,7 +402,7 @@ def simulate(
             low, slab = low1, slab1
             out["t_low"][:, j], out["t_slab"][:, j], out["q_low"][:, j] = low, slab, q
         if track_dm:
-            hk, on = heater_kw(dm, on, dmp)
+            hk, on = heater_kw(dm, on, dmp, cap_hk[:, j])
             dl0 = (1.0 - hw[j]) * np.maximum(ts_j - temp - hw_capacity(u_cap, hw[j]), 0.0)
             rho = np.where(on, np.minimum(1.0, hk / np.maximum(ke * dl0, 1e-9)), 0.0)
         else:

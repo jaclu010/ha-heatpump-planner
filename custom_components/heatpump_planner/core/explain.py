@@ -14,7 +14,8 @@ FLOOR_LOOKAHEAD_S = 2 * HOUR_S
 CHEAP_PCT, DEAR_PCT = 35, 65
 RECOVER_WINDOW_H = 3
 # Reasons the planner records on block 0 from the solve itself (rows 1, 3, 4, 6 of the table)
-SOLVE_MARKERS = (Reason.FLOOR_PROTECT, Reason.ROBUSTNESS_BUMP, Reason.HEATER_AVOID, Reason.TARIFF_CAP)
+SOLVE_MARKERS = (Reason.FLOOR_PROTECT, Reason.ROBUSTNESS_BUMP, Reason.HEATER_AVOID, Reason.TARIFF_CAP,
+                 Reason.HEATER_CHEAP, Reason.SATURATED)  # fmt: skip
 
 HEAD = "Offset {offset:+d} (base {base:+d}): "
 TAIL = " Indoor {t_in:.1f} °C (±{sigma:.2f}). Expected 24 h saving {saving_24h:.2f} {currency}."
@@ -22,7 +23,9 @@ TEMPLATES: dict[str, str] = {
     Reason.FLOOR_PROTECT: "protecting the minimum temperature {floor:.1f} °C.",
     Reason.CEILING_PROTECT: "indoor is above the upper limit {upper:.1f} °C.",
     Reason.ROBUSTNESS_BUMP: "a colder-than-expected case would fall below {floor:.1f} °C, so heating a little more.",
-    Reason.HEATER_AVOID: "kept low so the degree minutes stay clear of the electric heater.",
+    Reason.HEATER_AVOID: "kept low so the degree minutes stay clear of the electric heater: coasting is cheaper here than heater heat ({heater_kwh_24h:.1f} kWh, {heater_cost_24h:.2f} {currency} planned in 24 h).",
+    Reason.HEATER_CHEAP: "the compressor is at its capacity and electricity is cheap ({price:.2f} {currency}/kWh), so the electric heater runs on purpose now: {heater_kwh_24h:.1f} kWh for {heater_cost_24h:.2f} {currency} in 24 h, {heater_dear_kwh:.1f} kWh of it in dear hours.",
+    Reason.SATURATED: "the compressor is at its capacity; a higher offset would only drain the degree minutes into the electric heater. Heater planned: {heater_kwh_24h:.1f} kWh, {heater_cost_24h:.2f} {currency} in 24 h.",
     Reason.HW_BOOST: "hot water is being boosted now.",
     Reason.TARIFF_CAP: "keeping power under the {cap:.1f} kW peak level.",
     Reason.PREHEAT_CHEAP: "price {price:.2f} {currency}/kWh is in the cheapest {rank_pct:.0f} % of the next {horizon_h:.0f} h; storing heat.",
@@ -75,6 +78,8 @@ def block_reason(blk: PlannedBlock, marker: Reason | None, t_now: float | None, 
         (marker == Reason.ROBUSTNESS_BUMP, Reason.ROBUSTNESS_BUMP),
         (marker == Reason.HEATER_AVOID, Reason.HEATER_AVOID),
         (hw_now, Reason.HW_BOOST),
+        (marker == Reason.HEATER_CHEAP, Reason.HEATER_CHEAP),
+        (marker == Reason.SATURATED, Reason.SATURATED),
         (marker == Reason.TARIFF_CAP, Reason.TARIFF_CAP),
         (blk.offset > blk.base_offset and blk.price <= cheap and blk.price < dear, Reason.PREHEAT_CHEAP),
         (blk.offset < blk.base_offset and blk.price >= dear and blk.price > cheap, Reason.COAST_EXPENSIVE),
@@ -134,6 +139,19 @@ def explain_vars(result: PlanResult, inp: PlanInputs, reason: Reason, prices: np
         "neutral": round(result.neutral_offset, 2) if math.isfinite(result.neutral_offset) else 0.0,
         "offset_min": int(inp.settings.offset_min),
         "offset_max": int(inp.settings.offset_max),
+        **_heater_vars(result),
+    }
+
+
+def _heater_vars(result: PlanResult) -> dict[str, float]:
+    """v0.4.2: the heater's planned energy and money over 24 h (0 without a heater plan)."""
+    hp = result.heater
+    if hp is None:
+        return {"heater_kwh_24h": 0.0, "heater_cost_24h": 0.0, "heater_dear_kwh": 0.0}
+    return {
+        "heater_kwh_24h": round(hp.kwh_24h, 2),
+        "heater_cost_24h": round(hp.cost_24h, 2),
+        "heater_dear_kwh": round(hp.kwh_by_band[2], 2),
     }
 
 

@@ -98,10 +98,13 @@ def _decide_live(g: GuardInputs) -> WriteDecision:
     # or the current/forecast DM is within one hot-water cycle of the heater start (a higher offset drains DM
     # faster during hot water and the heater starts as the cycle ends); this includes coming back up to the
     # base after coasting (the floor emergency still raises). Never a forced decrease.
+    # v0.4.2: when the active plan runs the heater on purpose in this slot (it is the cheapest heat now and
+    # within the power cap), the DM part does not block: the increase is what the plan prices. Hot water
+    # still blocks.
     if not (emergency or override) and target_i > cur:
         if g.hw_active is True:
             return blocked(Reason.HW_GUARD)
-        if g.heater_on is True or _near_heater(g, g.dm_guard_margin, g.hw_cycle_dm):
+        if _dm_blocks(g):
             return blocked(Reason.DM_GUARD)
 
     # 6. Lockouts; an emergency writes once per lockout and is noted (issue severity).
@@ -159,9 +162,16 @@ def _near_heater(g: GuardInputs, margin: float, cycle: float) -> bool:
     return g.dm_forecast is not None and g.dm_forecast < g.heater_start + cycle
 
 
+def _dm_blocks(g: GuardInputs) -> bool:
+    """The DM part of rule 5: the heater runs or DM is near its start, unless the plan runs it on purpose."""
+    if g.heater_planned:
+        return False
+    return g.heater_on is True or _near_heater(g, g.dm_guard_margin, g.hw_cycle_dm)
+
+
 def increase_blocked(g: GuardInputs) -> bool:
     """The hot-water/DM rule forbids any increase now (rule 5 without the emergency exemption)."""
-    return g.hw_active is True or g.heater_on is True or _near_heater(g, g.dm_guard_margin, g.hw_cycle_dm)
+    return g.hw_active is True or _dm_blocks(g)
 
 
 def _bounds(g: GuardInputs) -> tuple[float, float]:

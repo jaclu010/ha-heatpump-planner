@@ -143,6 +143,21 @@ SAMPLES: dict[type, Any] = {
     t.LowerZoneParams: LOWER_P,
     t.LowerZoneInputs: LOWER_IN,
     t.LowerPlan: LOWER_PLAN,
+    t.HeaterInputs: t.HeaterInputs(
+        nominal_kw=6.5, step_kw=0.5, min_kw=0.0, current_kw=None, threshold_kw=6.4
+    ),
+    t.HeaterPlan: t.HeaterPlan(
+        kwh_24h=2.5,
+        cost_24h=2.25,
+        kwh_by_band=(2.0, 0.5, 0.0),
+        planned_now=True,
+        cap_now=4.5,
+        cap_reason=t.Reason.HEATER_CAP_PEAK,
+        caps=((0, 900, 4.5), (900, 3600, 6.5)),
+        peak_kw=6.3,
+        peak_uncapped_kw=None,
+        threshold_kw=6.4,
+    ),
     t.GuardInputs: t.GuardInputs(
         now=1,
         mode=t.Mode.LIVE,

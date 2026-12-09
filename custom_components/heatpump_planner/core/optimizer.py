@@ -81,6 +81,11 @@ class DpProblem:
     lower_sp: np.ndarray | None = None
     low_q: np.ndarray | None = None
     low_t: np.ndarray | None = None
+    # v0.4.2: the heater's max power per slot (None = the cap in force), and the DP's shadow price of a
+    # capacity shortfall the heater does not cover (currency per K·h): the heater energy that degree-minute
+    # deficit will cost later, at the price of the heater run it feeds (None = 0, the v0.4.1 DP)
+    heater_cap: np.ndarray | None = None
+    dm_lambda: np.ndarray | None = None
 
     @property
     def n(self) -> int:
@@ -170,6 +175,8 @@ def _block_stage(prob: DpProblem, k: int, T: np.ndarray, caps: Mapping[str, floa
         p_hp = hp_kw(u_all, ts, d.t_out[j], prob.hw[j], d.u_cap[j], elec)
         heat = ke * dl
         stage += power_cost(prob.price[j], p_hp, heat, prob.rho[j], d.h[j])
+        if prob.dm_lambda is not None and prob.dm_lambda[j] > 0:
+            stage += prob.dm_lambda[j] * (1.0 - prob.rho[j]) * dl * d.h[j]
         stage += comfort_cost(
             T1, prob.target[j], prob.lower_eff[j], prob.upper[j], prob.floor[j], prob.flex, prob.p_ref, d.h[j]
         )

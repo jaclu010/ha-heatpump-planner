@@ -1097,7 +1097,13 @@
           "hold_low_target": "Håller målet nere",
           "low_floor_protect": "Skyddar lägsta temperatur nere",
           "low_adjacent": "Undervåningen ännu ej inlärd (grannzon)",
-          "low_shift": "Flyttar golvvärmen i tiden"
+          "low_shift": "Flyttar golvvärmen i tiden",
+          "heater_cheap": "Elpatron avsiktligt (billigt)",
+          "saturated": "Kompressorn på max",
+          "heater_cap_peak": "Elpatroneffekt begränsad (effekttopp)",
+          "heater_cap_release": "Elpatroneffekt nominell",
+          "heater_cap_emergency": "Elpatron frisläppt (lägsta temperatur)",
+          "heater_cap_reactive": "Elpatron sänkt (intervalltopp)"
         }
       },
       "requested_offset": {

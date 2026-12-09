@@ -89,6 +89,15 @@ class Reason(StrEnum):
     LOW_FLOOR_PROTECT = "low_floor_protect"
     LOW_SHIFT = "low_shift"  # setpoint moved for timing/COP, not at an extreme price
     LOW_ADJACENT = "low_adjacent"  # lower zone not identified: planned as an adjacent zone (v0.3)
+    # v0.4.2: the electric heater as a priced resource, compressor saturation, and the heater max-power output
+    HEATER_CHEAP = (
+        "heater_cheap"  # the plan runs the heater on purpose now: it is the cheapest heat available
+    )
+    SATURATED = "saturated"  # the compressor is at its capacity: a higher offset would only start the heater
+    HEATER_CAP_PEAK = "heater_cap_peak"  # heater power limited to keep the interval peak under the threshold
+    HEATER_CAP_RELEASE = "heater_cap_release"  # heater power back at its nominal value (no limit needed)
+    HEATER_CAP_EMERGENCY = "heater_cap_emergency"  # below the minimum temperature: heater released to nominal
+    HEATER_CAP_REACTIVE = "heater_cap_reactive"  # the running interval would exceed the threshold: cut now
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +205,9 @@ class ElecParams:
     cap_factor: tuple[float, ...]  # 24 values by local hour (1.0 = reference capacity)
     p_hw: float  # kW while producing hot water
     cop_ref: float  # used for Ke = cop_ref*k_e (heat kW per K of u)
+    # v0.4.2: the max frequency (Hz) that cap_factor 1.0 stands for (the highest hourly median); NaN = unknown.
+    # The live max frequency / this scales the capacity of the first hour (PlanInputs.max_freq_now).
+    max_freq_ref: float = math.nan
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +229,9 @@ class DmParams:
     # drain in DM per hour per K at hw = 1 (60 = one DM per K and minute). `k_hw` is no longer used.
     k_hw_ts: float = 60.0
     hw_return_c: float = 22.0
+    # v0.4.2: DM between heater steps (NIBE 47209 "DM diff between additional steps"; 100 by default, 50 on
+    # some installations)
+    dm_per_step: float = 100.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,6 +449,28 @@ class PlanInputs:
     # hot-water cycles likely in that slot beyond their expected share
     peak_extra_kw: tuple[float, ...] = ()
     lower: LowerZoneInputs | None = None  # v0.4: None = single zone (v0.3)
+    # v0.4.2: the pump's live max frequency as a share of `ElecParams.max_freq_ref` (None = unknown); it sets
+    # the capacity of the first hour, and fades into the learned hourly profile over the next hour
+    max_freq_now: float | None = None
+    heater: HeaterInputs | None = None  # v0.4.2: the heater max-power output; None = not configured
+
+
+@dataclass(frozen=True, slots=True)
+class HeaterInputs:
+    """v0.4.2: the heater's max-power output (e.g. NIBE 47212 "max int add. power") for one plan.
+
+    The planner picks per slot the highest cap (on the `step_kw` grid, `min_kw`..`nominal_kw`) that keeps the
+    forecast interval-average power of the property (base load + compressor + hot water + heater) at or
+    below `threshold_kw`, unless the plan prices a higher peak as worth it. `plan_caps` False (shadow / off)
+    plans with the cap in force (`current_kw`) and only previews the cap plan.
+    """
+
+    nominal_kw: float
+    step_kw: float
+    min_kw: float
+    current_kw: float | None  # the cap in force now (the entity's value); None = unknown (nominal)
+    threshold_kw: float  # interval-average property power the heater must not push above
+    plan_caps: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -458,6 +495,9 @@ class PlannedBlock:
     reason: Reason
     setpoint_low: float | None = None  # v0.4: lower-zone setpoint in force during the block
     t_low_end: float | None = None
+    heater_cap: float | None = None  # v0.4.2: planned heater max power (kW) during the block
+    saturated: bool = False  # v0.4.2: the compressor is at its capacity during the block
+    heater_cost: float = 0.0  # v0.4.2: heater energy × price in the block
 
 
 @dataclass(frozen=True, slots=True)
@@ -505,6 +545,23 @@ class PlanResult:
     truncated: bool
     warnings: tuple[str, ...]
     lower: LowerPlan | None = None  # v0.4
+    heater: HeaterPlan | None = None  # v0.4.2: the heater's planned use and max-power plan
+
+
+@dataclass(frozen=True, slots=True)
+class HeaterPlan:
+    """v0.4.2: what the heater is planned to do, and (with the output configured) its max-power plan."""
+
+    kwh_24h: float  # planned heater energy over the next 24 h
+    cost_24h: float  # ... × slot price
+    kwh_by_band: tuple[float, float, float]  # ... in the cheapest / middle / dearest third of the next 24 h
+    planned_now: bool  # the plan runs the heater on purpose in the current slot (cheapest available heat)
+    cap_now: float | None  # planned max power now (kW); None = no heater output configured
+    cap_reason: Reason | None
+    caps: tuple[tuple[int, int, float], ...] = ()  # (start, end, cap kW) per run of equal caps
+    peak_kw: float | None = None  # forecast peak interval power with the planned caps
+    peak_uncapped_kw: float | None = None  # ... with the heater at its nominal power
+    threshold_kw: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -552,6 +609,9 @@ class GuardInputs:
     dm_forecast: float | None = None  # lowest DM the plan expects at the ends of the current and next block
     hw_cycle_dm: float = 270.0  # DM one hot-water cycle can take (defaults.HW_CYCLE_DM)
     lower_now: float | None = None  # lower edge of the comfort band now (upward recovery below it)
+    # v0.4.2: the active plan runs the heater on purpose in the current slot (cheap, within the power cap):
+    # the DM part of rule 5 then lets an increase through (hot water still blocks)
+    heater_planned: bool = False
 
 
 @dataclass(frozen=True, slots=True)

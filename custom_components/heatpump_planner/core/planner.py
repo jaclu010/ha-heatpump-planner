@@ -11,7 +11,8 @@ from dataclasses import replace
 
 import numpy as np
 
-from .baseline import BIG, SimCost, first_hours, neutral_hold
+from . import heater
+from .baseline import BIG, SimCost, first_hours, neutral_hold, simulate_policy
 from .comfort import schedule_arrays
 from .curve import neutral_offset, supply
 from .defaults import (
@@ -34,8 +35,19 @@ from .lower_plan import hold_plan, lower_plan, solve_two_zone
 from .optimizer import DpProblem, DpSolution, TariffArrays, solve
 from .rule_policy import prices_known_h, rule_offset
 from .thermal import SlotDrivers, drivers, neutral_u, simulate, two_zone
+from .thermal import heater_cap_now as thermal_cap_now
 from .timegrid import align_down
-from .types import HOUR_S, SLOT_S, ControlTier, LowerPlan, PlanInputs, PlannedBlock, PlanResult, Reason
+from .types import (
+    HOUR_S,
+    SLOT_S,
+    ControlTier,
+    HeaterPlan,
+    LowerPlan,
+    PlanInputs,
+    PlannedBlock,
+    PlanResult,
+    Reason,
+)
 
 POLISH_PASSES = 2
 P_TERM_Q = 25
@@ -128,6 +140,32 @@ def _hw(inp: PlanInputs, d: SlotDrivers, n: int) -> tuple[np.ndarray, np.ndarray
     if inp.hw_now:
         full[0] = 1.0
     return natural, full
+
+
+def _ref_plan(inp: PlanInputs, d: SlotDrivers, base_slots: np.ndarray) -> np.ndarray:
+    """Reference offsets per slot: the previous plan if < 1 h old, else the base."""
+    ref = base_slots.astype(float)
+    prev = dict(inp.prev_plan_offsets)
+    if prev and min(prev) >= d.start[0] - HOUR_S:
+        for i, ts in enumerate(d.start.tolist()):
+            if ts in prev:
+                ref[i] = prev[ts]
+    return ref
+
+
+def _initial_caps(prob: DpProblem, base_slots: np.ndarray) -> np.ndarray | None:
+    """v0.4.2: heater max power per slot to plan the offsets with: the cap in force (shadow / off), or the
+    threshold profile of the reference plan (live; refined after the offsets are solved)."""
+    inp = prob.inp
+    h = inp.heater
+    if h is None:
+        return None
+    if not h.plan_caps:
+        return np.full(prob.n, thermal_cap_now(inp))
+    tr = simulate(inp.t_in, _ref_plan(inp, prob.drv, base_slots), inp, prob.hw,
+                  heater_cap=np.full(prob.n, h.nominal_kw))  # fmt: skip
+    base = prob.tariff.base_kw if prob.tariff is not None else np.zeros(prob.n)
+    return heater.threshold_caps(prob, np.asarray(tr.p_el) - np.asarray(tr.heater_kw), base, h.threshold_kw)
 
 
 def _dm_ref(inp: PlanInputs, d: SlotDrivers, hw: np.ndarray, base_slots: np.ndarray) -> np.ndarray | None:
@@ -298,7 +336,7 @@ def build_problem(inp: PlanInputs) -> DpProblem:
     dm_ref = _dm_ref(inp, d, hw, base_slots)
     rho = _rho(inp, dm_ref, n)
     sw = _switch_matrix(actions, start, inp)
-    return DpProblem(
+    prob = DpProblem(
         inp=inp, drv=d, hw=hw, slot_block=slot_block, block_lo=lo, actions=actions, start=start, base=base,
         neutral=neutral, ts=ts, rho=rho, price=price, price_est=price_est,
         target=c["target"], lower=c["lower"], lower_eff=lower_eff, upper=c["upper"], floor=c["floor"],
@@ -307,6 +345,9 @@ def build_problem(inp: PlanInputs) -> DpProblem:
         e_k=model.elec.k_e / model.house.b, tariff=_tariff_arrays(inp, d, n, rho),
         no_raise=no_raise_blocks(inp, hw, dm_ref, bounds), sw_hold=_sw_hold(sw, actions, start),
     )  # fmt: skip
+    if inp.heater is not None:
+        prob = replace(prob, heater_cap=_initial_caps(prob, base_slots))
+    return prob
 
 
 # --- MPC ----------------------------------------------------------------------------------------------------
@@ -318,28 +359,41 @@ def _mpc(inp: PlanInputs, t0: float) -> PlanResult:
     deadline = t0 + inp.deadline_s
     prob = build_problem(inp)
     ls, sp_blocks = None, None
+    priced = heater.priced(inp)
+
+    def offsets(pr: DpProblem) -> tuple[DpSolution, int, bool]:
+        return solve(pr, inp.caps_hint, lambda x: polish(pr, x, POLISH_PASSES, deadline), deadline)
+
     if two_zone(inp):  # v0.4: offsets and the lower setpoint jointly
-
-        def offsets(pr: DpProblem) -> tuple[DpSolution, int, bool]:
-            return solve(pr, inp.caps_hint, lambda x: polish(pr, x, POLISH_PASSES, deadline), deadline)
-
         prob, sol, ls, sp_blocks, solves, truncated = solve_two_zone(prob, offsets, deadline)
     else:
-        sol, solves, truncated = solve(
-            prob, inp.caps_hint, lambda x: polish(prob, x, POLISH_PASSES, deadline), deadline
-        )
-    sol, heater0, warnings = dm_repair(prob, sol, inp.settings.dm_margin, deadline)
+        sol, solves, truncated = offsets(prob)
+    if priced and heater.in_play(prob, sol.sim):  # v0.4.2: ρ and the DM shadow price from the plan itself
+        sol, extra, tr2 = _heater_fixed_point(prob, sol, offsets, deadline)
+        solves, truncated = solves + extra, truncated or tr2
+    sol, heater0, warnings = dm_repair(prob, sol, inp.settings.dm_margin, deadline, priced)
     bumped = False
     if inp.settings.robust_check:
-        sol, bumped = robustness_bump(prob, sol)
+        sol, bumped = robustness_bump(prob, sol, priced)
+    caps_info: dict[str, float | None] = {}
+    caps = None
+    if inp.heater is not None and inp.heater.plan_caps:  # v0.4.2: the heater's max power under the threshold
+        caps, sim, caps_info = heater.plan_caps(prob, sol.sim, lambda c: _sim_caps(prob, sol, c))
+        prob = replace(prob, heater_cap=caps)
+        sol = DpSolution(offsets=sol.offsets, caps=sol.caps, sim=sim)
     truncated = truncated or time.monotonic() > deadline
     base_sim = neutral_hold(prob)
+    sat = heater.saturated(prob, sol.sim)
     if prob.quiet_lifted[0] and sol.offsets[0] > prob.base[0]:
         marker = Reason.FLOOR_PROTECT
     elif bumped:
         marker = Reason.ROBUSTNESS_BUMP
     elif heater0:
         marker = Reason.HEATER_AVOID
+    elif priced and _heater_cheap_now(prob, sol):
+        marker = Reason.HEATER_CHEAP
+    elif priced and bool(sat[prob.slots_of(0)].any()) and sol.offsets[0] <= prob.base[0]:
+        marker = Reason.SATURATED
     elif _tariff_binding(prob, sol):
         marker = Reason.TARIFF_CAP
     else:
@@ -350,7 +404,85 @@ def _mpc(inp: PlanInputs, t0: float) -> PlanResult:
         lower = lower_plan(prob, ls, sp_blocks, ls.preview_sim or sol.sim)
     else:
         lower = hold_plan(inp, joint=False)
-    return _result(prob, sol, base_sim, marker, solves, truncated, warnings, t0, lower)
+    hp = _heater_plan(prob, sol, caps, caps_info, marker == Reason.HEATER_CHEAP)
+    return _result(prob, sol, base_sim, marker, solves, truncated, warnings, t0, lower, hp, sat)
+
+
+def _sim_caps(prob: DpProblem, sol: DpSolution, caps: np.ndarray) -> SimCost:
+    return simulate_policy(replace(prob, heater_cap=caps), sol.offsets, sol.caps)
+
+
+def _heater_fixed_point(prob: DpProblem, sol: DpSolution, offsets, deadline: float
+                        ) -> tuple[DpSolution, int, bool]:  # fmt: skip
+    """Re-solve with ρ and λ from the last candidate's exact simulation (HEATER_PASSES times at most, while
+    the deadline allows); keep the candidate the exact simulation prices lowest."""
+    best, cur, solves, truncated = sol, sol, 0, False
+    for _ in range(heater.HEATER_PASSES):
+        if time.monotonic() > deadline - 0.05 * prob.inp.deadline_s:
+            truncated = True
+            break
+        cand, s, tr = offsets(heater.refit(prob, cur.sim))
+        solves += s
+        truncated = truncated or tr
+        cand = DpSolution(
+            offsets=cand.offsets, caps=cand.caps, sim=simulate_policy(prob, cand.offsets, cand.caps)
+        )
+        if cand.cost < best.cost - 1e-9:
+            best = cand
+        if np.array_equal(cand.offsets, cur.offsets):
+            break
+        cur = cand
+    return best, solves, truncated
+
+
+def _heater_cheap_now(prob: DpProblem, sol: DpSolution) -> bool:
+    """The plan runs the heater in block 0 on purpose: the block is at or below the median price of the
+    next 24 h (in a dear block the heater is never 'cheap', it is what is left)."""
+    sl = prob.slots_of(0)
+    sel = slice(sl.start, sl.stop)
+    if float(np.max(sol.sim.trace.heater_kw[sel])) <= heater.HEATER_ON_KW:
+        return False
+    day = prob.drv.start < prob.inp.now + DAY_H * 3600
+    return float(prob.price[sel].mean()) <= float(np.median(prob.price[day])) + 1e-9
+
+
+def _heater_plan(prob: DpProblem, sol: DpSolution, caps: np.ndarray | None, info: dict[str, float | None],
+                 cheap_now: bool) -> HeaterPlan | None:  # fmt: skip
+    """The heater's part of the plan (None without DM data and without the heater output)."""
+    inp = prob.inp
+    if not heater.priced(inp) and inp.heater is None:
+        return None
+    tr, h = sol.sim.trace, prob.drv.h
+    day = prob.drv.start < inp.now + DAY_H * 3600
+    e = np.asarray(tr.heater_kw) * h
+    p_day = prob.price[day]
+    lo, hi = (np.percentile(p_day, 100 / 3), np.percentile(p_day, 200 / 3)) if day.any() else (0.0, 0.0)
+    band = np.where(prob.price <= lo, 0, np.where(prob.price <= hi, 1, 2))
+    by_band = tuple(float(e[day & (band == b)].sum()) for b in range(3))
+    cap_now, cap_reason, runs = None, None, ()
+    h_in = inp.heater
+    if h_in is not None:
+        cur = caps if caps is not None else np.full(prob.n, thermal_cap_now(inp))
+        cap_now = float(cur[0])
+        if caps is None:
+            cap_reason = None
+        elif cap_now < h_in.nominal_kw - 1e-6:
+            cap_reason = Reason.HEATER_CAP_PEAK
+        else:
+            cap_reason = Reason.HEATER_CAP_RELEASE
+        out, start = [], 0
+        for j in range(1, prob.n + 1):
+            if j == prob.n or abs(cur[j] - cur[start]) > 1e-6:
+                out.append((int(max(prob.drv.start[start], inp.now)), int(prob.drv.start[j - 1]) + SLOT_S,
+                            float(cur[start])))  # fmt: skip
+                start = j
+        runs = tuple(out)
+    return HeaterPlan(
+        kwh_24h=float(e[day].sum()), cost_24h=float((e * prob.price)[day].sum()), kwh_by_band=by_band,
+        planned_now=cheap_now, cap_now=cap_now, cap_reason=cap_reason, caps=runs,
+        peak_kw=info.get("peak"), peak_uncapped_kw=info.get("peak_uncapped"),
+        threshold_kw=h_in.threshold_kw if h_in is not None else None,
+    )  # fmt: skip
 
 
 def _tariff_binding(prob: DpProblem, sol: DpSolution) -> bool:
@@ -366,8 +498,8 @@ def _tariff_binding(prob: DpProblem, sol: DpSolution) -> bool:
 
 
 def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason | None, solves: int,
-            truncated: bool, warnings: tuple[str, ...], t0: float, lower: LowerPlan | None = None
-            ) -> PlanResult:  # fmt: skip
+            truncated: bool, warnings: tuple[str, ...], t0: float, lower: LowerPlan | None = None,
+            hp: HeaterPlan | None = None, sat: np.ndarray | None = None) -> PlanResult:  # fmt: skip
     inp, sim = prob.inp, sol.sim
     tr, h = sim.trace, prob.drv.h
     starts = prob.drv.start
@@ -388,7 +520,7 @@ def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason 
                 price_estimated=bool(prob.price_est[sel].any()), cost=float(sim.slot_money[sel].sum()),
                 target=float(prob.target[sel].mean()), lower=float(prob.lower[sel].mean()),
                 quiet=bool(prob.quiet[sel].any()), hw=bool((prob.hw[sel] >= 0.999).any()),
-                reason=Reason.HOLD_TARGET, **low,
+                reason=Reason.HOLD_TARGET, **low, **_heater_block(prob, sol, sel, sat),
             )
         )  # fmt: skip
     prices = np.array([b.price for b in blocks])
@@ -421,11 +553,26 @@ def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason 
         degree_hours_below=float((np.maximum(0.0, prob.lower - tr.T) * h).sum()),
         heater_kwh=float((tr.heater_kw * h).sum()), min_dm=None if tr.dm is None else float(tr.dm.min()),
         caps=dict(sol.caps), solves=solves, solve_ms=(time.monotonic() - t0) * 1000.0, truncated=truncated,
-        warnings=warnings, lower=lower,
+        warnings=warnings, lower=lower, heater=hp,
     )  # fmt: skip
     reason, text, values = explain(result, inp)
     blocks[0] = replace(blocks[0], reason=reason)
     return replace(result, blocks=tuple(blocks), reason=reason, explanation=text, explain_vars=values)
+
+
+def _heater_block(prob: DpProblem, sol: DpSolution, sel: slice, sat: np.ndarray | None) -> dict:
+    """v0.4.2 block fields: heater cap, saturation and heater cost (only when they carry information)."""
+    out: dict = {}
+    tr = sol.sim.trace
+    cost = float((np.asarray(tr.heater_kw[sel]) * prob.drv.h[sel] * prob.price[sel]).sum())
+    if cost:
+        out["heater_cost"] = cost
+    if sat is not None and bool(sat[sel].any()):
+        out["saturated"] = True
+    if prob.inp.heater is not None:
+        cap = prob.heater_cap[sel.start] if prob.heater_cap is not None else thermal_cap_now(prob.inp)
+        out["heater_cap"] = float(cap)
+    return out
 
 
 # --- degraded results -------------------------------------------------------------------------------------

@@ -1097,7 +1097,13 @@
           "hold_low_target": "Holding the downstairs target",
           "low_floor_protect": "Protecting the downstairs minimum",
           "low_adjacent": "Downstairs not learned yet (adjacent zone)",
-          "low_shift": "Shifting the floor heating in time"
+          "low_shift": "Shifting the floor heating in time",
+          "heater_cheap": "Heater on purpose (cheap)",
+          "saturated": "Compressor at capacity",
+          "heater_cap_peak": "Heater power limited (peak)",
+          "heater_cap_release": "Heater power at nominal",
+          "heater_cap_emergency": "Heater released (minimum temperature)",
+          "heater_cap_reactive": "Heater cut (interval peak)"
         }
       },
       "requested_offset": {

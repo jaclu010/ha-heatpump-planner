@@ -12,7 +12,9 @@ import numpy as np
 from .defaults import RHO_FAR, RHO_SPAN
 from .types import DmParams, ElecParams
 
-DM_PER_HEATER_STEP = 100.0  # one more heater step per 100 DM below heater_start
+DM_PER_HEATER_STEP = (
+    100.0  # default: one more heater step per 100 DM below heater_start (DmParams.dm_per_step)
+)
 _EPS = 1e-9
 
 
@@ -83,13 +85,15 @@ def dm_step(
 
 
 def heater_kw(
-    dm: float | np.ndarray, heater_on: bool | np.ndarray, p: DmParams
+    dm: float | np.ndarray, heater_on: bool | np.ndarray, p: DmParams, cap_kw: float | np.ndarray = math.inf
 ) -> tuple[float, bool] | tuple[np.ndarray, np.ndarray]:
-    """(heater kW, on) after the hysteresis rule; at least one step while on."""
+    """(heater kW, on) after the hysteresis rule; at least one step while on, at most `cap_kw` (v0.4.2: the
+    heater's max-power setting; a cap below one step keeps the heater off)."""
     dm_a = np.asarray(dm, dtype=float)
     on = np.where(heater_on, dm_a < p.heater_start + p.heater_hyst, dm_a <= p.heater_start)
-    steps = np.clip(1 + np.floor((p.heater_start - dm_a) / DM_PER_HEATER_STEP), 1, p.heater_steps)
-    kw = np.where(on, p.heater_step_kw * steps, 0.0)
+    per_step = p.dm_per_step if p.dm_per_step > 0 else DM_PER_HEATER_STEP
+    steps = np.clip(1 + np.floor((p.heater_start - dm_a) / per_step), 1, p.heater_steps)
+    kw = np.where(on, np.minimum(p.heater_step_kw * steps, cap_kw), 0.0)
     if kw.ndim == 0:
         return float(kw), bool(on)
     return kw, on
