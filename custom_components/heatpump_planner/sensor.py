@@ -28,6 +28,7 @@ from .const import (
     CONF_RADIATION_SOURCE,
     CONF_WEATHER_SOURCE,
     SETTING_MAX_AUTHORITY,
+    heater_configured,
     lower_configured,
 )
 from .coordinator import PlannerCoordinator, PlannerState
@@ -275,6 +276,9 @@ def _econ_attrs(scope: str, history: bool = False) -> Getter:
             "gain_pct": _num(sm.get("gain_pct"), 1),
             "heater_kwh": _num(sm.get("heater_kwh"), 3),
             "heater_cost": _num(sm.get("heater_cost"), 2),
+            "heater_kwh_cheap": _num(sm.get("heater_kwh_cheap"), 3),
+            "heater_kwh_mid": _num(sm.get("heater_kwh_mid"), 3),
+            "heater_kwh_dear": _num(sm.get("heater_kwh_dear"), 3),
             "share_cheap_pct": _num(sh.get("cheap"), 1),
             "share_mid_pct": _num(sh.get("mid"), 1),
             "share_dear_pct": _num(sh.get("dear"), 1),
@@ -538,6 +542,57 @@ LOWER_SENSORS: tuple[PlannerSensorDescription, ...] = (
     ),
 )
 
+
+def _heater_cap_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    h = s.heater
+    last = h.get("last_write")
+    band = h.get("heater_kwh_by_band") or [None, None, None]
+    peak, free = h.get("peak_kw"), h.get("peak_uncapped_kw")
+    return {
+        "reason": h.get("reason"),
+        "mode": h.get("mode"),
+        "effective_mode": h.get("effective_mode"),
+        "guard_reason": h.get("guard_reason"),
+        "would_write": h.get("would_write"),
+        "current": h.get("current"),
+        "nominal": h.get("nominal"),
+        "threshold": _num(h.get("threshold"), 2),
+        "projected_kw": _num(h.get("projected_kw"), 2),
+        "last_write": [_iso(last[0]), last[1]] if last else None,
+        "hold_until": _iso(h.get("hold_until")),
+        "writes_24h": h.get("writes_24h"),
+        "peak_kw": _num(peak, 2),
+        "peak_uncapped_kw": _num(free, 2),
+        "peak_avoided_kw": _num(max(0.0, free - peak), 2) if peak is not None and free is not None else None,
+        "heater_kwh_24h": _num(h.get("heater_kwh_24h"), 2),
+        "heater_cost_24h": _num(h.get("heater_cost_24h"), 2),
+        "heater_kwh_cheap": _num(band[0], 2),
+        "heater_kwh_mid": _num(band[1], 2),
+        "heater_kwh_dear": _num(band[2], 2),
+        "planned_now": h.get("planned_now"),
+        "plan": [{"start": _iso(a), "end": _iso(b), "cap_kw": cap} for a, b, cap in h.get("plan") or []],
+    }
+
+
+CAP_REASONS = ["heater_cap_peak", "heater_cap_release", "heater_cap_emergency", "heater_cap_reactive"]
+HEATER_SENSORS: tuple[PlannerSensorDescription, ...] = (
+    PlannerSensorDescription(
+        key="heater_cap",
+        native_unit_of_measurement=UnitOfPower.KILO_WATT,
+        device_class=SensorDeviceClass.POWER,
+        suggested_display_precision=1,
+        value=lambda s, c: _num(s.heater.get("planned_cap"), 2),
+        attrs=_heater_cap_attrs,
+    ),
+    PlannerSensorDescription(
+        key="heater_cap_reason",
+        device_class=SensorDeviceClass.ENUM,
+        options=CAP_REASONS,
+        value=lambda s, c: s.heater.get("reason") if s.heater.get("reason") in CAP_REASONS else None,
+        attrs=lambda s, c: {"guard_reason": s.heater.get("guard_reason")},
+    ),
+)
+
 HOT_WATER_SENSOR = PlannerSensorDescription(
     key="next_hot_water_boost",
     device_class=SensorDeviceClass.TIMESTAMP,
@@ -582,6 +637,8 @@ async def async_setup_entry(
         entities.append(PlannerSensor(coordinator, HOT_WATER_PLAN_SENSOR))
     if lower_configured(rt.options):
         entities += [PlannerSensor(coordinator, desc) for desc in LOWER_SENSORS]
+    if heater_configured(rt.options):
+        entities += [PlannerSensor(coordinator, desc) for desc in HEATER_SENSORS]
     async_add_entities(entities)
 
 

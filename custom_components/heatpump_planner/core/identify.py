@@ -972,6 +972,7 @@ def fit_capacity(bins: TrainingBins, masks: dict[str, np.ndarray], prior: ElecPa
         med = np.array([_median(max_freq[recent & (hours == h)]) for h in range(24)])
         if np.isfinite(med).any() and np.nanmax(med) > 0:
             cf = np.where(np.isfinite(med), med / np.nanmax(med), 1.0)
+            prior = replace(prior, max_freq_ref=float(np.nanmax(med)))  # v0.4.2: the live max_freq scale
     elif np.isfinite(freq[recent]).any():
         run = recent & (np.nan_to_num(freq) > 0)
         if run.any():

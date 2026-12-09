@@ -165,7 +165,7 @@ def _initial_caps(prob: DpProblem, base_slots: np.ndarray) -> np.ndarray | None:
     tr = simulate(inp.t_in, _ref_plan(inp, prob.drv, base_slots), inp, prob.hw,
                   heater_cap=np.full(prob.n, h.nominal_kw))  # fmt: skip
     base = prob.tariff.base_kw if prob.tariff is not None else np.zeros(prob.n)
-    return heater.threshold_caps(prob, np.asarray(tr.p_el) - np.asarray(tr.heater_kw), base, h.threshold_kw)
+    return heater.threshold_caps(prob, np.asarray(tr.p_el) - np.asarray(tr.heater_kw), base)
 
 
 def _dm_ref(inp: PlanInputs, d: SlotDrivers, hw: np.ndarray, base_slots: np.ndarray) -> np.ndarray | None:

@@ -928,7 +928,8 @@
           "learning": "Learning",
           "safety": "Safety",
           "advanced": "Advanced",
-          "lower_zone": "Floor heating / lower zone"
+          "lower_zone": "Floor heating / lower zone",
+          "heater": "Electric heater"
         }
       },
       "price": {
@@ -1013,6 +1014,26 @@
           "sensor_4_weight": "The sensor's share in the mean. 1 = like the others, 0 = only used when no other sensor is fresh.",
           "sensor_4_stale_min": "Optional. Minutes without a report before the sensor is left out. Empty = the default rule (at least three report intervals and Indoor sensor stale after)."
         }
+      },
+      "heater": {
+        "title": "Electric heater",
+        "description": "How the pump's electric (immersion) heater steps up, and optionally its max-power setting as a second output: the planner then limits the heater's power so a heater run does not push the power-tariff peak above the threshold (the \"Power-peak threshold\" number; 0 = this month's peak). Writes are rationed, because the setting is stored in the pump's EEPROM on many models. Start in shadow: the \"Heater control\" select is shadow by default and live needs the planner live too. Leave the output empty to turn it off.",
+        "data": {
+          "heater_dm_per_step": "Degree minutes per heater step",
+          "heater_cap_entity": "Heater max-power output",
+          "heater_nominal_kw": "Nominal heater power",
+          "heater_step_kw": "Power step",
+          "heater_min_interval_min": "Minimum time between writes",
+          "heater_max_writes_day": "Writes per day"
+        },
+        "data_description": {
+          "heater_dm_per_step": "How many degree minutes below the heater start the pump adds the next heater step (on NIBE pumps the setting for the DM difference between additional steps; 100 by default).",
+          "heater_cap_entity": "A number entity in kW, e.g. the pump's max internal additional power setting.",
+          "heater_nominal_kw": "Restored when the planner leaves live, stops, or the indoor temperature falls below the minimum. Empty = the entity's maximum.",
+          "heater_step_kw": "The setting's resolution; a write needs at least one step of change.",
+          "heater_min_interval_min": "Except the reactive peak guard and the minimum-temperature release.",
+          "heater_max_writes_day": "At most this many writes in 24 hours (the reactive guard counts too)."
+        }
       }
     },
     "error": {
@@ -1035,7 +1056,9 @@
       "lower_sensor_required": "A setpoint output needs at least one lower-zone room sensor.",
       "lower_sp_range": "The setpoint range must hold at least one step.",
       "lower_count": "Choose at most 4 lower-zone room sensors (none turns the lower zone off).",
-      "lower_fallback_range": "The fallback setpoint must lie within the setpoint range."
+      "lower_fallback_range": "The fallback setpoint must lie within the setpoint range.",
+      "heater_entity_missing": "The heater output entity was not found.",
+      "heater_nominal_range": "The nominal power must not exceed the entity's maximum."
     }
   },
   "entity": {
@@ -1177,6 +1200,18 @@
       },
       "lower_temperature": {
         "name": "Estimated temperature downstairs"
+      },
+      "heater_cap": {
+        "name": "Heater: planned max power"
+      },
+      "heater_cap_reason": {
+        "name": "Heater: max-power reason",
+        "state": {
+          "heater_cap_peak": "Limited for the power peak",
+          "heater_cap_release": "Nominal power",
+          "heater_cap_emergency": "Released (minimum temperature)",
+          "heater_cap_reactive": "Cut (interval peak)"
+        }
       }
     },
     "binary_sensor": {
@@ -1209,6 +1244,14 @@
           "shadow": "Shadow",
           "live": "Live"
         }
+      },
+      "heater_control": {
+        "name": "Heater control",
+        "state": {
+          "off": "Off",
+          "shadow": "Shadow",
+          "live": "Live"
+        }
       }
     },
     "number": {
@@ -1232,6 +1275,9 @@
       },
       "lower_comfort_target": {
         "name": "Comfort target downstairs"
+      },
+      "heater_peak_threshold": {
+        "name": "Power-peak threshold"
       }
     },
     "switch": {

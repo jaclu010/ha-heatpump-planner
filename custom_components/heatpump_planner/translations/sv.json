@@ -928,7 +928,8 @@
           "learning": "Inlärning",
           "safety": "Säkerhet",
           "advanced": "Avancerat",
-          "lower_zone": "Golvvärme / undre zon"
+          "lower_zone": "Golvvärme / undre zon",
+          "heater": "Elpatron"
         }
       },
       "price": {
@@ -1013,6 +1014,26 @@
           "sensor_4_weight": "Givarens andel i medelvärdet. 1 = lika som de andra, 0 = används bara om ingen annan givare är aktuell.",
           "sensor_4_stale_min": "Valfritt. Minuter utan rapport innan givaren räknas bort. Tomt = standardregeln (minst tre rapportintervall och Inomhusgivare inaktuell efter)."
         }
+      },
+      "heater": {
+        "title": "Elpatron",
+        "description": "Hur pumpens elpatron stegar upp, och valfritt dess maxeffekt som en andra utgång: planeraren begränsar då elpatronens effekt så att en elpatronkörning inte driver effekttoppen över tröskeln (numret \"Effekttak\"; 0 = månadens topp hittills). Skrivningarna ransoneras eftersom inställningen ligger i pumpens EEPROM på många modeller. Börja i skuggläge: väljaren \"Elpatronstyrning\" är skugga som standard och live kräver att planeraren också är live. Lämna utgången tom för att stänga av den.",
+        "data": {
+          "heater_dm_per_step": "Gradminuter per elpatronsteg",
+          "heater_cap_entity": "Utgång för elpatronens maxeffekt",
+          "heater_nominal_kw": "Elpatronens nominella effekt",
+          "heater_step_kw": "Effektsteg",
+          "heater_min_interval_min": "Minsta tid mellan skrivningar",
+          "heater_max_writes_day": "Skrivningar per dygn"
+        },
+        "data_description": {
+          "heater_dm_per_step": "Hur många gradminuter under elpatronens start pumpen lägger till nästa steg (på NIBE-pumpar inställningen för DM-skillnad mellan tillsatssteg; 100 som standard).",
+          "heater_cap_entity": "En number-entitet i kW, t.ex. pumpens inställning för max intern tillsatseffekt.",
+          "heater_nominal_kw": "Återställs när planeraren lämnar live, stoppas eller när innetemperaturen faller under lägsta temperatur. Tom = entitetens maxvärde.",
+          "heater_step_kw": "Inställningens upplösning; en skrivning kräver minst ett stegs ändring.",
+          "heater_min_interval_min": "Utom det reaktiva effektskyddet och frisläppningen vid lägsta temperatur.",
+          "heater_max_writes_day": "Högst så många skrivningar på 24 timmar (det reaktiva skyddet räknas också)."
+        }
       }
     },
     "error": {
@@ -1035,7 +1056,9 @@
       "lower_sensor_required": "En börvärdesutgång kräver minst en rumsgivare i undre zonen.",
       "lower_sp_range": "Börvärdesintervallet måste rymma minst ett steg.",
       "lower_count": "Välj högst 4 rumsgivare i undre zonen (inga stänger av den undre zonen).",
-      "lower_fallback_range": "Reservbörvärdet måste ligga inom börvärdesintervallet."
+      "lower_fallback_range": "Reservbörvärdet måste ligga inom börvärdesintervallet.",
+      "heater_entity_missing": "Elpatronens utgång hittades inte.",
+      "heater_nominal_range": "Den nominella effekten får inte överstiga entitetens maxvärde."
     }
   },
   "entity": {
@@ -1177,6 +1200,18 @@
       },
       "lower_temperature": {
         "name": "Uppskattad temperatur nere"
+      },
+      "heater_cap": {
+        "name": "Elpatron: planerad maxeffekt"
+      },
+      "heater_cap_reason": {
+        "name": "Elpatron: orsak maxeffekt",
+        "state": {
+          "heater_cap_peak": "Begränsad för effekttoppen",
+          "heater_cap_release": "Nominell effekt",
+          "heater_cap_emergency": "Frisläppt (lägsta temperatur)",
+          "heater_cap_reactive": "Sänkt (intervalltopp)"
+        }
       }
     },
     "binary_sensor": {
@@ -1209,6 +1244,14 @@
           "shadow": "Skugga",
           "live": "Live"
         }
+      },
+      "heater_control": {
+        "name": "Elpatronstyrning",
+        "state": {
+          "off": "Av",
+          "shadow": "Skugga",
+          "live": "Live"
+        }
       }
     },
     "number": {
@@ -1232,6 +1275,9 @@
       },
       "lower_comfort_target": {
         "name": "Komfortmål nere"
+      },
+      "heater_peak_threshold": {
+        "name": "Effekttak"
       }
     },
     "switch": {

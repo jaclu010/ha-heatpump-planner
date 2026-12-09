@@ -102,5 +102,10 @@ async def async_get_config_entry_diagnostics(
                 "writer": rt.lower_writer.as_dict() if rt.lower_writer is not None else None,
                 "model": serialize.dump(rt.learner.model.lower) if rt.learner.model.lower else None,
             },
+            "heater": {  # v0.4.2 heater max-power output; empty report without one
+                "mode": str(coord.heater_mode),
+                "report": dict(coord.heater_report),
+                "writer": rt.heater_writer.as_dict() if rt.heater_writer is not None else None,
+            },
         }
     )

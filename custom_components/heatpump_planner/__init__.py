@@ -12,7 +12,15 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.typing import ConfigType
 
 from . import issues
-from .const import CONF_OUTPUT_ENTITY, DOMAIN, LOWER_ENTITY_KEYS, PLATFORMS, lower_configured
+from .const import (
+    CONF_OUTPUT_ENTITY,
+    DOMAIN,
+    HEATER_ENTITY_KEYS,
+    LOWER_ENTITY_KEYS,
+    PLATFORMS,
+    heater_configured,
+    lower_configured,
+)
 from .core.types import Mode
 from .runtime import HeatpumpPlannerConfigEntry, async_build_runtime
 from .services import async_setup_services
@@ -37,10 +45,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: HeatpumpPlannerConfigEnt
     except (KeyError, ValueError) as err:
         raise ConfigEntryError(f"Invalid planner configuration: {err}") from err
     entry.runtime_data = rt
-    if not lower_configured(rt.options):  # v0.4: the lower zone was removed: drop its entities
+    gone = set() if lower_configured(rt.options) else set(LOWER_ENTITY_KEYS)  # v0.4: lower zone removed
+    if not heater_configured(rt.options):  # v0.4.2: the heater output removed
+        gone |= HEATER_ENTITY_KEYS
+    if gone:
         reg = er.async_get(hass)
         for ent in er.async_entries_for_config_entry(reg, entry.entry_id):
-            if ent.unique_id.removeprefix(f"{entry.entry_id}_") in LOWER_ENTITY_KEYS:
+            if ent.unique_id.removeprefix(f"{entry.entry_id}_") in gone:
                 reg.async_remove(ent.entity_id)
     rt.async_start()
     rt.coordinator.async_set_updated_data(rt.coordinator.initial_state())

@@ -387,8 +387,9 @@ class OutputWriter:
 
     # --- heartbeat lease --------------------------------------------------------------------------------------
 
-    async def async_lease_beat(self, now: int) -> None:
-        """Publish the heartbeat lease; live mode with the lease enabled only."""
+    async def async_lease_beat(self, now: int, extra: Mapping[str, Any] | None = None) -> None:
+        """Publish the heartbeat lease; live mode with the lease enabled only. `extra` (v0.4.2) adds fields,
+        e.g. the heater's max power now and its nominal value to restore."""
         if self.mode != Mode.LIVE or not self._opt.get(CONF_LEASE_ENABLED):
             return
         if self._opt[CONF_LEASE_KIND] == "mqtt":
@@ -397,6 +398,7 @@ class OutputWriter:
                 "offset": self.current(),
                 "fallback": self._fallback,
                 "expires": now + d.LEASE_EXPIRES_S,
+                **(extra or {}),
             }
             await self._async_publish(payload)
             return

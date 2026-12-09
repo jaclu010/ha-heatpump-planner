@@ -205,9 +205,9 @@ class ElecParams:
     cap_factor: tuple[float, ...]  # 24 values by local hour (1.0 = reference capacity)
     p_hw: float  # kW while producing hot water
     cop_ref: float  # used for Ke = cop_ref*k_e (heat kW per K of u)
-    # v0.4.2: the max frequency (Hz) that cap_factor 1.0 stands for (the highest hourly median); NaN = unknown.
+    # v0.4.2: the max frequency (Hz) that cap_factor 1.0 stands for (the highest hourly median); 0 = unknown.
     # The live max frequency / this scales the capacity of the first hour (PlanInputs.max_freq_now).
-    max_freq_ref: float = math.nan
+    max_freq_ref: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,6 +471,9 @@ class HeaterInputs:
     current_kw: float | None  # the cap in force now (the entity's value); None = unknown (nominal)
     threshold_kw: float  # interval-average property power the heater must not push above
     plan_caps: bool = False
+    # per slot (from the current one): the threshold there, e.g. this month's peak of the slot's tariff group
+    # when no threshold is set; slots beyond use `threshold_kw`
+    thresholds: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

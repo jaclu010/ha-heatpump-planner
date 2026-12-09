@@ -71,6 +71,36 @@ SCENARIOS: dict[str, Scenario] = {
             internal=0.35,
         ),
     ),
+    # v0.4.2: as S30 with an "Effekttak" (power-peak threshold) of 2.0 kW set below this month's peak, so the
+    # heater's max power is what keeps the night's hourly means under it
+    "S32": Scenario(
+        "S32_heater_cap",
+        days=2,
+        start=(2026, 12, 7),
+        weather=gen.FIELD_COLD,
+        price=gen.FIELD_DEC,
+        model="matched",
+        authority=3,
+        target=20.5,
+        comfort_min_below=1.7,
+        model_heater_start=-850.0,
+        peak_free_kw=6.4,
+        heater_cap=True,
+        heater_cap_threshold_kw=2.0,
+        start_dm=-390.0,
+        truth=TruthParams(
+            cap_kw=2.9,
+            night_factor=0.78,
+            night_hours=(22, 6),
+            dip_hours=(0, 2),
+            dip_factor=0.55,
+            heater_start=-1060.0,
+            heater_dm_per_step=50.0,
+            heater_steps=13,
+            heater_step_kw=0.5,
+            internal=0.35,
+        ),
+    ),
     # v0.4.2 regression: mild, no saturation, no heater
     "S31": Scenario(
         "S31_mild_volatile", days=2, weather=gen.MILD, price=gen.VOLATILE, model="matched", authority=3

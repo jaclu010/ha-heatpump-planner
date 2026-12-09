@@ -110,11 +110,24 @@ def snap_cap(value: float, h: HeaterInputs) -> float:
     return float(ok.max()) if len(ok) else float(grid.min())
 
 
-def threshold_caps(prob: DpProblem, p_other: np.ndarray, base_kw: np.ndarray, threshold: float) -> np.ndarray:
-    """(n,) cap per slot: what keeps each tariff interval's mean power (base + pump without heater + heater at
-    the cap) at or below `threshold`; one cap for the whole interval."""
+def slot_thresholds(prob: DpProblem) -> np.ndarray:
+    """(n,) the power threshold per slot: `thresholds` where given, else `threshold_kw`."""
     h = prob.inp.heater
     assert h is not None
+    out = np.full(prob.n, float(h.threshold_kw))
+    k = min(prob.n, len(h.thresholds))
+    if k:
+        out[:k] = np.asarray(h.thresholds[:k], dtype=float)
+    return np.where(np.isfinite(out), out, math.inf)
+
+
+def threshold_caps(prob: DpProblem, p_other: np.ndarray, base_kw: np.ndarray, threshold: float | None = None
+                   ) -> np.ndarray:  # fmt: skip
+    """(n,) cap per slot: what keeps each tariff interval's mean power (base + pump without heater + heater at
+    the cap) at or below its threshold (`threshold`, else the per-slot thresholds); one cap per interval."""
+    h = prob.inp.heater
+    assert h is not None
+    thr = np.full(prob.n, threshold) if threshold is not None else slot_thresholds(prob)
     d = prob.drv
     interval_s = prob.inp.tariff.interval_s if prob.inp.tariff is not None else HOUR_S
     ids = d.start // interval_s
@@ -122,7 +135,7 @@ def threshold_caps(prob: DpProblem, p_other: np.ndarray, base_kw: np.ndarray, th
     for iv in np.unique(ids):
         sel = ids == iv
         hs = d.h[sel]
-        room = threshold - float(((base_kw[sel] + p_other[sel]) * hs).sum() / hs.sum())
+        room = float(thr[sel][0]) - float(((base_kw[sel] + p_other[sel]) * hs).sum() / hs.sum())
         out[sel] = snap_cap(room, h) if room < h.nominal_kw else h.nominal_kw
     return out
 
@@ -130,46 +143,86 @@ def threshold_caps(prob: DpProblem, p_other: np.ndarray, base_kw: np.ndarray, th
 def plan_caps(prob: DpProblem, sim: SimCost, simulate) -> tuple[np.ndarray, SimCost, dict[str, float | None]]:
     """The heater's max power per slot for the offset plan `sim`, and the plan re-simulated with it.
 
-    The candidate under the threshold is compared with the heater at its nominal power (and with each
-    interval released on its own where the threshold clips the heater): the higher cap is kept only where
-    the exact simulation prices it lower, its tariff charge on a new peak included. `simulate(caps)` returns
-    the SimCost of the same offsets with those caps."""
+    Only intervals where the heater at its nominal power would push the interval mean over the threshold
+    are capped; elsewhere the value in force is kept when the planned heater fits under it (no write for
+    nothing: the setting is EEPROM-backed), else nominal. The capped candidate is compared with the heater
+    at its nominal power and with each capped interval released on its own: a higher cap is kept only where
+    the exact simulation prices it lower, its peak charge included (a hand-set threshold below this month's
+    peak is charged at the tariff rate from the threshold up; without a tariff it is a hard limit).
+    `simulate(caps)` returns the SimCost of the same offsets with those caps."""
     h = prob.inp.heater
     assert h is not None
-    tr = sim.trace
     base = prob.tariff.base_kw if prob.tariff is not None else np.zeros(prob.n)
-    p_other = np.asarray(tr.p_el) - np.asarray(tr.heater_kw)
-    capped = threshold_caps(prob, p_other, base, h.threshold_kw)
     nominal = np.full(prob.n, h.nominal_kw)
-    best_caps, best = capped, simulate(capped)
-    info: dict[str, float | None] = {}
-    if np.allclose(capped, nominal):
-        info["peak"] = _peak(prob, best, base)
-        info["peak_uncapped"] = info["peak"]
-        return best_caps, best, info
     free = simulate(nominal)
-    if free.total < best.total:
-        best_caps, best = nominal, free
-    # release single intervals where the cap clips a planned heater run
+    p_other = np.asarray(free.trace.p_el) - np.asarray(free.trace.heater_kw)
+    capped = threshold_caps(prob, p_other, base)
+    thr = slot_thresholds(prob)
     interval_s = prob.inp.tariff.interval_s if prob.inp.tariff is not None else HOUR_S
     ids = prob.drv.start // interval_s
-    clipped = [
-        iv
-        for iv in np.unique(ids)
-        if (capped[ids == iv] < nominal[ids == iv]).any()
-        and float(np.max(np.asarray(free.trace.heater_kw)[ids == iv])) > float(capped[ids == iv][0]) + 1e-6
-    ]
-    for iv in clipped[:6]:
+    d = prob.drv
+    keep = h.current_kw if h.current_kw is not None and math.isfinite(h.current_kw) else h.nominal_kw
+    step = h.step_kw if h.step_kw > 0 else 0.5
+    binding = []
+    for iv in np.unique(ids):
+        sel = ids == iv
+        hs = d.h[sel]
+        load = float(((base[sel] + np.asarray(free.trace.p_el)[sel]) * hs).sum() / hs.sum())
+        if load > float(thr[sel][0]) + 1e-6 and float(np.max(np.asarray(free.trace.heater_kw)[sel])) > 0:
+            binding.append(iv)
+            continue
+        need = float(np.max(np.asarray(free.trace.heater_kw)[sel]))
+        limited = math.isfinite(float(thr[sel][0]))  # no threshold at all: back to nominal
+        capped[sel] = keep if limited and keep >= need + step - 1e-6 else h.nominal_kw
+    best_caps, best = capped, (free if np.allclose(capped, nominal) else simulate(capped))
+    info: dict[str, float | None] = {"peak_uncapped": _peak(prob, free, base)}
+
+    def score(s: SimCost) -> float:
+        return s.total + _over_threshold(prob, s, base)
+
+    best_score = score(best)
+    if binding and score(free) < best_score:
+        best_caps, best, best_score = nominal, free, score(free)
+    for iv in binding[:6]:
         trial = best_caps.copy()
         trial[ids == iv] = h.nominal_kw
         if np.array_equal(trial, best_caps):
             continue
         cand = simulate(trial)
-        if cand.total < best.total - 1e-9:
-            best_caps, best = trial, cand
+        if score(cand) < best_score - 1e-9:
+            best_caps, best, best_score = trial, cand, score(cand)
     info["peak"] = _peak(prob, best, base)
-    info["peak_uncapped"] = _peak(prob, free, base)
     return best_caps, best, info
+
+
+OVER_THRESHOLD_NO_TARIFF = 1e6  # without a power tariff a threshold set by hand is a hard limit
+
+
+def _over_threshold(prob: DpProblem, sim: SimCost, base: np.ndarray) -> float:
+    """The charge for a peak above the threshold that the plan's own tariff charge does not price: the part
+    between the threshold and this month's free level, at the tariff rate (a threshold at or above the free
+    level adds nothing: the tariff prices it). Without a tariff a threshold is a hard limit."""
+    thr = slot_thresholds(prob)
+    d = prob.drv
+    interval_s = prob.inp.tariff.interval_s if prob.inp.tariff is not None else HOUR_S
+    ids = d.start // interval_s
+    p = (np.asarray(base) + np.asarray(sim.trace.p_el)) * d.h
+    t = prob.tariff
+    worst = 0.0
+    for iv in np.unique(ids):
+        sel = ids == iv
+        load = float(p[sel].sum() / d.h[sel].sum())
+        lim = float(thr[sel][0])
+        if not math.isfinite(lim) or load <= lim:
+            continue
+        if t is None or int(t.group[np.flatnonzero(sel)[0]]) < 0:
+            worst = max(worst, OVER_THRESHOLD_NO_TARIFF * prob.p_ref * (load - lim))
+            continue
+        g = int(t.group[np.flatnonzero(sel)[0]])
+        free = float(t.free[g] / t.weight[g]) if t.weight[g] > 0 else lim
+        over = max(0.0, min(load, max(free, lim)) - lim)
+        worst = max(worst, float(t.rate[g] * t.weight[g] * over / t.top_n[g]))
+    return worst
 
 
 def _peak(prob: DpProblem, sim: SimCost, base: np.ndarray) -> float | None:

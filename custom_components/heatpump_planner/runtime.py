@@ -12,10 +12,12 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 
 from .const import (
     CONF_FALLBACK_SOURCE,
+    CONF_HEATER_CAP_ENTITY,
     CONF_INDOOR_ENTITIES,
     CONF_LOWER_SETPOINT_ENTITIES,
     CONF_OUTPUT_ENTITY,
     SETTING_HW_BOOST_ENABLED,
+    heater_configured,
     lower_configured,
 )
 from .coordinator import PlannerCoordinator
@@ -26,6 +28,7 @@ from .core.estimator import IndoorEstimator
 from .core.timegrid import zone
 from .core.types import HOUR_S, CurveParams, EstimatorState, Health, WeatherSeries
 from .core.weather_parse import merge
+from .heater_writer import HeaterCapWriter
 from .history import HistoryLoader
 from .hotwater_ha import HotWaterExecutor
 from .inputs import InputReader
@@ -68,6 +71,7 @@ class PlannerRuntime:
     weather_backfill: WeatherSeries | None = None
     writer: OutputWriter = field(init=False)
     lower_writer: LowerSetpointWriter | None = None  # v0.4: floor-heating setpoint output
+    heater_writer: HeaterCapWriter | None = None  # v0.4.2: the heater's max-power output
     hw: HotWaterExecutor = field(init=False)
     sampler: InputSampler = field(init=False)
     learner: Learner = field(init=False)
@@ -85,6 +89,8 @@ class PlannerRuntime:
         """Start listeners and timers; no network or recorder access."""
         if self.lower_writer is not None:
             self._unsubs.append(self.lower_writer.async_start())
+        if self.heater_writer is not None:
+            self._unsubs.append(self.heater_writer.async_start())
         self._unsubs += [
             self.writer.async_start(),
             self.hw.async_start(),
@@ -235,6 +241,12 @@ async def async_build_runtime(hass: HomeAssistant, entry: ConfigEntry) -> Planne
             on_external=lambda: rt.coordinator.request_replan("lower_external"),
         )  # fmt: skip
         rt.lower_writer.restore((stored.get("lower") or {}).get("writer") or {})
+    if heater_configured(options):
+        rt.heater_writer = HeaterCapWriter(
+            hass, str(options[CONF_HEATER_CAP_ENTITY]), options, save,
+            on_external=lambda: rt.coordinator.request_replan("heater_external"),
+        )  # fmt: skip
+        rt.heater_writer.restore((stored.get("heater") or {}).get("writer") or {})
     rt.hw = HotWaterExecutor(hass, entry.entry_id, options, save)
     rt.hw.restore(stored.get("hw") or {})
     rt.sampler = InputSampler(
@@ -249,6 +261,8 @@ async def async_build_runtime(hass: HomeAssistant, entry: ConfigEntry) -> Planne
     rt.writer.mode = rt.coordinator.mode
     if rt.lower_writer is not None:
         rt.lower_writer.mode = effective_mode(rt.coordinator.lower_mode, rt.coordinator.mode)
+    if rt.heater_writer is not None:
+        rt.heater_writer.mode = effective_mode(rt.coordinator.heater_mode, rt.coordinator.mode)
     rt.hw.enabled = bool(rt.coordinator.settings.get(SETTING_HW_BOOST_ENABLED))
 
     now = now_ts()

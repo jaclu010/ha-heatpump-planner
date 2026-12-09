@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from homeassistant.components.number import NumberEntity, NumberEntityDescription, NumberMode
-from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfPower, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -11,10 +11,12 @@ from .const import (
     SETTING_COMFORT_MIN,
     SETTING_COMFORT_TARGET,
     SETTING_FLEXIBILITY,
+    SETTING_HEATER_THRESHOLD,
     SETTING_LOWER_TARGET,
     SETTING_MAX_AUTHORITY,
     SETTING_QUIET_FLOOR,
     SETTING_QUIET_SETBACK,
+    heater_configured,
     lower_configured,
 )
 from .coordinator import PlannerCoordinator
@@ -47,6 +49,11 @@ NUMBERS: tuple[NumberEntityDescription, ...] = (
 )  # fmt: skip
 INTEGER_KEYS = (SETTING_FLEXIBILITY, SETTING_MAX_AUTHORITY)
 LOWER_TARGET = _temp(SETTING_LOWER_TARGET, d.COMFORT_TARGET_RANGE)  # v0.4 "Komfortmål nere"
+# v0.4.2 "Effekttak": the interval-average power the heater must not push above; 0 = this month's peak
+HEATER_THRESHOLD = NumberEntityDescription(
+    key=SETTING_HEATER_THRESHOLD, native_min_value=0.0, native_max_value=d.HEATER_THRESHOLD_RANGE[1],
+    native_step=0.1, native_unit_of_measurement=UnitOfPower.KILO_WATT, mode=NumberMode.BOX,
+)  # fmt: skip
 
 
 async def async_setup_entry(
@@ -58,6 +65,8 @@ async def async_setup_entry(
     entities = [SettingNumber(coordinator, desc) for desc in NUMBERS]
     if lower_configured(coordinator.options):
         entities.append(SettingNumber(coordinator, LOWER_TARGET))
+    if heater_configured(coordinator.options):
+        entities.append(SettingNumber(coordinator, HEATER_THRESHOLD))
     async_add_entities(entities)
 
 
@@ -71,6 +80,8 @@ class SettingNumber(PlannerEntity, NumberEntity):
     @property
     def native_value(self) -> float | None:
         value = self.coordinator.settings.get(self.entity_description.key)
+        if value is None and self.entity_description.key == SETTING_HEATER_THRESHOLD:
+            return 0.0  # unset: this month's peak
         return None if value is None else float(value)
 
     async def async_set_native_value(self, value: float) -> None:

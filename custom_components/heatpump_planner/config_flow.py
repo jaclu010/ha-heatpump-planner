@@ -51,7 +51,8 @@ from .storage import PlannerStore
 PRICE_STEPS = ("price_nordpool", "price_ha_nordpool", "price_entity")
 WEATHER_STEPS = ("weather_open_meteo", "weather_entity")
 OPTIONS_MENU = ("outputs", "sensors", "indoor_sensors", "heat_pump", "price", "price_model", "price_fallback", "weather",
-                "comfort_advanced", "power_tariff", "hot_water", "lower_zone", "learning", "safety", "advanced")  # fmt: skip
+                "comfort_advanced", "power_tariff", "hot_water", "lower_zone", "heater", "learning", "safety",
+                "advanced")  # fmt: skip
 
 
 class _SourceSteps:
@@ -459,6 +460,11 @@ class HeatpumpPlannerOptionsFlow(_SourceSteps, OptionsFlowWithReload):
         """v0.4 floor heating / lower zone: sensors, loop states and the setpoint output."""
         return await self._simple("lower_zone", fs.lower_zone_schema(), user_input,
                                   lambda o: fs.validate_lower_zone(self.hass, o))  # fmt: skip
+
+    async def async_step_heater(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """v0.4.2 electric heater: DM per step and the optional max-power output."""
+        return await self._simple("heater", fs.heater_schema(), user_input,
+                                  lambda o: fs.validate_heater(self.hass, o))  # fmt: skip
 
     async def async_step_lower_sensors(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Per lower-zone sensor: comfort offset, zone weight and an optional stale override."""

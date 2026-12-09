@@ -64,6 +64,7 @@ def summarize(d: date, records: Mapping[int, tuple[float | None, float | None]],
     thirds = third_of(prices, slots)
     kwh = heater = cost = heater_cost = priced = unpriced = 0.0
     third_kwh = [0.0, 0.0, 0.0]
+    third_heater = [0.0, 0.0, 0.0]  # v0.4.2: heater kWh by the same price thirds
     plan_kwh = plan_cost = real_kwh = real_cost = 0.0
     known = heater_missing = 0
     for s in elapsed:
@@ -84,6 +85,7 @@ def summarize(d: date, records: Mapping[int, tuple[float | None, float | None]],
         cost += e * p
         heater_cost += h * p
         third_kwh[thirds[s]] += e
+        third_heater[thirds[s]] += h
         if (pl := planned.get(s)) is not None:
             plan_kwh += pl
             plan_cost += pl * p
@@ -106,6 +108,7 @@ def summarize(d: date, records: Mapping[int, tuple[float | None, float | None]],
         "heater_missing_h": heater_missing * SLOT_S / HOUR_S,
         "hours": len(elapsed) * SLOT_S / HOUR_S,
         **{f"kwh_{name}": v for name, v in zip(_THIRDS, third_kwh, strict=True)},
+        **{f"heater_kwh_{name}": v for name, v in zip(_THIRDS, third_heater, strict=True)},
         "planned_kwh": plan_kwh,
         "planned_cost": plan_cost,
         "realized_kwh": real_kwh,
@@ -116,7 +119,7 @@ def summarize(d: date, records: Mapping[int, tuple[float | None, float | None]],
 
 _SUM_KEYS = ("kwh", "cost", "flat_cost", "heater_kwh", "heater_cost", "priced_kwh", "unpriced_kwh", "missing_h",
              "heater_missing_h", "hours", "kwh_cheap", "kwh_mid", "kwh_dear", "planned_kwh", "planned_cost", "realized_kwh",
-             "realized_cost")  # fmt: skip
+             "realized_cost", "heater_kwh_cheap", "heater_kwh_mid", "heater_kwh_dear")  # fmt: skip
 
 
 def aggregate(label: str, days: Iterable[Mapping[str, Any]]) -> dict[str, Any]:

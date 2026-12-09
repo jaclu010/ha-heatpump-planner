@@ -93,4 +93,4 @@ def test_config_steps_have_titles_and_menus() -> None:
                 assert section["name"] and section["data"]
     assert set(EN["config"]["step"]["price_source"]["menu_options"]) == {
         "price_nordpool", "price_ha_nordpool", "price_entity"}  # fmt: skip
-    assert len(EN["options"]["step"]["init"]["menu_options"]) == 15  # v0.4: lower_zone
+    assert len(EN["options"]["step"]["init"]["menu_options"]) == 16  # v0.4: lower_zone, v0.4.2: heater

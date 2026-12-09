@@ -211,6 +211,14 @@ CONF_LOWER_FALLBACK_SP: Final = "lower_fallback_sp"  # None = the lower comfort 
 CONF_LOWER_BAND_BELOW: Final = "lower_band_below"
 CONF_LOWER_BAND_ABOVE: Final = "lower_band_above"
 
+# --- Options: electric heater (v0.4.2) -----------------------------------------------------------------------
+CONF_HEATER_CAP_ENTITY: Final = "heater_cap_entity"  # number: the heater's max power (kW), e.g. NIBE 47212
+CONF_HEATER_NOMINAL_KW: Final = "heater_nominal_kw"  # the restore value; None = the entity's max
+CONF_HEATER_STEP_KW: Final = "heater_step_kw"
+CONF_HEATER_MIN_INTERVAL_MIN: Final = "heater_min_interval_min"
+CONF_HEATER_MAX_WRITES_DAY: Final = "heater_max_writes_day"
+CONF_HEATER_DM_PER_STEP: Final = "heater_dm_per_step"  # DM between heater steps (NIBE 47209)
+
 # --- Options: learning --------------------------------------------------------------------------------------
 CONF_TRAINING_SINCE: Final = "training_since"
 CONF_FIT_HOUR: Final = "fit_hour"
@@ -391,6 +399,11 @@ OPTION_DEFAULTS: Final[dict[str, Any]] = {
     CONF_LOWER_FALLBACK_SP: None,
     CONF_LOWER_BAND_BELOW: d.LOWER_BAND_BELOW,
     CONF_LOWER_BAND_ABOVE: d.LOWER_BAND_ABOVE,
+    CONF_HEATER_NOMINAL_KW: None,
+    CONF_HEATER_STEP_KW: d.HEATER_CAP_STEP_KW,
+    CONF_HEATER_MIN_INTERVAL_MIN: d.HEATER_CAP_MIN_INTERVAL_MIN,
+    CONF_HEATER_MAX_WRITES_DAY: d.HEATER_CAP_MAX_WRITES_DAY,
+    CONF_HEATER_DM_PER_STEP: d.HEATER_DM_PER_STEP,
     CONF_FIT_HOUR: _hms(d.FIT_TIME_MIN),
     CONF_PRIOR_TAU_H: d.PRIOR_TAU_H,
     CONF_LEASE_ENABLED: False,
@@ -428,6 +441,7 @@ SETTING_QUIET_END_WEEKEND: Final = "quiet_end_weekend"
 SETTING_HW_BOOST_ENABLED: Final = "hw_boost_enabled"
 SETTING_TARIFF_ACTIVE: Final = "tariff_active"
 SETTING_LOWER_TARGET: Final = "lower_comfort_target"  # v0.4; seeded from the (upper) comfort target
+SETTING_HEATER_THRESHOLD: Final = "heater_peak_threshold"  # v0.4.2 "Effekttak" (kW); None = this month's peak
 
 # Settings without an option seed; the others are seeded from the options above.
 SETTING_DEFAULTS: Final[dict[str, Any]] = {
@@ -439,11 +453,22 @@ SETTING_DEFAULTS: Final[dict[str, Any]] = {
 }
 DEFAULT_MODE: Final = Mode.SHADOW
 DEFAULT_LOWER_MODE: Final = Mode.SHADOW  # v0.4 floor-heating control (select), independent of the mode
+DEFAULT_HEATER_MODE: Final = Mode.SHADOW  # v0.4.2 heater control (select), independent of the mode
 
 
 LOWER_ENTITY_KEYS: Final = frozenset(
     {"lower_comfort_target", "lower_control", "lower_setpoint", "lower_temperature"}
 )
+
+
+HEATER_ENTITY_KEYS: Final = frozenset(
+    {"heater_control", "heater_peak_threshold", "heater_cap", "heater_cap_reason"}
+)
+
+
+def heater_configured(options: dict[str, Any] | Any) -> bool:
+    """v0.4.2: the heater max-power output is configured."""
+    return bool(options.get(CONF_HEATER_CAP_ENTITY))
 
 
 def lower_configured(options: dict[str, Any] | Any) -> bool:

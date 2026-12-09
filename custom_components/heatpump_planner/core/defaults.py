@@ -363,3 +363,10 @@ LOWER_VALID_RMSE_MAX = 0.5
 LOWER_VALID_SKILL_MIN = 0.05
 LOWER_HOLDOUT_DAYS = 2.0
 LOWER_HEAT_ERR_MAX = 0.15  # relative pump-heat error on the holdout
+
+# --- v0.4.2: the electric heater as a priced resource and its max-power output ------------------------------
+HEATER_DM_PER_STEP = 100.0  # DM between heater steps (NIBE 47209 default)
+HEATER_CAP_STEP_KW = 0.5  # heater max-power setting resolution (e.g. NIBE 47212)
+HEATER_CAP_MIN_INTERVAL_MIN = 15  # the setting is EEPROM-backed on many pumps: writes are rationed
+HEATER_CAP_MAX_WRITES_DAY = 12
+HEATER_THRESHOLD_RANGE = (1.0, 30.0)  # kW, the power-peak threshold entity

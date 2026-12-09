@@ -274,6 +274,21 @@ class TariffTracker:
             if math.isfinite(meter):
                 self.live_base = max(0.0, meter - (hp if math.isfinite(hp) else 0.0))
 
+    def interval_energy(self, now: int, meter_kw: float | None) -> tuple[int, float] | None:
+        """v0.4.2: (interval length s, property kWh so far) of the running tariff interval: the closed
+        quarter hours from the sampler's bins, the rest at the meter's power now. None without a power meter
+        (an energy meter has no "now")."""
+        if self.spec is None or meter_kw is None or not math.isfinite(meter_kw) or self._meter_is_energy():
+            return None
+        step = self.interval_s
+        start = align_down(now, step)
+        kwh = 0.0
+        for q in range(start, align_down(now, SLOT_S), SLOT_S):
+            v = self._bins.get(q, (math.nan, math.nan))[0]
+            kwh += (v if math.isfinite(v) else meter_kw) * SLOT_S / HOUR_S
+        kwh += meter_kw * (now - align_down(now, SLOT_S)) / HOUR_S
+        return step, kwh
+
     def process(self, now: int) -> bool:
         """Evaluate every interval that ended at least 5 min ago; True if a peak changed."""
         if self.spec is None or not self._bins:

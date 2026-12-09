@@ -91,6 +91,12 @@ from .const import (
     CONF_GRID_FEE_NIGHT,
     CONF_GRID_WINTER_FACTOR,
     CONF_GRID_WINTER_MONTHS,
+    CONF_HEATER_CAP_ENTITY,
+    CONF_HEATER_DM_PER_STEP,
+    CONF_HEATER_MAX_WRITES_DAY,
+    CONF_HEATER_MIN_INTERVAL_MIN,
+    CONF_HEATER_NOMINAL_KW,
+    CONF_HEATER_STEP_KW,
     CONF_HORIZON_H,
     CONF_HP_POWER_FOR_BASE,
     CONF_HW_ACTIVE_ENTITY,
@@ -987,6 +993,36 @@ def validate_lower_zone(hass: HomeAssistant, data: Mapping[str, Any]) -> dict[st
     fb = data.get(CONF_LOWER_FALLBACK_SP)
     if fb is not None and not lo <= float(fb) <= hi:
         return {CONF_LOWER_FALLBACK_SP: "lower_fallback_range"}
+    return {}
+
+
+def heater_schema() -> vol.Schema:
+    """v0.4.2 electric heater: its steps, and the optional max-power output with its write limits."""
+    return vol.Schema({
+        _opt(CONF_HEATER_DM_PER_STEP): _number(10, 500, 10),
+        vol.Optional(CONF_HEATER_CAP_ENTITY): _entity(["number", "input_number"]),
+        vol.Optional(CONF_HEATER_NOMINAL_KW): _number(0.5, 30, 0.5, "kW"),
+        _opt(CONF_HEATER_STEP_KW): _number(0.1, 3.0, 0.1, "kW"),
+        _opt(CONF_HEATER_MIN_INTERVAL_MIN): _number(5, 240, 5, "min"),
+        _opt(CONF_HEATER_MAX_WRITES_DAY): _number(1, 48, 1),
+    })  # fmt: skip
+
+
+def validate_heater(hass: HomeAssistant, data: Mapping[str, Any]) -> dict[str, str]:
+    """The output reports a numeric value; the nominal power (if set) lies within its range."""
+    eid = data.get(CONF_HEATER_CAP_ENTITY)
+    if not eid:
+        return {}
+    state = hass.states.get(str(eid))
+    if state is None:
+        return {CONF_HEATER_CAP_ENTITY: "heater_entity_missing"}
+    nominal = data.get(CONF_HEATER_NOMINAL_KW)
+    hi = state.attributes.get("max")
+    try:
+        if nominal is not None and hi is not None and float(nominal) > float(hi) + 1e-6:
+            return {CONF_HEATER_NOMINAL_KW: "heater_nominal_range"}
+    except (TypeError, ValueError):
+        pass
     return {}
 
 

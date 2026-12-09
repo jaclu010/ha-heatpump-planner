@@ -24,7 +24,12 @@ from homeassistant.const import (
     RESTART_EXIT_CODE,
 )
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
-from homeassistant.helpers.event import async_call_later, async_track_time_change, async_track_time_interval
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_time_change,
+    async_track_time_interval,
+)
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
@@ -43,6 +48,10 @@ from .const import (
     CONF_FINE_BLOCK_MIN,
     CONF_FINE_ZONE_H,
     CONF_GRID_FEE_ENTITY_INCLUDES_TAX,
+    CONF_HEATER_DM_PER_STEP,
+    CONF_HEATER_MAX_WRITES_DAY,
+    CONF_HEATER_MIN_INTERVAL_MIN,
+    CONF_HEATER_STEP_KW,
     CONF_HORIZON_H,
     CONF_HW_ACTIVE_ENTITY,
     CONF_HW_AVOID_TARIFF_DAY,
@@ -65,6 +74,7 @@ from .const import (
     CONF_INDOOR_STALE_H,
     CONF_LOWER_SETPOINT_ENTITIES,
     CONF_MAX_SUPPLY_C,
+    CONF_METER_ENTITY,
     CONF_MIN_WRITE_INTERVAL_MIN,
     CONF_MORNING_RAMP_H,
     CONF_NORDPOOL_CURRENCY,
@@ -78,12 +88,14 @@ from .const import (
     CONF_SWITCH_COST_PER_STEP_KWH,
     CONF_UP_PER_WRITE,
     CONF_USER_HOLD_MIN,
+    DEFAULT_HEATER_MODE,
     DEFAULT_LOWER_MODE,
     DOMAIN,
     OPTION_DEFAULTS,
     SETTING_COMFORT_MIN,
     SETTING_COMFORT_TARGET,
     SETTING_FLEXIBILITY,
+    SETTING_HEATER_THRESHOLD,
     SETTING_HW_BOOST_ENABLED,
     SETTING_LOWER_TARGET,
     SETTING_MAX_AUTHORITY,
@@ -105,6 +117,7 @@ from .core.curve import absolute, bias_now, supply
 from .core.economics import EconomicsLedger, shares
 from .core.estimator import StepDrivers
 from .core.guard import decide_write
+from .core.heater_cap import CapDecision, CapGuardInputs, decide_cap
 from .core.hotwater import HwSettings, plan_boosts
 from .core.hwmodel import (
     HwPattern,
@@ -141,6 +154,7 @@ from .core.types import (
     EstimatorState,
     GuardInputs,
     Health,
+    HeaterInputs,
     HwBlock,
     Mode,
     ModelFit,
@@ -237,8 +251,10 @@ class PlannerState:
     economics: dict[str, Any] = field(default_factory=dict)  # today / month / days / peaks (v0.3)
     hw_report: dict[str, Any] = field(default_factory=dict)  # hot-water pattern and pre-charge plan (v0.3)
     lower: dict[str, Any] = field(default_factory=dict)  # v0.4 lower zone report; empty without a lower zone
+    heater: dict[str, Any] = field(default_factory=dict)  # v0.4.2 heater plan / max-power report
 
 
+REACTIVE_EVERY_S = 60  # v0.4.2: the reactive heater guard runs at most this often on meter changes
 RESTART_CALL_WINDOW_S = 600  # a homeassistant.restart call this recent makes the stop a restart
 
 
@@ -329,6 +345,11 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self._refresh_task: asyncio.Task | None = None
         self._last_refresh: int | None = None
         self.timing: deque[float] = deque(maxlen=96)
+        heater_stored = stored.get("heater") or {}
+        self.heater_mode = Mode(heater_stored.get("mode") or DEFAULT_HEATER_MODE)  # v0.4.2 heater select
+        self.heater_report: dict[str, Any] = {}
+        self._heater_lock = asyncio.Lock()
+        self._reactive_last: int | None = None
         low = stored.get("lower") or {}
         self.lower_mode = Mode(low.get("mode") or DEFAULT_LOWER_MODE)  # v0.4 floor-heating select
         self.slab = SlabTracker.from_dict(low.get("slab"))
@@ -374,6 +395,9 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         ]
         for provider in rt.providers:
             self._unsubs.append(provider.add_listener(partial(self.request_replan, "provider")))
+        meter = self.options.get(CONF_METER_ENTITY)
+        if rt.heater_writer is not None and meter:  # v0.4.2 reactive in-interval peak guard
+            self._unsubs.append(async_track_state_change_event(self.hass, [meter], self._on_meter))
 
     @callback
     def async_stop(self) -> None:
@@ -428,6 +452,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         await self.rt.writer.async_stop_release(restart=self._restarting())
         if self.rt.lower_writer is not None:
             await self.rt.lower_writer.async_stop_release(self._lower_target(), self._restarting())
+        if self.rt.heater_writer is not None:
+            await self.rt.heater_writer.async_stop_release(self._restarting())
         await self.async_save_now()
 
     # --- public API -------------------------------------------------------------------------------------------
@@ -481,6 +507,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 self._live_since = now
             await self.rt.writer.async_set_mode(mode, now)
             await self._lower_set_effective()
+            await self._heater_set_effective()
             if old == Mode.LIVE:
                 await self.rt.hw.async_end_boost()
             self.rt.sampler.note("mode_live", now, 1.0 if mode == Mode.LIVE else 0.0)
@@ -500,6 +527,24 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             await self.async_save_now()
         self.async_update_listeners()
         self.request_replan("lower_mode")
+
+    async def async_set_heater_mode(self, mode: Mode) -> None:
+        """v0.4.2 heater select: leaving live releases the max power to nominal (if still ours)."""
+        async with self._lock:
+            if mode == self.heater_mode:
+                return
+            _LOGGER.info("Heater control %s -> %s", self.heater_mode, mode)
+            self.heater_mode = mode
+            await self._heater_set_effective()
+            await self.async_save_now()
+        self.async_update_listeners()
+        self.request_replan("heater_mode")
+
+    async def _heater_set_effective(self) -> None:
+        hw = self.rt.heater_writer
+        if hw is not None:
+            async with self._heater_lock:
+                await hw.async_set_mode(effective_mode(self.heater_mode, self.mode))
 
     def _lower_target(self) -> float:
         value = self.settings.get(SETTING_LOWER_TARGET)
@@ -557,6 +602,10 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "economics": self.econ.to_dict(),
             "last_plan": serialize.dump(self.last_plan) if self.last_plan else None,
             "records": serialize.dump(list(self.records)),
+            "heater": {
+                "mode": str(self.heater_mode),
+                "writer": rt.heater_writer.as_dict() if rt.heater_writer is not None else {},
+            },
             "lower": {
                 "mode": str(self.lower_mode),
                 "slab": self.slab.as_dict(),
@@ -587,6 +636,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             self._lower_inp = None
             if rt.lower_writer is not None:
                 rt.lower_writer.tick(now)
+            if rt.heater_writer is not None:
+                rt.heater_writer.tick(now)
             if self._lower_orphans:
                 await self._release_orphans()
             rt.hw.enabled = bool(self.settings.get(SETTING_HW_BOOST_ENABLED))
@@ -680,6 +731,12 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             except Exception as err:  # noqa: BLE001 - the lower zone never stops the tick
                 self._log_once("lower", f"Lower-zone step failed ({trigger}): {err!r}", exc=err)
                 warnings.append("lower_error")
+        if self.rt.heater_writer is not None and not self._stopped:
+            try:
+                await self._heater_step(now, snap, tier, inp, result)
+            except Exception as err:  # noqa: BLE001 - the heater output never stops the tick
+                self._log_once("heater", f"Heater max-power step failed ({trigger}): {err!r}", exc=err)
+                warnings.append("heater_error")
         try:
             await self._bookkeeping(now, snap, decision, inp, result, prices)
         except Exception as err:  # noqa: BLE001 - bookkeeping never stops the tick (or trips the watchdog)
@@ -704,7 +761,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         hw_event = await rt.hw.async_tick(now, self.hw_blocks, self.mode, snap)
         if hw_event in ("started", "ended"):
             self.request_replan(f"hw_{hw_event}")
-        await rt.writer.async_lease_beat(now)
+        await rt.writer.async_lease_beat(now, self._lease_extra())
         if rt.tariff.process(now):
             self.request_replan("peak")
         self._savings(now, inp, result, snap)
@@ -1044,7 +1101,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             peak_extra_kw=peak_extra_kw(self.hw_pattern, slot_starts, tz, natural) if tariff else (),
             lead_margin=lead_margins(n, self.fc_err.sigma, sim_rmse if math.isfinite(sim_rmse) else 0.0),
             p_ref=ref, prev_plan_offsets=prev, caps_hint=caps_hint or None, prev_plan_bases=prev_bases,
-            lower=lower,
+            lower=lower, max_freq_now=self._max_freq_share(snap, model),
+            heater=self._heater_inputs(snap, tariff, slot_starts),
         )  # fmt: skip
 
     def _planning_model(self) -> ModelFit:
@@ -1055,6 +1113,9 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         moves the base until the estimate matches the reports, instead of waiting for the next fit.
         """
         model = self.rt.learner.model
+        per_step = float(self.options.get(CONF_HEATER_DM_PER_STEP) or d.HEATER_DM_PER_STEP)
+        if per_step != model.dm.dm_per_step:  # v0.4.2: the pump's DM per heater step (an option)
+            model = replace(model, dm=replace(model.dm, dm_per_step=per_step))
         d_est = self.rt.estimator.state.d
         if not math.isfinite(d_est):
             return model
@@ -1319,6 +1380,191 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "health": str(self._snap.health().get("lower")) if self._snap is not None else None,
         }  # fmt: skip
 
+    # --- v0.4.2: the heater max-power output ---------------------------------------------------------------
+
+    @staticmethod
+    def _max_freq_share(snap: InputSnapshot, model: ModelFit) -> float | None:
+        """The live max frequency as a share of the learned reference (None without either)."""
+        ref = model.elec.max_freq_ref
+        value = snap.max_freq.value if snap.max_freq.health == Health.OK else None
+        if value is None or not math.isfinite(ref) or ref <= 0:
+            return None
+        return float(value) / ref
+
+    def _heater_threshold(self, tariff: TariffContext | None, slot_starts: list[int]) -> tuple[float, tuple]:
+        """(threshold kW, per-slot thresholds): the "Effekttak" setting, else this month's peak of each slot's
+        tariff group (its free level / weight); unlimited without either."""
+        value = self.settings.get(SETTING_HEATER_THRESHOLD)
+        if value is not None and float(value) > 0:  # 0 / unset: this month's peak
+            return float(value), ()
+        if tariff is None:
+            return math.inf, ()
+        per = []
+        for i in range(len(slot_starts)):
+            g = tariff.group_of_slot[i] if i < len(tariff.group_of_slot) else None
+            w = tariff.weight.get(g, 1.0) if g is not None else 1.0
+            per.append(tariff.free_cap[g] / w if g in tariff.free_cap and w > 0 else math.inf)
+        finite = [v for v in per if math.isfinite(v)]
+        return (min(finite) if finite else math.inf), tuple(per)
+
+    def _heater_inputs(self, snap: InputSnapshot, tariff: TariffContext | None, slot_starts: list[int]
+                       ) -> HeaterInputs | None:  # fmt: skip
+        hw = self.rt.heater_writer
+        if hw is None:
+            return None
+        nominal = hw.nominal()
+        if nominal is None:
+            return None
+        lo, _, step_attr = hw.entity_range()
+        step = float(self.options.get(CONF_HEATER_STEP_KW) or step_attr or d.HEATER_CAP_STEP_KW)
+        thr, per = self._heater_threshold(tariff, slot_starts)
+        mode = effective_mode(self.heater_mode, self.mode)
+        return HeaterInputs(
+            nominal_kw=nominal, step_kw=step, min_kw=max(0.0, lo or 0.0), current_kw=hw.current(),
+            threshold_kw=thr, plan_caps=mode == Mode.LIVE, thresholds=per,
+        )  # fmt: skip
+
+    @staticmethod
+    def _planned_cap(result: PlanResult | None, now: int) -> tuple[float | None, Reason | None]:
+        hp = result.heater if result is not None else None
+        if hp is None or hp.cap_now is None:
+            return None, None
+        cap = next((c for a, b, c in hp.caps if a <= now < b), hp.cap_now)
+        return cap, hp.cap_reason
+
+    def _heater_planned(
+        self, tier: ControlTier, result: PlanResult | None, block: PlannedBlock | None
+    ) -> bool:
+        """The active plan runs the heater on purpose now (MPC, block 0) and the max power allows it."""
+        if tier != ControlTier.MPC or result is None or result.heater is None or block is None:
+            return False
+        if not result.heater.planned_now or block is not result.blocks[0]:
+            return False
+        hw = self.rt.heater_writer
+        cur = hw.current() if hw is not None else None
+        return (
+            cur is None or cur >= float(self.options.get(CONF_HEATER_STEP_KW) or d.HEATER_CAP_STEP_KW) - 1e-6
+        )
+
+    def _cap_guard(self, now: int, snap: InputSnapshot, planned: float | None, reason: Reason | None,
+                   inp: PlanInputs | None) -> CapDecision | None:  # fmt: skip
+        hw = self.rt.heater_writer
+        if hw is None:
+            return None
+        nominal = hw.nominal()
+        if nominal is None:
+            return CapDecision(False, None, None, Reason.OUTPUT_UNAVAILABLE, False, False)
+        lo, _, step_attr = hw.entity_range()
+        mode = effective_mode(self.heater_mode, self.mode)
+        hw.mode = mode
+        t_in, sigma = (inp.t_in, inp.t_in_sigma) if inp is not None else self.rt.estimator.zone()
+        tariff = inp.tariff if inp is not None else None
+        thr, per = self._heater_threshold(tariff, [align_down(now)])
+        if per:
+            thr = per[0]
+        meter = snap.meter.value if snap.meter.health == Health.OK else None
+        iv = self.rt.tariff.interval_energy(now, meter) if math.isfinite(thr) else None
+        aux = snap.aux.value if snap.aux.health == Health.OK else None
+        g = CapGuardInputs(
+            now=now, mode=mode, planned=planned, current=hw.current(), nominal_kw=nominal,
+            step_kw=float(self.options.get(CONF_HEATER_STEP_KW) or step_attr or d.HEATER_CAP_STEP_KW),
+            min_kw=max(0.0, lo or 0.0),
+            min_interval_s=int(float(self.options.get(CONF_HEATER_MIN_INTERVAL_MIN)) * 60),
+            max_writes_day=int(self.options.get(CONF_HEATER_MAX_WRITES_DAY)),
+            writes_24h=len(hw.write_times(now)), last_write_ts=hw.last_write[0] if hw.last_write else None,
+            hold_until=hw.hold_until, ready_since=self._ready_since(),
+            t_in=t_in if t_in is not None and math.isfinite(t_in) else None, t_in_sigma=sigma,
+            floor=self._comfort_now(inp, now)[3], threshold_kw=thr if math.isfinite(thr) else None,
+            interval_s=iv[0] if iv else HOUR_S, interval_kwh=iv[1] if iv else None,
+            grid_kw=meter if iv else None, heater_kw=aux, plan_reason=reason,
+        )  # fmt: skip
+        return decide_cap(g)
+
+    async def _heater_step(self, now: int, snap: InputSnapshot, tier: ControlTier, inp: PlanInputs | None,
+                           result: PlanResult | None) -> None:  # fmt: skip
+        """Guard and write the heater's max power (live), and the report for the entities."""
+        planned, reason = self._planned_cap(result, now) if tier == ControlTier.MPC else (None, None)
+        if tier != ControlTier.MPC and self.rt.heater_writer is not None:
+            planned = self.rt.heater_writer.nominal()  # no plan: the pump's own nominal power
+            reason = Reason.HEATER_CAP_RELEASE
+        async with self._heater_lock:
+            dec = self._cap_guard(now, snap, planned, reason, inp)
+            written = await self._apply_cap(dec)
+        self._heater_report(now, result, planned, reason, dec, written)
+
+    async def _apply_cap(self, dec: CapDecision | None) -> float | None:
+        hw = self.rt.heater_writer
+        if hw is None or dec is None or not dec.write or dec.value is None or hw.mode != Mode.LIVE:
+            return None
+        return dec.value if await hw.async_write(dec.value, dec.reason) else None
+
+    def _heater_report(self, now: int, result: PlanResult | None, planned: float | None,
+                       reason: Reason | None, dec: CapDecision | None, written: float | None) -> None:  # fmt: skip
+        hw = self.rt.heater_writer
+        hp = result.heater if result is not None else None
+        self.heater_report = {
+            **self.heater_report,
+            "mode": str(self.heater_mode), "effective_mode": str(hw.mode) if hw is not None else None,
+            "planned_cap": planned, "reason": str(dec.reason if dec is not None and dec.reactive or (
+                dec is not None and dec.emergency) else reason) if (reason or dec) else None,
+            "guard_reason": str(dec.reason) if dec is not None else None,
+            "would_write": dec.value if dec is not None and hw is not None and hw.mode == Mode.SHADOW else None,
+            "written": written, "current": hw.current() if hw is not None else None,
+            "nominal": hw.nominal() if hw is not None else None,
+            "last_write": list(hw.last_write) if hw is not None and hw.last_write else None,
+            "writes_24h": len(hw.write_times(now)) if hw is not None else 0,
+            "hold_until": hw.hold_until if hw is not None else None,
+            "projected_kw": dec.projected_kw if dec is not None else None,
+            "threshold": hp.threshold_kw if hp is not None else None,
+            "plan": [[a, b, c] for a, b, c in hp.caps] if hp is not None else [],
+            "peak_kw": hp.peak_kw if hp is not None else None,
+            "peak_uncapped_kw": hp.peak_uncapped_kw if hp is not None else None,
+            "heater_kwh_24h": hp.kwh_24h if hp is not None else None,
+            "heater_cost_24h": hp.cost_24h if hp is not None else None,
+            "heater_kwh_by_band": list(hp.kwh_by_band) if hp is not None else None,
+            "planned_now": hp.planned_now if hp is not None else False,
+        }  # fmt: skip
+
+    def _lease_extra(self) -> dict[str, Any] | None:
+        """The heater's max power now and its nominal value, for the gateway's revert (v0.4.2)."""
+        hw = self.rt.heater_writer
+        if hw is None or hw.mode != Mode.LIVE:
+            return None
+        return {"heater_cap": hw.current(), "heater_fallback": hw.nominal()}
+
+    @callback
+    def _on_meter(self, _event: Event) -> None:
+        """Property meter changed: run the reactive in-interval guard (at most once a minute)."""
+        now = now_ts()
+        if self._stopped or (
+            self._reactive_last is not None and now - self._reactive_last < REACTIVE_EVERY_S
+        ):
+            return
+        self._reactive_last = now
+        self.rt.entry.async_create_background_task(
+            self.hass, self.async_heater_reactive(), f"{DOMAIN} heater reactive {self.rt.entry.entry_id}"
+        )
+
+    async def async_heater_reactive(self) -> None:
+        """Between ticks: only a reactive cut (or the floor emergency) may write; the plan waits for the tick."""
+        hw = self.rt.heater_writer
+        if hw is None or self._stopped:
+            return
+        now = now_ts()
+        snap = self.rt.inputs.read(now)
+        async with self._heater_lock:
+            planned, reason = self._planned_cap(self.last_plan, now)
+            dec = self._cap_guard(now, snap, planned, reason, None)
+            if dec is None or not (dec.reactive or dec.emergency):
+                return
+            written = await self._apply_cap(dec)
+        if written is not None:
+            _LOGGER.info("Heater max power %s kW (%s, interval projected %.2f kW)", written, dec.reason,
+                         dec.projected_kw or math.nan)  # fmt: skip
+        self._heater_report(now, self.last_plan, planned, reason, dec, written)
+        if self.data is not None:
+            self.async_set_updated_data(replace(self.data, heater=dict(self.heater_report)))
+
     # --- step 6: guard ----------------------------------------------------------------------------------------
 
     def _guard(self, now: int, snap: InputSnapshot, tier: ControlTier, inp: PlanInputs | None,
@@ -1380,6 +1626,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             heater_on=(snap.aux.value or 0.0) > d.HEATER_ON_AUX_KW if aux_ok else None, ts_pred_for=ts_pred,
             hw_active=snap.hw_active, dm_forecast=self._dm_forecast(result, block) if dm_ok else None,
             hw_cycle_dm=d.HW_CYCLE_DM, lower_now=cmf[1],
+            heater_planned=self._heater_planned(tier, result, block),
         )  # fmt: skip
         return decide_write(g), int(requested)
 
@@ -1695,6 +1942,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             tariff_rates={g.name: g.rate for g in rt.tariff.spec.groups} if rt.tariff.spec else {},
             settings=dict(self.settings), regime_breaks=tuple(rt.learner.regime_breaks),
             economics=self._economics_view(now), hw_report=self.hw_report, lower=dict(self.lower_report),
+            heater=dict(self.heater_report),
         )  # fmt: skip
 
     def initial_state(self) -> PlannerState:
