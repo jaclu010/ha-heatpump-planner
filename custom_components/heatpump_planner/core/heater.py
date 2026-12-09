@@ -12,6 +12,10 @@ heater run. Here:
   the exact simulation prices lowest, heater energy and tariff peak included.
 * `saturated`: per slot, the compressor is at its capacity (any shortfall in the simulation).
 * `plan_caps`: the heater's max power per slot under the power-peak threshold (the v0.4.2 output).
+* v0.4.3 policy (`rule_kinds`, `rule_caps`): in the day tariff group the heat pump in total may draw
+  max(F_min, day peak − house); the heater's cap is that allowance minus the forecast compressor and hot-water
+  draw of the interval. Optionally no cap at all in the night group. Both are fixed by the rule: the plan's
+  price comparison never releases them.
 
 A degree-minute state in the DP (a 2-D grid) would be exact but costs the DP's time × the DM bins; the fixed
 point costs one or two more DP solves, and only when the heater is in play (DM within reach of the heater
@@ -114,14 +118,124 @@ def snap_cap(value: float, h: HeaterInputs) -> float:
     return float(ok.max()) if len(ok) else float(grid.min())
 
 
+# --- v0.4.3: the heater-cap policy -------------------------------------------------------------------------
+
+DAY_GROUP, NIGHT_GROUP = "day", "night"
+RULE_NONE, RULE_DAY, RULE_NIGHT = 0, 1, 2
+
+
+def day_allowance(f_min: float, day_peak: float | None, house_kw: float) -> float:
+    """The heat pump's total allowance (kW) in the day group: max(F_min, day peak − house). Without a day peak
+    (no data yet) the floor alone."""
+    if day_peak is None or not math.isfinite(day_peak):
+        return float(f_min)
+    return max(float(f_min), float(day_peak) - float(house_kw))
+
+
+def rule_active(h: HeaterInputs | None) -> bool:
+    """One of the v0.4.3 options is set (else everything is v0.4.2)."""
+    return h is not None and (h.allowance_min_kw is not None or h.night_uncapped)
+
+
+def rule_kinds(prob: DpProblem) -> np.ndarray:
+    """(n,) per slot: RULE_DAY (the day allowance applies), RULE_NIGHT (night, uncapped) or RULE_NONE (v0.4.2)."""
+    h = prob.inp.heater
+    out = np.zeros(prob.n, dtype=int)
+    if not rule_active(h):
+        return out
+    assert h is not None
+    for i, g in enumerate(h.groups[: prob.n]):
+        if g == DAY_GROUP and h.allowance_min_kw is not None:
+            out[i] = RULE_DAY
+        elif g == NIGHT_GROUP and h.night_uncapped:
+            out[i] = RULE_NIGHT
+    return out
+
+
+def house_slots(prob: DpProblem) -> np.ndarray:
+    """(n,) property minus pump per slot: the heater inputs' values, else the tariff's base load, else 0."""
+    h = prob.inp.heater
+    out = prob.tariff.base_kw.astype(float).copy() if prob.tariff is not None else np.zeros(prob.n)
+    if h is not None and h.house_kw:
+        k = min(prob.n, len(h.house_kw))
+        v = np.asarray(h.house_kw[:k], dtype=float)
+        out[:k] = np.where(np.isfinite(v), v, out[:k])
+    return out
+
+
+def _intervals(prob: DpProblem) -> np.ndarray:
+    interval_s = prob.inp.tariff.interval_s if prob.inp.tariff is not None else HOUR_S
+    return prob.drv.start // interval_s
+
+
+def allowances(prob: DpProblem) -> np.ndarray:
+    """(n,) the heat pump's total allowance per slot (one value per tariff interval: the interval's mean house
+    load); inf outside the day rule."""
+    h = prob.inp.heater
+    kinds = rule_kinds(prob)
+    out = np.full(prob.n, math.inf)
+    if h is None or h.allowance_min_kw is None or not (kinds == RULE_DAY).any():
+        return out
+    house, d, ids = house_slots(prob), prob.drv, _intervals(prob)
+    peaks = np.full(prob.n, math.nan)
+    k = min(prob.n, len(h.group_peaks))
+    if k:
+        peaks[:k] = np.asarray(h.group_peaks[:k], dtype=float)
+    for iv in np.unique(ids[kinds == RULE_DAY]):
+        sel = (ids == iv) & (kinds == RULE_DAY)
+        hs = d.h[sel]
+        mean_house = float((house[sel] * hs).sum() / hs.sum())
+        out[sel] = day_allowance(h.allowance_min_kw, float(peaks[sel][0]), mean_house)
+    return out
+
+
+def rule_caps(prob: DpProblem, p_other: np.ndarray) -> np.ndarray:
+    """(n,) the heater cap the rule fixes per slot (NaN where it does not apply): in the day group the allowance
+    minus the interval's mean compressor + hot-water draw, snapped down to the step grid (with the "Effekttak"
+    ceiling on top when set); in the night group with the night cap off, the nominal power."""
+    h = prob.inp.heater
+    assert h is not None
+    kinds = rule_kinds(prob)
+    out = np.full(prob.n, math.nan)
+    out[kinds == RULE_NIGHT] = h.nominal_kw
+    if not (kinds == RULE_DAY).any():
+        return out
+    allow, house, d, ids = allowances(prob), house_slots(prob), prob.drv, _intervals(prob)
+    p_other = np.asarray(p_other, dtype=float)
+    for iv in np.unique(ids[kinds == RULE_DAY]):
+        sel = (ids == iv) & (kinds == RULE_DAY)
+        hs = d.h[sel]
+        pump = float((p_other[sel] * hs).sum() / hs.sum())
+        room = float(allow[sel][0]) - pump
+        if h.ceiling_kw is not None and math.isfinite(h.ceiling_kw):
+            room = min(room, float(h.ceiling_kw) - pump - float((house[sel] * hs).sum() / hs.sum()))
+        out[sel] = snap_cap(room, h) if room < h.nominal_kw else h.nominal_kw
+    return out
+
+
+def cap_profile(prob: DpProblem, p_other: np.ndarray, base_kw: np.ndarray) -> np.ndarray:
+    """(n,) the heater cap per slot: the rule's caps where it applies, else v0.4.2's threshold caps."""
+    caps = threshold_caps(prob, p_other, base_kw)
+    if not rule_active(prob.inp.heater):
+        return caps
+    rc = rule_caps(prob, p_other)
+    return np.where(np.isnan(rc), caps, rc)
+
+
 def slot_thresholds(prob: DpProblem) -> np.ndarray:
-    """(n,) the power threshold per slot: `thresholds` where given, else `threshold_kw`."""
+    """(n,) the power threshold per slot: `thresholds` where given, else `threshold_kw`. v0.4.3: none in the
+    night group with the night cap off; in the day rule only the "Effekttak" ceiling (the rule replaces the
+    month's peak there)."""
     h = prob.inp.heater
     assert h is not None
     out = np.full(prob.n, float(h.threshold_kw))
     k = min(prob.n, len(h.thresholds))
     if k:
         out[:k] = np.asarray(h.thresholds[:k], dtype=float)
+    kinds = rule_kinds(prob)
+    out[kinds == RULE_NIGHT] = math.inf
+    ceiling = h.ceiling_kw if h.ceiling_kw is not None and math.isfinite(h.ceiling_kw) else math.inf
+    out[kinds == RULE_DAY] = ceiling
     return np.where(np.isfinite(out), out, math.inf)
 
 
@@ -160,17 +274,25 @@ def plan_caps(prob: DpProblem, sim: SimCost, simulate) -> tuple[np.ndarray, SimC
     nominal = np.full(prob.n, h.nominal_kw)
     free = simulate(nominal)
     p_other = np.asarray(free.trace.p_el) - np.asarray(free.trace.heater_kw)
-    capped = threshold_caps(prob, p_other, base)
+    capped = cap_profile(prob, p_other, base)
     thr = slot_thresholds(prob)
     interval_s = prob.inp.tariff.interval_s if prob.inp.tariff is not None else HOUR_S
     ids = prob.drv.start // interval_s
     d = prob.drv
     keep = h.current_kw if h.current_kw is not None and math.isfinite(h.current_kw) else h.nominal_kw
     step = h.step_kw if h.step_kw > 0 else 0.5
+    kinds = rule_kinds(prob)
+    fixed = kinds != RULE_NONE  # v0.4.3: the rule's caps are never released by the price comparison
     binding = []
     for iv in np.unique(ids):
         sel = ids == iv
         hs = d.h[sel]
+        if fixed[sel][0]:
+            need = float(np.max(np.asarray(free.trace.heater_kw)[sel]))
+            rule = float(capped[sel][0])
+            if kinds[sel][0] == RULE_DAY and need + step - 1e-6 <= keep <= rule + 1e-6:
+                capped[sel] = keep  # within the rule and the heater fits under it: no write for nothing
+            continue
         load = float(((base[sel] + np.asarray(free.trace.p_el)[sel]) * hs).sum() / hs.sum())
         if load > float(thr[sel][0]) + 1e-6 and float(np.max(np.asarray(free.trace.heater_kw)[sel])) > 0:
             binding.append(iv)
@@ -185,8 +307,11 @@ def plan_caps(prob: DpProblem, sim: SimCost, simulate) -> tuple[np.ndarray, SimC
         return s.total + _over_threshold(prob, s, base)
 
     best_score = score(best)
-    if binding and score(free) < best_score:
-        best_caps, best, best_score = nominal, free, score(free)
+    if binding:
+        released = np.where(fixed, capped, nominal)
+        rel = free if not fixed.any() else simulate(released)
+        if score(rel) < best_score:
+            best_caps, best, best_score = released, rel, score(rel)
     for iv in binding[:6]:
         trial = best_caps.copy()
         trial[ids == iv] = h.nominal_kw

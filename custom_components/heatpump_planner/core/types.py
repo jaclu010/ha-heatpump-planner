@@ -474,6 +474,15 @@ class HeaterInputs:
     # per slot (from the current one): the threshold there, e.g. this month's peak of the slot's tariff group
     # when no threshold is set; slots beyond use `threshold_kw`
     thresholds: tuple[float, ...] = ()
+    # v0.4.3 heater-cap policy (all optional; unset = v0.4.2):
+    # in the day tariff group the heat pump in total (compressor + hot water + heater) may draw
+    # max(allowance_min_kw, the day group's peak this month - house_kw); the heater gets what is left of it
+    allowance_min_kw: float | None = None
+    night_uncapped: bool = False  # no heater cap at all in the night tariff group
+    ceiling_kw: float | None = None  # the "Effekttak" number when > 0: a hard property ceiling on top
+    groups: tuple[str | None, ...] = ()  # per slot: the tariff group ("day" / "night"; None = none)
+    group_peaks: tuple[float, ...] = ()  # per slot: this month's peak (free level, kW) of the slot's group
+    house_kw: tuple[float, ...] = ()  # per slot: property power minus the heat pump's own power (kW)
 
 
 @dataclass(frozen=True, slots=True)
@@ -565,6 +574,13 @@ class HeaterPlan:
     peak_kw: float | None = None  # forecast peak interval power with the planned caps
     peak_uncapped_kw: float | None = None  # ... with the heater at its nominal power
     threshold_kw: float | None = None
+    # v0.4.3: the day allowance now and per slot (None / () without the rule)
+    group: str | None = None  # tariff group of the current slot
+    allowance_kw: float | None = None  # the heat pump's total allowance now (kW)
+    house_kw: float | None = None  # property minus pump used for it (kW)
+    day_peak_kw: float | None = None  # the day group's peak this month (kW)
+    allowances: tuple[tuple[int, int, float], ...] = ()  # (start, end, allowance kW) per tariff interval
+    uncapped: bool = False  # the current slot is in the night group with the night cap off
 
 
 @dataclass(frozen=True, slots=True)

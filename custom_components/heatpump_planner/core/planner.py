@@ -165,7 +165,7 @@ def _initial_caps(prob: DpProblem, base_slots: np.ndarray) -> np.ndarray | None:
     tr = simulate(inp.t_in, _ref_plan(inp, prob.drv, base_slots), inp, prob.hw,
                   heater_cap=np.full(prob.n, h.nominal_kw))  # fmt: skip
     base = prob.tariff.base_kw if prob.tariff is not None else np.zeros(prob.n)
-    return heater.threshold_caps(prob, np.asarray(tr.p_el) - np.asarray(tr.heater_kw), base)
+    return heater.cap_profile(prob, np.asarray(tr.p_el) - np.asarray(tr.heater_kw), base)
 
 
 def _dm_ref(inp: PlanInputs, d: SlotDrivers, hw: np.ndarray, base_slots: np.ndarray) -> np.ndarray | None:
@@ -221,12 +221,15 @@ def _sw_hold(sw: np.ndarray, actions: np.ndarray, start: int) -> np.ndarray:
     return hold
 
 
-def peak_risk_kw(inp: PlanInputs, rho: np.ndarray, n: int) -> np.ndarray:
+def peak_risk_kw(
+    inp: PlanInputs, rho: np.ndarray, n: int, heater_cap: np.ndarray | None = None
+) -> np.ndarray:
     """kW the tariff peak forecast adds per slot on top of the base load and the plan's own power.
 
     `peak_extra_kw` (likely hot-water cycles beyond their expected share) plus, with a DM input, the heater:
     ρ (the reference plan's heater risk) × HEATER_PEAK_STEPS heater steps. Both only shape the peak the
-    optimizer avoids stacking pump load onto; energy and money stay the expected values.
+    optimizer avoids stacking pump load onto; energy and money stay the expected values. v0.4.3: with the
+    heater-cap policy the heater's part is at most the planned cap (`heater_cap`).
     """
     extra = np.zeros(n)
     if inp.peak_extra_kw:
@@ -234,12 +237,19 @@ def peak_risk_kw(inp: PlanInputs, rho: np.ndarray, n: int) -> np.ndarray:
         extra[:k] = np.nan_to_num(np.asarray(inp.peak_extra_kw[:k], dtype=float), nan=0.0).clip(min=0.0)
     dm = inp.model.dm
     if dm.enabled and inp.dm_now is not None:
-        extra += np.clip(rho[:n], 0.0, 1.0) * dm.heater_step_kw * HEATER_PEAK_STEPS
+        h_risk = np.clip(rho[:n], 0.0, 1.0) * dm.heater_step_kw * HEATER_PEAK_STEPS
+        if heater_cap is not None:
+            h_risk = np.minimum(h_risk, np.asarray(heater_cap[:n], dtype=float))
+        extra += h_risk
     return extra
 
 
 def _tariff_arrays(
-    inp: PlanInputs, d: SlotDrivers, n: int, rho: np.ndarray | None = None
+    inp: PlanInputs,
+    d: SlotDrivers,
+    n: int,
+    rho: np.ndarray | None = None,
+    heater_cap: np.ndarray | None = None,
 ) -> TariffArrays | None:
     ctx = inp.tariff
     if ctx is None or not ctx.free_cap:
@@ -247,7 +257,7 @@ def _tariff_arrays(
     names = tuple(sorted(ctx.free_cap))
     groups = [ctx.group_of_slot[i] if i < len(ctx.group_of_slot) else None for i in range(n)]
     base = _aligned(ctx.base_kw, d.start[0], d.start[0], n, 0.0)
-    risk = peak_risk_kw(inp, rho if rho is not None else np.zeros(n), n)
+    risk = peak_risk_kw(inp, rho if rho is not None else np.zeros(n), n, heater_cap)
     return TariffArrays(
         names=names,
         group=np.array([names.index(g) if g in names else -1 for g in groups]),
@@ -347,6 +357,9 @@ def build_problem(inp: PlanInputs) -> DpProblem:
     )  # fmt: skip
     if inp.heater is not None:
         prob = replace(prob, heater_cap=_initial_caps(prob, base_slots))
+        if heater.rule_active(inp.heater) and inp.heater.plan_caps and prob.tariff is not None:
+            # v0.4.3: the tariff peak forecast sees the heater at most at its planned cap
+            prob = replace(prob, tariff=_tariff_arrays(inp, d, n, rho, prob.heater_cap))
     return prob
 
 
@@ -381,6 +394,10 @@ def _mpc(inp: PlanInputs, t0: float) -> PlanResult:
         caps, sim, caps_info = heater.plan_caps(prob, sol.sim, lambda c: _sim_caps(prob, sol, c))
         prob = replace(prob, heater_cap=caps)
         sol = DpSolution(offsets=sol.offsets, caps=sol.caps, sim=sim)
+    elif heater.rule_active(inp.heater):  # v0.4.3 shadow / off: preview the caps the policy would plan
+        base = prob.tariff.base_kw if prob.tariff is not None else np.zeros(prob.n)
+        tr0 = _sim_caps(prob, sol, np.full(prob.n, inp.heater.nominal_kw)).trace  # type: ignore[union-attr]
+        caps = heater.cap_profile(prob, np.asarray(tr0.p_el) - np.asarray(tr0.heater_kw), base)
     truncated = truncated or time.monotonic() > deadline
     base_sim = neutral_hold(prob)
     sat = heater.saturated(prob, sol.sim)
@@ -481,8 +498,46 @@ def _heater_plan(prob: DpProblem, sol: DpSolution, caps: np.ndarray | None, info
         kwh_24h=float(e[day].sum()), cost_24h=float((e * prob.price)[day].sum()), kwh_by_band=by_band,
         planned_now=cheap_now, cap_now=cap_now, cap_reason=cap_reason, caps=runs,
         peak_kw=info.get("peak"), peak_uncapped_kw=info.get("peak_uncapped"),
-        threshold_kw=h_in.threshold_kw if h_in is not None else None,
+        threshold_kw=_threshold_now(prob) if h_in is not None else None, **_rule_report(prob),
     )  # fmt: skip
+
+
+def _threshold_now(prob: DpProblem) -> float | None:
+    """The power threshold in force for the current slot (v0.4.3: no longer the horizon's minimum); None when
+    there is none (no tariff data, or the night group uncapped)."""
+    thr = float(heater.slot_thresholds(prob)[0])
+    return thr if math.isfinite(thr) else None
+
+
+def _rule_report(prob: DpProblem) -> dict:
+    """v0.4.3: the current slot's group, house load, day peak and allowance, and the allowance per interval."""
+    h = prob.inp.heater
+    if h is None:
+        return {}
+    group = h.groups[0] if h.groups else None
+    out: dict = {"group": group}
+    if not heater.rule_active(h):
+        return out
+    kinds = heater.rule_kinds(prob)
+    allow = heater.allowances(prob)
+    house = heater.house_slots(prob)
+    out["uncapped"] = bool(kinds[0] == heater.RULE_NIGHT)
+    out["house_kw"] = float(house[0])
+    day = [i for i, g in enumerate(h.groups[: prob.n]) if g == heater.DAY_GROUP and i < len(h.group_peaks)]
+    peak = float(h.group_peaks[day[0]]) if day else math.nan
+    out["day_peak_kw"] = peak if math.isfinite(peak) else None
+    if kinds[0] == heater.RULE_DAY:
+        out["allowance_kw"] = float(allow[0])
+    runs, start = [], 0
+    ids = heater._intervals(prob)
+    for j in range(1, prob.n + 1):
+        if j == prob.n or ids[j] != ids[start]:
+            if math.isfinite(allow[start]):
+                runs.append((int(max(prob.drv.start[start], prob.inp.now)), int(prob.drv.start[j - 1]) + SLOT_S,
+                             round(float(allow[start]), 3)))  # fmt: skip
+            start = j
+    out["allowances"] = tuple(runs)
+    return out
 
 
 def _tariff_binding(prob: DpProblem, sol: DpSolution) -> bool:
