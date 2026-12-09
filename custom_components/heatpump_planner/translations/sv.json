@@ -1024,7 +1024,9 @@
           "heater_nominal_kw": "Elpatronens nominella effekt",
           "heater_step_kw": "Effektsteg",
           "heater_min_interval_min": "Minsta tid mellan skrivningar",
-          "heater_max_writes_day": "Skrivningar per dygn"
+          "heater_max_writes_day": "Skrivningar per dygn",
+          "heater_allowance_min_kw": "Värmepumpens dagtilldelning, minimum",
+          "heater_night_uncapped": "Begränsa inte elpatronen i nattgruppen"
         },
         "data_description": {
           "heater_dm_per_step": "Hur många gradminuter under elpatronens start pumpen lägger till nästa steg (på NIBE-pumpar inställningen för DM-skillnad mellan tillsatssteg; 100 som standard).",
@@ -1032,7 +1034,9 @@
           "heater_nominal_kw": "Återställs när planeraren lämnar live, stoppas eller när innetemperaturen faller under lägsta temperatur. Tom = entitetens maxvärde.",
           "heater_step_kw": "Inställningens upplösning; en skrivning kräver minst ett stegs ändring.",
           "heater_min_interval_min": "Utom det reaktiva effektskyddet och frisläppningen vid lägsta temperatur.",
-          "heater_max_writes_day": "Högst så många skrivningar på 24 timmar (det reaktiva skyddet räknas också)."
+          "heater_max_writes_day": "Högst så många skrivningar på 24 timmar (det reaktiva skyddet räknas också).",
+          "heater_allowance_min_kw": "Valfritt. I dagens tariffgrupp får värmepumpen totalt (kompressor, varmvatten och elpatron) ta max(detta värde, månadens dagtopp − fastighetens övriga last); elpatronens maxeffekt är det som blir kvar efter kompressor och varmvatten, avrundat nedåt till effektsteget. Minimum kan höja månadens dagtopp något. Tomt = som tidigare (elpatronen hålls under månadens topp).",
+          "heater_night_uncapped": "Elpatronen får använda sin nominella effekt i nattens tariffgrupp, så att planen kan lagra värme där före den begränsade dagen. Effekttaket gäller inte heller i nattgruppen. Av = som tidigare."
         }
       }
     },

@@ -48,9 +48,11 @@ from .const import (
     CONF_FINE_BLOCK_MIN,
     CONF_FINE_ZONE_H,
     CONF_GRID_FEE_ENTITY_INCLUDES_TAX,
+    CONF_HEATER_ALLOWANCE_MIN_KW,
     CONF_HEATER_DM_PER_STEP,
     CONF_HEATER_MAX_WRITES_DAY,
     CONF_HEATER_MIN_INTERVAL_MIN,
+    CONF_HEATER_NIGHT_UNCAPPED,
     CONF_HEATER_STEP_KW,
     CONF_HORIZON_H,
     CONF_HW_ACTIVE_ENTITY,
@@ -117,7 +119,7 @@ from .core.curve import absolute, bias_now, supply
 from .core.economics import EconomicsLedger, shares
 from .core.estimator import StepDrivers
 from .core.guard import decide_write
-from .core.heater_cap import CapDecision, CapGuardInputs, decide_cap
+from .core.heater_cap import CapDecision, CapGuardInputs, decide_cap, live_threshold
 from .core.hotwater import HwSettings, plan_boosts
 from .core.hwmodel import (
     HwPattern,
@@ -143,6 +145,7 @@ from .core.price_model import (
     grid_entity_expected,
     p_ref,
 )
+from .core.tariff import base_group, free_cap, group_for, has_data
 from .core.timegrid import NORDPOOL_TZ, align_down, day_bounds, interp_linear, local_parts, zone
 from .core.trust import authority
 from .core.types import (
@@ -348,6 +351,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         heater_stored = stored.get("heater") or {}
         self.heater_mode = Mode(heater_stored.get("mode") or DEFAULT_HEATER_MODE)  # v0.4.2 heater select
         self.heater_report: dict[str, Any] = {}
+        self._heater_live: dict[str, Any] = {}  # v0.4.3: the reactive guard's allowance from live data
         self._heater_lock = asyncio.Lock()
         self._reactive_last: int | None = None
         low = stored.get("lower") or {}
@@ -1102,7 +1106,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             lead_margin=lead_margins(n, self.fc_err.sigma, sim_rmse if math.isfinite(sim_rmse) else 0.0),
             p_ref=ref, prev_plan_offsets=prev, caps_hint=caps_hint or None, prev_plan_bases=prev_bases,
             lower=lower, max_freq_now=self._max_freq_share(snap, model),
-            heater=self._heater_inputs(snap, tariff, slot_starts),
+            heater=self._heater_inputs(snap, tariff, slot_starts, now),
         )  # fmt: skip
 
     def _planning_model(self) -> ModelFit:
@@ -1407,8 +1411,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         finite = [v for v in per if math.isfinite(v)]
         return (min(finite) if finite else math.inf), tuple(per)
 
-    def _heater_inputs(self, snap: InputSnapshot, tariff: TariffContext | None, slot_starts: list[int]
-                       ) -> HeaterInputs | None:  # fmt: skip
+    def _heater_inputs(self, snap: InputSnapshot, tariff: TariffContext | None, slot_starts: list[int],
+                       now: int) -> HeaterInputs | None:  # fmt: skip
         hw = self.rt.heater_writer
         if hw is None:
             return None
@@ -1419,10 +1423,52 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         step = float(self.options.get(CONF_HEATER_STEP_KW) or step_attr or d.HEATER_CAP_STEP_KW)
         thr, per = self._heater_threshold(tariff, slot_starts)
         mode = effective_mode(self.heater_mode, self.mode)
+        f_min, night = self._heater_policy()
+        rule: dict[str, Any] = {}
+        if (f_min is not None or night) and self.rt.tariff.spec is not None:  # v0.4.3 heater-cap policy
+            groups, peaks = self._slot_groups(tariff, slot_starts)
+            rule = {
+                "allowance_min_kw": f_min, "night_uncapped": night, "ceiling_kw": self._heater_ceiling(),
+                "groups": groups, "group_peaks": peaks,
+                "house_kw": self.rt.tariff.house_slots(slot_starts, now),
+            }  # fmt: skip
         return HeaterInputs(
             nominal_kw=nominal, step_kw=step, min_kw=max(0.0, lo or 0.0), current_kw=hw.current(),
-            threshold_kw=thr, plan_caps=mode == Mode.LIVE, thresholds=per,
+            threshold_kw=thr, plan_caps=mode == Mode.LIVE, thresholds=per, **rule,
         )  # fmt: skip
+
+    def _heater_policy(self) -> tuple[float | None, bool]:
+        """v0.4.3: (F_min kW or None, no cap in the night group)."""
+        raw = self.options.get(CONF_HEATER_ALLOWANCE_MIN_KW)
+        f_min = float(raw) if raw not in (None, "") else None
+        return f_min, bool(self.options.get(CONF_HEATER_NIGHT_UNCAPPED))
+
+    def _heater_ceiling(self) -> float | None:
+        """The "Effekttak" number when > 0 (a hard property ceiling), else None."""
+        value = self.settings.get(SETTING_HEATER_THRESHOLD)
+        return float(value) if value is not None and float(value) > 0 else None
+
+    def _slot_groups(self, tariff: TariffContext | None, slot_starts: list[int]
+                     ) -> tuple[tuple[str | None, ...], tuple[float, ...]]:  # fmt: skip
+        """v0.4.3: per slot the tariff group ("day" / "night") and this month's peak of it (kW; NaN while the
+        group has no data). The peak is the group's free level, as core.tariff.free_cap."""
+        spec, tz = self.rt.tariff.spec, self.hass.config.time_zone
+        groups: list[str | None] = []
+        peaks: list[float] = []
+        for i, ts in enumerate(slot_starts):
+            g = group_for(ts, tz, spec) if spec is not None else None
+            groups.append(g.name if g is not None else None)
+            name = tariff.group_of_slot[i] if tariff is not None and i < len(tariff.group_of_slot) else None
+            w = tariff.weight.get(name, 1.0) if tariff is not None and name is not None else 1.0
+            ok = tariff is not None and name in tariff.free_cap and w > 0 and base_group(name) == groups[-1]
+            peaks.append(tariff.free_cap[name] / w if ok else math.nan)  # type: ignore[index,union-attr]
+        return tuple(groups), tuple(peaks)
+
+    def _tariff_now(self, now: int) -> TariffContext | None:
+        """The tariff context for the current slot (the reactive guard runs without plan inputs)."""
+        if not self.rt.tariff.enabled or not self.settings.get(SETTING_TARIFF_ACTIVE, True):
+            return None
+        return self.rt.tariff.context([align_down(now)], now)
 
     @staticmethod
     def _planned_cap(result: PlanResult | None, now: int) -> tuple[float | None, Reason | None]:
@@ -1458,13 +1504,34 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         mode = effective_mode(self.heater_mode, self.mode)
         hw.mode = mode
         t_in, sigma = (inp.t_in, inp.t_in_sigma) if inp is not None else self.rt.estimator.zone()
-        tariff = inp.tariff if inp is not None else None
+        # the reactive guard runs between ticks without plan inputs: the tariff for now from the tracker (v0.4.2
+        # had none there, so with "Effekttak" 0 the reactive cut never ran between ticks)
+        tariff = inp.tariff if inp is not None else self._tariff_now(now)
         thr, per = self._heater_threshold(tariff, [align_down(now)])
         if per:
             thr = per[0]
         meter = snap.meter.value if snap.meter.health == Health.OK else None
-        iv = self.rt.tariff.interval_energy(now, meter) if math.isfinite(thr) else None
         aux = snap.aux.value if snap.aux.health == Health.OK else None
+        self._heater_live = {}
+        f_min, night = self._heater_policy()
+        if (f_min is not None or night) and self.rt.tariff.spec is not None:  # v0.4.3 heater-cap policy
+            groups, _ = self._slot_groups(tariff, [align_down(now)])
+            day_peak = self._day_peak(tariff)
+            pump = snap.power.value if snap.power.health == Health.OK else None
+            house = None
+            if meter is not None and not self.rt.tariff.meter_is_energy():
+                house = max(0.0, meter - (pump or 0.0))
+            fallback = thr if math.isfinite(thr) else None
+            live = live_threshold(groups[0], fallback, allowance_min_kw=f_min, night_uncapped=night,
+                                  day_peak_kw=day_peak, house_kw=house, ceiling_kw=self._heater_ceiling())  # fmt: skip
+            thr = live if live is not None else math.inf
+            self._heater_live = {
+                "group": groups[0], "house_kw": house, "day_peak_kw": day_peak,
+                "allowance_kw": thr - house if groups[0] == "day" and f_min is not None and house is not None
+                and math.isfinite(thr) else None,
+                "threshold": thr if math.isfinite(thr) else None,
+            }  # fmt: skip
+        iv = self.rt.tariff.interval_energy(now, meter) if math.isfinite(thr) else None
         g = CapGuardInputs(
             now=now, mode=mode, planned=planned, current=hw.current(), nominal_kw=nominal,
             step_kw=float(self.options.get(CONF_HEATER_STEP_KW) or step_attr or d.HEATER_CAP_STEP_KW),
@@ -1479,6 +1546,17 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             grid_kw=meter if iv else None, heater_kw=aux, plan_reason=reason,
         )  # fmt: skip
         return decide_cap(g)
+
+    def _day_peak(self, tariff: TariffContext | None) -> float | None:
+        """This month's peak of the day group (its free level, kW); None without data."""
+        if tariff is None or "day" not in tariff.free_cap:
+            state, spec = self.rt.tariff.state, self.rt.tariff.spec
+            g = next((x for x in spec.groups if x.name == "day"), None) if spec is not None else None
+            if state is None or g is None or not has_data(state, g):
+                return None
+            return free_cap(state, g) / g.weight if g.weight > 0 else None
+        w = tariff.weight.get("day", 1.0)
+        return tariff.free_cap["day"] / w if w > 0 else None
 
     async def _heater_step(self, now: int, snap: InputSnapshot, tier: ControlTier, inp: PlanInputs | None,
                            result: PlanResult | None) -> None:  # fmt: skip
@@ -1515,7 +1593,17 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "writes_24h": len(hw.write_times(now)) if hw is not None else 0,
             "hold_until": hw.hold_until if hw is not None else None,
             "projected_kw": dec.projected_kw if dec is not None else None,
+            # v0.4.3: the threshold of the current slot's group (v0.4.2 showed the horizon's minimum, i.e. the
+            # night peak during the day); per group below
             "threshold": hp.threshold_kw if hp is not None else None,
+            "thresholds_by_group": self._thresholds_by_group(result),
+            "group": hp.group if hp is not None else None,
+            "allowance_kw": hp.allowance_kw if hp is not None else None,
+            "house_kw": hp.house_kw if hp is not None else None,
+            "day_peak_kw": hp.day_peak_kw if hp is not None else None,
+            "uncapped": hp.uncapped if hp is not None else False,
+            "allowance_plan": [[a, b, c] for a, b, c in hp.allowances] if hp is not None else [],
+            "live": dict(self._heater_live) if self._heater_live else None,
             "plan": [[a, b, c] for a, b, c in hp.caps] if hp is not None else [],
             "peak_kw": hp.peak_kw if hp is not None else None,
             "peak_uncapped_kw": hp.peak_uncapped_kw if hp is not None else None,
@@ -1524,6 +1612,20 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "heater_kwh_by_band": list(hp.kwh_by_band) if hp is not None else None,
             "planned_now": hp.planned_now if hp is not None else False,
         }  # fmt: skip
+
+    def _thresholds_by_group(self, result: PlanResult | None) -> dict[str, float] | None:
+        """The "Effekttak" for every group when set, else this month's peak of each group (kW)."""
+        ceiling = self._heater_ceiling()
+        spec, state = self.rt.tariff.spec, self.rt.tariff.state
+        if spec is None:
+            return {"all": ceiling} if ceiling is not None else None
+        out: dict[str, float] = {}
+        for g in spec.groups:
+            if ceiling is not None:
+                out[g.name] = ceiling
+            elif state is not None and has_data(state, g) and g.weight > 0:
+                out[g.name] = round(free_cap(state, g) / g.weight, 3)
+        return out or None
 
     def _lease_extra(self) -> dict[str, Any] | None:
         """The heater's max power now and its nominal value, for the gateway's revert (v0.4.2)."""

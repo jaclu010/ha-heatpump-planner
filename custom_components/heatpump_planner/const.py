@@ -218,6 +218,10 @@ CONF_HEATER_STEP_KW: Final = "heater_step_kw"
 CONF_HEATER_MIN_INTERVAL_MIN: Final = "heater_min_interval_min"
 CONF_HEATER_MAX_WRITES_DAY: Final = "heater_max_writes_day"
 CONF_HEATER_DM_PER_STEP: Final = "heater_dm_per_step"  # DM between heater steps (NIBE 47209)
+# v0.4.3 heater-cap policy: the heat pump's minimum allowance in the day group (kW; None = v0.4.2), no heater
+# cap in the night group
+CONF_HEATER_ALLOWANCE_MIN_KW: Final = "heater_allowance_min_kw"
+CONF_HEATER_NIGHT_UNCAPPED: Final = "heater_night_uncapped"
 
 # --- Options: learning --------------------------------------------------------------------------------------
 CONF_TRAINING_SINCE: Final = "training_since"
@@ -404,6 +408,8 @@ OPTION_DEFAULTS: Final[dict[str, Any]] = {
     CONF_HEATER_MIN_INTERVAL_MIN: d.HEATER_CAP_MIN_INTERVAL_MIN,
     CONF_HEATER_MAX_WRITES_DAY: d.HEATER_CAP_MAX_WRITES_DAY,
     CONF_HEATER_DM_PER_STEP: d.HEATER_DM_PER_STEP,
+    CONF_HEATER_ALLOWANCE_MIN_KW: None,
+    CONF_HEATER_NIGHT_UNCAPPED: False,
     CONF_FIT_HOUR: _hms(d.FIT_TIME_MIN),
     CONF_PRIOR_TAU_H: d.PRIOR_TAU_H,
     CONF_LEASE_ENABLED: False,

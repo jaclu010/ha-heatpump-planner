@@ -133,6 +133,7 @@ class TariffTracker:
         self.large_load_until: int | None = None
         self.seeded_day: int | None = None  # local ordinal date of the last seed / profile build
         self._bins: dict[int, tuple[float, float]] = {}  # bin start -> (meter kW, heat-pump kW)
+        self._house: dict[int, float] = {}  # v0.4.3: bin start -> property minus pump (kW), the last 2 h
         self._done: int | None = None  # start of the last evaluated interval
 
     @property
@@ -171,6 +172,10 @@ class TariffTracker:
         return self.enabled and self.seeded_day != local_parts(now, self.tz)[3]
 
     # --- seeding from LTS -------------------------------------------------------------------------------------
+
+    def meter_is_energy(self) -> bool:
+        """The property meter reports energy (kWh): it has no power "now"."""
+        return self._meter_is_energy()
 
     def _meter_is_energy(self) -> bool:
         st = self.hass.states.get(self.meter) if self.meter else None
@@ -273,6 +278,31 @@ class TariffTracker:
             self._bins[int(row["t"])] = (meter, hp)
             if math.isfinite(meter):
                 self.live_base = max(0.0, meter - (hp if math.isfinite(hp) else 0.0))
+                self._house[int(row["t"])] = self.live_base
+        if self._house:
+            newest = max(self._house)
+            self._house = {t: v for t, v in self._house.items() if t > newest - 2 * HOUR_S}
+
+    def house_last_hour(self, now: int) -> float | None:
+        """v0.4.3: the mean of property minus pump over the last hour's closed quarter hours (None without)."""
+        vals = [v for t, v in self._house.items() if now - HOUR_S <= t and t + SLOT_S <= now]
+        return sum(vals) / len(vals) if vals else self.live_base
+
+    def house_slots(self, slot_starts: Sequence[int], now: int) -> tuple[float, ...]:
+        """v0.4.3: property minus pump per slot for the heater-cap policy: the last hour's mean for the running
+        and the next tariff interval, the learned base-load profile (property minus pump) after that."""
+        last = self.house_last_hour(now)
+        step = self.interval_s
+        live_until = align_down(now, step) + 2 * step
+        out = []
+        for ts in slot_starts:
+            if last is not None and ts < live_until:
+                out.append(float(last))
+                continue
+            minute, weekday, _, _ = local_parts(ts, self.tz)
+            v = self.profile.get((weekday, minute // 60))
+            out.append(float(v) if v is not None else float(last) if last is not None else math.nan)
+        return tuple(out)
 
     def interval_energy(self, now: int, meter_kw: float | None) -> tuple[int, float] | None:
         """v0.4.2: (interval length s, property kWh so far) of the running tariff interval: the closed

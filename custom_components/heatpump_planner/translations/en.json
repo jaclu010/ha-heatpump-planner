@@ -1024,7 +1024,9 @@
           "heater_nominal_kw": "Nominal heater power",
           "heater_step_kw": "Power step",
           "heater_min_interval_min": "Minimum time between writes",
-          "heater_max_writes_day": "Writes per day"
+          "heater_max_writes_day": "Writes per day",
+          "heater_allowance_min_kw": "Heat pump day allowance, minimum",
+          "heater_night_uncapped": "Do not cap the heater in the night group"
         },
         "data_description": {
           "heater_dm_per_step": "How many degree minutes below the heater start the pump adds the next heater step (on NIBE pumps the setting for the DM difference between additional steps; 100 by default).",
@@ -1032,7 +1034,9 @@
           "heater_nominal_kw": "Restored when the planner leaves live, stops, or the indoor temperature falls below the minimum. Empty = the entity's maximum.",
           "heater_step_kw": "The setting's resolution; a write needs at least one step of change.",
           "heater_min_interval_min": "Except the reactive peak guard and the minimum-temperature release.",
-          "heater_max_writes_day": "At most this many writes in 24 hours (the reactive guard counts too)."
+          "heater_max_writes_day": "At most this many writes in 24 hours (the reactive guard counts too).",
+          "heater_allowance_min_kw": "Optional. In the day tariff group the heat pump in total (compressor, hot water and heater) may draw max(this value, this month's day peak − the rest of the property's load); the heater's max power is what is left of it after the compressor and hot water, rounded down to the power step. The minimum can raise the month's day peak a little. Empty = as before (the heater kept under the month's peak).",
+          "heater_night_uncapped": "The heater may use its nominal power in the night tariff group, so the plan can store heat there before the capped day. The power-peak threshold does not apply in the night group either. Off = as before."
         }
       }
     },
