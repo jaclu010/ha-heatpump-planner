@@ -548,6 +548,7 @@ def _heater_cap_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
     last = h.get("last_write")
     band = h.get("heater_kwh_by_band") or [None, None, None]
     peak, free = h.get("peak_kw"), h.get("peak_uncapped_kw")
+    live = h.get("live") or {}
     return {
         "reason": h.get("reason"),
         "mode": h.get("mode"),
@@ -556,7 +557,19 @@ def _heater_cap_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
         "would_write": h.get("would_write"),
         "current": h.get("current"),
         "nominal": h.get("nominal"),
-        "threshold": _num(h.get("threshold"), 2),
+        "threshold": _num(h.get("threshold"), 2),  # the current slot's group (v0.4.3; was the horizon's min)
+        "thresholds_by_group": h.get("thresholds_by_group"),
+        # v0.4.3 heater-cap policy: the tariff group now, the day allowance and what it is made of
+        "group": h.get("group"),
+        "uncapped": h.get("uncapped"),
+        "allowance_kw": _num(h.get("allowance_kw"), 2),
+        "house_kw": _num(h.get("house_kw"), 2),
+        "day_peak_kw": _num(h.get("day_peak_kw"), 2),
+        "live_allowance_kw": _num(live.get("allowance_kw"), 2),
+        "live_house_kw": _num(live.get("house_kw"), 2),
+        "allowance_plan": [
+            {"start": _iso(a), "end": _iso(b), "allowance_kw": v} for a, b, v in h.get("allowance_plan") or []
+        ],
         "projected_kw": _num(h.get("projected_kw"), 2),
         "last_write": [_iso(last[0]), last[1]] if last else None,
         "hold_until": _iso(h.get("hold_until")),
@@ -663,6 +676,7 @@ class PlannerSensor(PlannerEntity, SensorEntity):
             "would_boost",
             "best_rejected",
             "pattern",
+            "allowance_plan",
         }
     )
 

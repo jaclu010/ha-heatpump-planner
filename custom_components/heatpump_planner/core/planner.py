@@ -503,9 +503,17 @@ def _heater_plan(prob: DpProblem, sol: DpSolution, caps: np.ndarray | None, info
 
 
 def _threshold_now(prob: DpProblem) -> float | None:
-    """The power threshold in force for the current slot (v0.4.3: no longer the horizon's minimum); None when
-    there is none (no tariff data, or the night group uncapped)."""
-    thr = float(heater.slot_thresholds(prob)[0])
+    """The property power threshold in force for the current slot (v0.4.3: no longer the horizon's minimum; in
+    the day rule the allowance plus the house load); None when there is none (no tariff data, or the night
+    group uncapped)."""
+    kinds = heater.rule_kinds(prob)
+    if kinds[0] == heater.RULE_DAY:  # the property may reach the allowance plus the house load
+        h = prob.inp.heater
+        thr = float(heater.allowances(prob)[0] + heater.house_slots(prob)[0])
+        if h is not None and h.ceiling_kw is not None and math.isfinite(h.ceiling_kw):
+            thr = min(thr, float(h.ceiling_kw))
+    else:
+        thr = float(heater.slot_thresholds(prob)[0])
     return thr if math.isfinite(thr) else None
 
 

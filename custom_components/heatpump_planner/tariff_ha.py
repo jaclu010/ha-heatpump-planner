@@ -285,7 +285,7 @@ class TariffTracker:
 
     def house_last_hour(self, now: int) -> float | None:
         """v0.4.3: the mean of property minus pump over the last hour's closed quarter hours (None without)."""
-        vals = [v for t, v in self._house.items() if now - HOUR_S <= t and t + SLOT_S <= now]
+        vals = [v for t, v in self._house.items() if t + SLOT_S > now - HOUR_S and t + SLOT_S <= now]
         return sum(vals) / len(vals) if vals else self.live_base
 
     def house_slots(self, slot_starts: Sequence[int], now: int) -> tuple[float, ...]:
