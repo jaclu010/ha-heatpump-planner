@@ -101,6 +101,36 @@ SCENARIOS: dict[str, Scenario] = {
             internal=0.35,
         ),
     ),
+    # v0.4.2 WP3: the field case with the concrete-slab floor heating downstairs on the same supply, its
+    # setpoint output in shadow (passive storage: thermostats at a fixed setpoint)
+    "S33": Scenario(
+        "S33_saturated_slab_shadow",
+        days=2,
+        start=(2026, 12, 7),
+        weather=gen.FIELD_COLD,
+        price=gen.FIELD_DEC,
+        model="matched",
+        authority=3,
+        target=20.5,
+        lower_target=20.8,
+        comfort_min_below=1.7,
+        model_heater_start=-850.0,
+        peak_free_kw=6.4,
+        start_dm=-390.0,
+        truth=TruthParams(
+            lower=LowerTruth(),
+            cap_kw=7.6,
+            night_factor=0.78,
+            night_hours=(22, 6),
+            dip_hours=(0, 2),
+            dip_factor=0.55,
+            heater_start=-1060.0,
+            heater_dm_per_step=50.0,
+            heater_steps=13,
+            heater_step_kw=0.5,
+            internal=0.35,
+        ),
+    ),
     # v0.4.2 regression: mild, no saturation, no heater
     "S31": Scenario(
         "S31_mild_volatile", days=2, weather=gen.MILD, price=gen.VOLATILE, model="matched", authority=3

@@ -182,11 +182,56 @@ def test_s20_lower_shadow_changes_nothing() -> None:
     assert off.sp_writes_per_day == shadow.sp_writes_per_day == 0
 
 
-def test_no_lower_zone_is_v03() -> None:
-    """Without a lower zone the planner is v0.3: the S1 day reproduces the v0.3.0 records and metrics exactly
-    (golden file recorded with 6f1e532)."""
-    golden = json.loads((Path(__file__).parent / "v03_s1_planner_1d.json").read_text(encoding="utf-8"))
-    metrics, records = result("S1", "planner", 1.0)
+def _golden(name: str, scenario: str) -> None:
+    golden = json.loads((Path(__file__).parent / name).read_text(encoding="utf-8"))
+    metrics, records = result(scenario, "planner", 1.0)
     assert [[r.ts, r.requested, r.base, r.reason, r.tier] for r in records] == golden["records"]
     row = {k: v for k, v in metrics.row().items() if k in golden["metrics"]}
     assert row == golden["metrics"]
+
+
+def test_no_lower_zone_s1_day_is_reproducible() -> None:
+    """Without a lower zone the S1 day reproduces its records and metrics exactly. Re-recorded for v0.4.2: S1 is
+    a cold case where the heater is in play (DM within reach of its start), so pricing the heater changed some
+    decisions; the v0.3.0 file (6f1e532) held until v0.4.1."""
+    _golden("v042_s1_planner_1d.json", "S1")
+
+
+def test_mild_day_is_v041() -> None:
+    """Mild weather (no saturation, no heater): the planner is exactly v0.4.1 (golden recorded with 88c68a1
+    through the same harness)."""
+    _golden("v041_s31_planner_1d.json", "S31")
+
+
+# --- v0.4.2: the heater as a priced resource (the 8–9 Dec field case) -----------------------------------------
+
+
+def test_s30_heater_priced() -> None:
+    """Saturated compressor overnight, midnight max-frequency cut, cheap nights and dear mornings: no heater in the
+    dear hours, none of the v0.4.1 heater avoidance that left upstairs cold, never below the minimum, and the
+    heater cap (threshold = this month's peak, which never binds here) costs no needless writes. v0.4.1 on the
+    same 2 days: 14.1 K·h below the band, 27 quarters of heater_avoid."""
+    m, records = result("S30", "planner", 2)
+    assert m.kh_below_floor < 0.01
+    assert m.heater_dear_kwh <= 0.1
+    assert not any(r.reason == "heater_avoid" for r in records)
+    assert m.kh_below_lower < 10.0
+    assert m.heater_cap_writes <= 2
+    assert m.p95_solve_ms < 2000
+
+
+def test_s32_heater_cap_under_threshold() -> None:
+    """A 2 kW power-peak threshold: the heater's max power is limited with rationed writes, no dear heater."""
+    m, _ = result("S32", "planner", 2)
+    assert m.kh_below_floor < 0.01
+    assert m.heater_dear_kwh <= 0.1
+    assert 0 < m.heater_cap_writes <= 12 * 2
+
+
+def test_s33_passive_slab_shadow() -> None:
+    """The field case with the slab downstairs and its setpoint in shadow: nothing written to the thermostats,
+    downstairs within its band, no dear heater beyond what the cold spell forces."""
+    m, _ = result("S33", "planner_shadow", 2)
+    assert m.sp_writes_per_day == 0
+    assert m.kh_below_floor < 0.01
+    assert m.kh_above_upper_low <= 0.5 * 2
