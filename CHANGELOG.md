@@ -4,7 +4,63 @@ Each version's section is also its GitHub release text: the release workflow
 (`.github/workflows/release.yaml`) copies the section whose heading starts
 with `## <version>` when the tag `v<version>` is pushed.
 
-## 0.4.1 – 2026-12-01
+## 0.4.2 – 2026-12-09
+
+The electric heater as a priced resource, an optional heater max-power
+output, the floor-heating slab as passive storage, and (from the unreleased
+0.4.1) a better capacity model for exhaust-air pumps.
+
+- **Heater priced, not avoided.** In a cold spell an exhaust-air pump can run
+  at its current max frequency for hours. A higher offset then adds no
+  compressor heat; it only drains the degree minutes until the heater
+  starts, at whatever hour that is. The plan now prices the heater like any
+  heat source (energy at the slot price, COP 1, plus its tariff peak) and
+  re-solves with the heater share and a degree-minute shadow price taken
+  from its own exact simulation, keeping whichever candidate that
+  simulation prices lowest. The old hard avoidance is now one candidate
+  among others (and the fallback without degree minutes); the cold-case
+  bump no longer raises into a saturated compressor when that barely helps
+  and only moves the heater into a dear hour. A deficit left at the end of
+  the horizon is charged. Running the heater on purpose in a cheap quarter
+  is allowed: the write guard lets that increase through (hot water still
+  blocks). New reasons *Compressor at capacity* and *Heater on purpose
+  (cheap)*, with the heater's planned kWh and cost in the explanation.
+- **Live capacity.** With the pump's max frequency mapped, its live value
+  sets the first hour's capacity (pumps cut it themselves, e.g. around
+  midnight), fading into the learned hourly profile.
+- **Heater steps.** New option *Degree minutes per heater step* (NIBE:
+  DM difference between additional steps; 100 by default).
+- **Heater max-power output (optional, shadow by default).** A `number`
+  for the heater's max power (e.g. NIBE 47212). Per tariff interval the
+  plan picks the highest power that keeps the property's forecast
+  interval average under the new *Effekttak* (power-peak threshold) number,
+  or this month's peak when it is 0; a higher power only where the plan
+  prices the extra peak as worth it, or below the minimum temperature
+  (back to nominal at once). A reactive guard on the property meter cuts it
+  at once when the running interval would end above the threshold. Writes
+  are rationed for EEPROM-backed settings (one step, 15 min, 12 a day),
+  verified by read-back, paused after outside changes, and released to
+  nominal on leaving live and on stop; the heartbeat lease carries
+  `heater_cap` and `heater_fallback` (the Node-RED flow in the README
+  reverts both). New select *Heater control*, number *Power-peak
+  threshold*, sensors for the planned max power and its reason; heater kWh
+  per price band in the economics. Without the output nothing changes.
+- **Passive slab.** With the floor-heating control in shadow the offsets
+  are planned with the slab simulated at the setpoint in force (verified
+  and tested). A DP that let the slab's heat follow each offset was tried
+  and dropped: it moved its reference between replans and tripled the
+  offset writes in the two-zone scenarios.
+- **Simulation (v0.4.1 → v0.4.2, same harness).** A replay of a saturated
+  cold spell (S30, 2 days: heater start −1060 DM, 0.5 kW per 50 DM,
+  midnight max-frequency cut, cheap 23–06, dear 07–10 and 16–19): degree
+  hours below the comfort band 14.1 → 7.8, minimum 19.37 → 19.59 °C, no
+  heater in dear hours (both), heater_avoid quarters 27 → 0, offset writes
+  11.5 → 3 a day, total cost +4 % (the warmth costs energy). With the slab
+  in shadow (S33): cost −4.4 %, heater 3.1 → 0 kWh (1.0 kWh of it dear),
+  but upstairs further below the band (5.5 → 10.2 K·h, above the minimum).
+  Mild weather (S13, S31) is identical to v0.4.1.
+
+Also in this release (0.4.1, never released on its own):
 
 Better house model for exhaust-air pumps in mild weather.
 

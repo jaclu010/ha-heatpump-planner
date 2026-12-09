@@ -17,6 +17,10 @@ money, and when it has no information it never lowers the offset.
 - **Two zones (optional, v0.4):** a floor heating in a concrete slab on the same supply (e.g. downstairs) is
   modelled too, and its room-thermostat setpoint can become a second, slow output: charge the slab when
   electricity is cheap, let it coast through expensive hours. Shadow by default.
+- **Electric heater as a priced resource (v0.4.2):** the immersion heater is planned like any other heat source,
+  at its slot price (COP 1) and its power-tariff peak, instead of being avoided at all costs. Optionally its
+  **max-power setting** becomes a third output, so a heater run never pushes the monthly power peak above a
+  threshold you choose. Shadow by default.
 
 Requires Home Assistant **2026.10** or newer.
 
@@ -29,6 +33,7 @@ Requires Home Assistant **2026.10** or newer.
 - [Weather](#weather)
 - [From shadow to live](#from-shadow-to-live)
 - [Two zones: floor heating downstairs](#two-zones-floor-heating-downstairs)
+- [The electric heater](#the-electric-heater)
 - [Migrating from nibepi price or indoor control](#migrating-from-nibepi-price-or-indoor-control)
 - [Heartbeat lease and the Node-RED revert flow](#heartbeat-lease-and-the-node-red-revert-flow)
 - [Entities](#entities)
@@ -52,7 +57,9 @@ Every 15 minutes the planner:
    steps per write, at least 30 minutes between writes, 24 writes per day, a 5-minute startup grace, and a
    degree-minute guard that stops increases near the immersion-heater threshold, while the pump makes hot water,
    and while the degree minutes (now or as planned) are within one hot-water cycle (270) of that threshold
-   (so the safety margin option only matters above 270);
+   (so the safety margin option only matters above 270). The one exception: when the plan runs the heater *on
+   purpose* in the current quarter (it is the cheapest heat there and within the heater's power cap), the
+   degree-minute part lets the increase through; hot water still blocks it;
 6. writes the value (live mode only) and records a decision.
 
 When inputs are missing it degrades step by step instead of stopping: **planning → simple rules → hold →
@@ -285,12 +292,71 @@ sensors, the floor temperatures floor sensors, the heat status (binary) or PI ou
 writable setpoints become `number` entities (Modbus `number`/template number) or `climate` entities (Modbus climate)
 listed as setpoint outputs. All rooms get the same setpoint; per-room offsets belong in the controller.
 
+**Passive slab (v0.4.2).** While the floor-heating control is *shadow* (or off), or there is no setpoint output at
+all, the slab is still planned physically once the lower zone is identified: the loops open and close around the
+setpoint in force (the setpoint entity's current value, else the lower comfort target), heat flows from the supply
+into the slab and from the slab into the rooms and upstairs. Every candidate offset plan is priced with that
+simulation: a higher offset partly goes into the slab (and through the same COP), heat stored in the slab at the end
+of the horizon counts as heat the thermostats will not buy later, and overheating downstairs above its comfort band
+costs comfort. Nothing is written to the thermostats. Until the lower zone is identified it is planned as a
+neighbouring zone, as before.
+
 **Shadow first.** The **Golvvärmestyrning** select (*Floor-heating control*) is *shadow* by default and is
 independent of the main mode: in shadow the offsets are planned with the setpoint that is in force, and the
 setpoint plan is only a preview (sensor **Golvvärme: önskat börvärde**, attributes `plan`, `reason`,
 `explanation`, `would_write`). *Live* writes only while the planner itself is live. Watch a few days of shadow
 plans and the **Uppskattad temperatur nere** sensor before switching to live, and switch the setpoint outputs from
 the placeholder to the real entities only then.
+
+## The electric heater
+
+On an exhaust-air pump in a cold spell the compressor can run at its current maximum frequency for hours, and the
+pump may lower that maximum itself for a while (e.g. around midnight). A higher offset then adds no compressor
+heat: it only drains the degree minutes until the electric heater starts, at whatever hour that happens to be.
+
+**Priced, not avoided (v0.4.2).** The planner treats the heater as a heat source with a price: its energy at the
+slot price (COP 1) plus any power-tariff peak it causes, against the comfort cost of coasting, a later heater run
+in dearer hours, or compressor heat stored earlier. In practice:
+
+- when the compressor is saturated (or will be: the learned hourly capacity, and for the first hour the live max
+  frequency if you map it), the plan does not raise the offset just to drain degree minutes. Reason
+  **Compressor at capacity** (`saturated`) says so and what the heater is planned to use;
+- before a saturated cold night it stores heat earlier in cheaper hours (compressor first) and lets the house coast
+  through expensive ones;
+- if the heater is still needed, it runs in the cheapest hours: running it on purpose in a cheap night quarter is
+  fine (it is silent, so it also suits a quiet night). Reason **Heater on purpose (cheap)** (`heater_cheap`);
+- a heater run in an expensive hour happens only when it is still the cheapest option; the old hard avoidance
+  (reason `heater_avoid`) is now one candidate the plan compares by cost, and the fallback when degree minutes are
+  not mapped;
+- the cold-case safety bump no longer raises the offset into a saturated compressor when that barely helps and
+  only moves the heater into a dear hour; it picks the cheapest early block that keeps the minimum temperature.
+
+Map the degree minutes, the heater power and (for the live capacity) the max frequency. Under **Configure →
+Electric heater** set the pump's *degree minutes per heater step* (NIBE: the DM difference between additional
+steps; 100 by default, some installations use 50).
+
+**Heater max-power output (optional).** Pick a `number` entity for the heater's max power in kW (e.g. NIBE's
+*max internal additional power*). The planner then plans, per tariff interval, the highest power (in 0.5 kW
+steps by default) that keeps the forecast interval average of the whole property (base load + compressor + hot
+water + heater) at or below the **Effekttak** (*Power-peak threshold*) number; at 0 it uses this month's peak so
+far, so the heater never raises the monthly peak. Only intervals where the heater would push the average over the
+threshold are limited. A higher power is allowed only where the plan prices the extra peak as worth it, or when the
+indoor temperature falls below your minimum: then the heater goes back to its nominal power at once (logged).
+
+- **Reactive guard:** with a property power meter, the running interval is projected from its energy so far and
+  the power now; if it would end above the threshold while the heater runs, the power is cut at once (outside the
+  minimum interval, but within the daily budget) and restored once the interval allows it.
+- **Rationed writes:** the setting is stored in the pump's EEPROM on many models, so the planner writes it only on
+  a change of at least one step, at most every 15 minutes and 12 times a day (options), verifies each write by
+  read-back and pauses after a change by someone else.
+- **Release:** leaving live, the *Heater control* select leaving live, and Home Assistant stopping (not a restart
+  with the heartbeat lease) put the heater back to its nominal power (the option, default the entity's maximum),
+  if it still holds the planner's value. The heartbeat lease carries both values for the gateway.
+- **Shadow first:** the **Heater control** (*Elpatronstyrning*) select is *shadow* by default and live writes only
+  while the planner is live too. In shadow the plan uses the power in force and the sensor **Heater: planned max
+  power** shows what it would write (`would_write`).
+
+Without the output nothing changes; without degree minutes the heater stays the v0.4.1 avoidance.
 
 ## Migrating from nibepi price or indoor control
 
@@ -315,7 +381,10 @@ Useful extra NIBE registers to poll, if you can:
 
 - 43123 (allowed max compressor frequency): improves night-capacity modelling;
 - BT7 (40013): needed for hot-water boosts;
-- 48072 (diff start addition, read once): tells you the immersion-heater threshold.
+- 48072 (diff start addition, read once): tells you the immersion-heater threshold;
+- 47209 (DM difference between additional steps, read once): the *degree minutes per heater step* option;
+- 47212 (max internal additional power): the optional heater max-power output (v0.4.2). Polled and written
+  through the same gateway as 47011.
 
 ## Heartbeat lease and the Node-RED revert flow
 
@@ -332,17 +401,24 @@ publishes a retained MQTT message every 15 minutes:
 - The topic is `heatpump_planner/<entry_id>/heartbeat` by default.
 - When the planner leaves live mode it publishes `{"ts": ..., "expires": 0}`, which tells the gateway to stop
   enforcing.
+- With the heater max-power output live (v0.4.2) the payload also carries `"heater_cap"` (the power in force, kW)
+  and `"heater_fallback"` (its nominal value). On an expired lease the gateway should set the heater's max-power
+  register back to `heater_fallback` when it is below it, the same way it reverts the offset. In the flow below,
+  the check node's second output does this for the max-power register (47212 in the example), once per expired
+  lease. Without the heater output the payload has no `heater_fallback` and that output stays silent.
 - Alternatively, the lease can update an `input_datetime`, `input_number` or `counter` helper.
 
-The flow below is for nibepi's Node-RED. It remembers the last heartbeat and the current 47011 value. Once a
-minute it checks the lease. If the lease has expired (no heartbeat for 30 minutes) and 47011 is below the fallback,
-it sets 47011 to the fallback, once per expired lease.
+The flow below is for nibepi's Node-RED. It remembers the last heartbeat and the current 47011 (and, for the
+heater output, 47212) value. Once a minute it checks the lease. If the lease has expired (no heartbeat for 30
+minutes) and 47011 is below the fallback, it sets 47011 to the fallback; if the heater's max power is below its
+`heater_fallback`, it sets that back too; once per expired lease.
 
 **Adjust before deploying:**
 
 - the broker settings;
-- the two nibepi topics. They are shown as `homeassistant/nibe/modbus/47011` (state) and `.../47011/set`
-  (command); use your nibepi MQTT prefix.
+- the nibepi topics. They are shown as `homeassistant/nibe/modbus/47011` (state) and `.../47011/set`
+  (command), and the same for 47212; use your nibepi MQTT prefix (drop the 47212 nodes if you do not use the
+  heater output).
 
 The payload handling accepts a plain number or a JSON object with `data` or `value`. Test the flow once: stop Home
 Assistant on a mild day while live at a negative offset, and check that 47011 reverts after about 30 minutes.
@@ -358,12 +434,17 @@ Assistant on a mild day while live at a negative offset, and check that 47011 re
   {"id": "hpp_offset_store", "type": "function", "name": "remember 47011",
    "func": "const p = msg.payload;\nconst v = Number(typeof p === 'object' && p !== null ? (p.data ?? p.value) : p);\nif (Number.isFinite(v)) flow.set('offset', v);\nreturn null;",
    "outputs": 1, "wires": [[]]},
+  {"id": "hpp_heater_in", "type": "mqtt in", "name": "47212 state", "topic": "homeassistant/nibe/modbus/47212",
+   "qos": "0", "datatype": "auto-detect", "broker": "hpp_broker", "wires": [["hpp_heater_store"]]},
+  {"id": "hpp_heater_store", "type": "function", "name": "remember 47212",
+   "func": "const p = msg.payload;\nconst v = Number(typeof p === 'object' && p !== null ? (p.data ?? p.value) : p);\nif (Number.isFinite(v)) flow.set('heater', v);\nreturn null;",
+   "outputs": 1, "wires": [[]]},
   {"id": "hpp_tick", "type": "inject", "name": "every minute", "repeat": "60", "once": true, "onceDelay": "30",
    "topic": "", "payload": "", "payloadType": "date", "wires": [["hpp_check"]]},
   {"id": "hpp_check", "type": "function", "name": "revert when the lease expired",
-   "func": "const lease = flow.get('lease');\nconst offset = flow.get('offset');\nconst now = Date.now() / 1000;\nif (!lease || !lease.expires || now < lease.expires) return null;\nif (offset === undefined || offset >= lease.fallback) return null;\nif (flow.get('reverted') === lease.ts) return null;\nflow.set('reverted', lease.ts);\nnode.warn('Heat Pump Planner lease expired: setting 47011 to ' + lease.fallback);\nreturn {topic: 'homeassistant/nibe/modbus/47011/set', payload: String(lease.fallback)};",
-   "outputs": 1, "wires": [["hpp_set"]]},
-  {"id": "hpp_set", "type": "mqtt out", "name": "set 47011", "topic": "", "qos": "1", "retain": "false",
+   "func": "const lease = flow.get('lease');\nconst now = Date.now() / 1000;\nif (!lease || !lease.expires || now < lease.expires) return null;\nif (flow.get('reverted') === lease.ts) return null;\nflow.set('reverted', lease.ts);\nconst out = [null, null];\nconst offset = flow.get('offset');\nif (offset !== undefined && offset < lease.fallback) {\n  node.warn('Heat Pump Planner lease expired: setting 47011 to ' + lease.fallback);\n  out[0] = {topic: 'homeassistant/nibe/modbus/47011/set', payload: String(lease.fallback)};\n}\nconst heater = flow.get('heater');\nif (lease.heater_fallback !== undefined && lease.heater_fallback !== null && heater !== undefined && heater < lease.heater_fallback) {\n  node.warn('Heat Pump Planner lease expired: setting 47212 to ' + lease.heater_fallback);\n  out[1] = {topic: 'homeassistant/nibe/modbus/47212/set', payload: String(lease.heater_fallback)};\n}\nreturn out;",
+   "outputs": 2, "wires": [["hpp_set"], ["hpp_set"]]},
+  {"id": "hpp_set", "type": "mqtt out", "name": "set register", "topic": "", "qos": "1", "retain": "false",
    "broker": "hpp_broker", "wires": []},
   {"id": "hpp_broker", "type": "mqtt-broker", "name": "broker", "broker": "localhost", "port": "1883",
    "clientid": "", "usetls": false, "keepalive": "60", "cleansession": true}
@@ -410,13 +491,13 @@ All entities belong to one device per planner. "(diag)" marks diagnostic entitie
 |---|---|---|
 | Status | `off`, `shadow_mpc`, `shadow_rule`, `live_mpc`, `live_rule`, `hold`, `idle`, `override`, `lockout`, `stalled` | `tier`, `trust`, `authority`, `guard_reason`, `would_write`, `health`, `last_records`, `warnings`, `lower` (with a lower zone: health, identified, trust, joint, mode, reason) |
 | Requested offset | the offset the planner wants now | `base_offset`, `neutral`, `observed_offset`, `next_change`, `plan`, `trajectory` |
-| Reason | why (e.g. `preheat_cheap`, `coast_expensive`, `quiet_night`, `floor_protect`; `base_clamped_low` / `base_clamped_high` when the plain curve would need an offset outside your offset range, so the planner holds the limit) | `explanation` |
+| Reason | why (e.g. `preheat_cheap`, `coast_expensive`, `quiet_night`, `floor_protect`; `base_clamped_low` / `base_clamped_high` when the plain curve would need an offset outside your offset range, so the planner holds the limit; v0.4.2 `saturated` and `heater_cheap`, see [The electric heater](#the-electric-heater)) | `explanation` (with the heater's planned kWh and cost when it matters) |
 | Indoor estimate | estimated indoor °C | `sigma`, `d`, `sensors` |
 | Effective target | target °C now | `lower`, `upper`, `floor`, `quiet` |
 | Price now | total price per kWh | `spot`, `known_until`, `source`, `p_ref`, `prices` |
 | Expected savings 24 h | planned saving against holding the plain curve | costs, comfort cost, heater kWh |
 | Savings today / this month | realised saving (a model estimate) | predicted saving, degree-hours below the band |
-| Cost today / this month | measured pump electricity × slot price (only with a power input) | `kwh`, `flat_cost`, `gain`, `gain_pct`, `heater_kwh`, `heater_cost`, `share_cheap_pct` / `share_mid_pct` / `share_dear_pct` (energy in the day's cheapest / middle / dearest third of quarter hours), `missing_h`, `unpriced_kwh`, `planned_kwh` / `realized_kwh` and `planned_cost` / `realized_cost` (same quarter hours); today also `mean_price` and `history` (the last 30 days); the month also `days` and `peaks` (the heat pump's kW and share in each of the month's tariff peaks) |
+| Cost today / this month | measured pump electricity × slot price (only with a power input) | `kwh`, `flat_cost`, `gain`, `gain_pct`, `heater_kwh`, `heater_cost`, `heater_kwh_cheap` / `heater_kwh_mid` / `heater_kwh_dear` (v0.4.2), `share_cheap_pct` / `share_mid_pct` / `share_dear_pct` (energy in the day's cheapest / middle / dearest third of quarter hours), `missing_h`, `unpriced_kwh`, `planned_kwh` / `realized_kwh` and `planned_cost` / `realized_cost` (same quarter hours); today also `mean_price` and `history` (the last 30 days); the month also `days` and `peaks` (the heat pump's kW and share in each of the month's tariff peaks) |
 | Price-shift gain today / this month | flat cost − cost | as above |
 | Heat pump electricity today / this month, Immersion heater today / this month | kWh | as above |
 | Hot-water plan | time of the next suggested pre-charge (with the hot-water priority input) | `status` (`learning` / `ready`), `enabled`, `would_boost` (start, end, boost kWh and cost, avoided kWh and cost, heater kWh and cost, tariff value, net value), `best_rejected`, `value_24h`, `pattern` (cycles per day, cycle minutes, hot-water power and COP, big-draw days, share and hour, today's / tomorrow's big-draw probability, standing loss), `explanation` |
@@ -425,6 +506,8 @@ All entities belong to one device per planner. "(diag)" marks diagnostic entitie
 | Next hot-water boost | time (only with hot water) | `blocks`, `last_boost`, `skipped_reason` |
 | Last write (diag), Heartbeat (diag) | times | `value`, `reason`, `writes_24h` |
 | Floor heating: desired setpoint (only with a lower zone) | the planned lower-zone setpoint now | `reason` (`charge_slab_cheap`, `coast_slab_expensive`, `low_shift`, `hold_low_target`, `low_floor_protect`, `low_adjacent`), `explanation`, `mode`, `effective_mode`, `guard_reason`, `would_write`, `current`, `target`, `last_write`, `hold_until`, `writes_24h`, `joint`, `identified`, `trust`, `heat_kwh_24h`, `plan` |
+| Heater: planned max power (only with the heater output) | the planned heater max power now, kW | `reason`, `mode`, `effective_mode`, `guard_reason`, `would_write`, `current`, `nominal`, `threshold`, `projected_kw` (the running interval's projection), `last_write`, `writes_24h`, `peak_kw` / `peak_uncapped_kw` / `peak_avoided_kw` (forecast peak with / without the caps), `heater_kwh_24h`, `heater_cost_24h`, `heater_kwh_cheap` / `_mid` / `_dear`, `planned_now`, `plan` |
+| Heater: max-power reason (only with the heater output) | `heater_cap_peak`, `heater_cap_release`, `heater_cap_emergency`, `heater_cap_reactive` | `guard_reason` |
 | Estimated temperature downstairs (only with a lower zone) | lower-zone room °C | `sigma`, `slab`, `loop_opening`, `sensors`, `trajectory` |
 
 Large attributes (`plan`, `trajectory`, `prices`, `health`, `last_records`, `blocks`, `events`, `history`, `peaks`,
@@ -461,6 +544,8 @@ temperature per quarter hour. Both work with apexcharts-card, or use the `get_pl
 | Hot-water boosting (switch) | only when a hot-water output is set |
 | Floor-heating control (select) | off / shadow / live, only with a lower zone (default shadow; live needs the planner live) |
 | Comfort target downstairs | 15–25 °C, only with a lower zone |
+| Heater control (select) | off / shadow / live, only with the heater output (default shadow; live needs the planner live) |
+| Power-peak threshold (*Effekttak*) | 0–30 kW, only with the heater output; 0 = this month's peak so far |
 | Power tariff (switch, config) | only when the power tariff is configured |
 
 The night setback never takes the target below the night floor. Flexibility never touches the minimum temperature.
@@ -501,6 +586,7 @@ All actions take an optional `config_entry_id`, which is needed only when you ha
 | Power tariff | A monthly charge per kW of peak power: a property meter (power or energy), a 60 or 15 min interval, and day/night groups. Each group has a rate (or rate sensor), a window, weekdays, months, the number of peaks averaged, one peak per day, and a weight. Optional summer months with their own day/night rates, and the meter's physical limit (default 17.3 kW; intervals above it are data errors). The planner avoids new peaks when that is cheaper than the extra energy. |
 | Hot water | Pre-charge hot water in cheap hours before the expected draws through a select (e.g. a one-time increase) or a switch, with limits (per day, gap, minimum net gain, not at night, not in the day tariff window), and the tank: volume, the pump's normal start/stop temperatures, the boost stop temperature and the big-draw threshold. Off by default: see the Hot-water plan sensor first. |
 | Floor heating / lower zone | Lower-zone room sensors (then a page with their offset, weight and stale time), floor sensors, loop states, always-open loops, setpoint outputs, setpoint range (18–23 °C) and step (0.5 °C), minimum time between changes (60 min), changes per day (12), fallback setpoint, comfort band below/above the lower target (0.8/0.8 °C). See [Two zones](#two-zones-floor-heating-downstairs). |
+| Electric heater | Degree minutes per heater step (100), the heater max-power output (`number`, kW), its nominal power (default the entity's maximum), power step (0.5 kW), minimum time between writes (15 min) and writes per day (12). See [The electric heater](#the-electric-heater). |
 | Learning | Learn-from date, nightly fit time, starting time constant. Shows the regime breaks. |
 | Safety | Heartbeat lease (MQTT topic or helper) and the degree-minute margin. |
 | Advanced | Horizon, decision block length, switching cost, cold-case check, stale thresholds per input. |
