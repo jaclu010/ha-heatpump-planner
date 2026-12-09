@@ -164,9 +164,11 @@ ROBUST_BLOCKS = 4  # v0.4.2: blocks the bump may raise (within the pessimistic 6
 def robustness_bump(prob: DpProblem, sol: DpSolution, priced: bool = False) -> tuple[DpSolution, bool]:
     """If the pessimistic first 6 h fall below the floor, raise blocks 0–1 by one step (re-checked once).
 
-    v0.4.2 `priced`: the bump is chosen among candidates (one step on any of the first ROBUST_BLOCKS blocks,
-    or on blocks 0–1 together) by the exact simulation's cost, heater energy and tariff peak included, among
-    those that clear the pessimistic breach (else those that reduce it most). A candidate that adds no
+    v0.4.2 `priced`: the v0.4.1 bump is kept whenever it clears or clearly shrinks the breach without adding
+    heater in dear slots. Otherwise (a saturated compressor: the bump adds next to no heat) the bump is chosen
+    among candidates (one step on any of the first ROBUST_BLOCKS blocks, or the v0.4.1 bump) by the exact
+    simulation's cost, heater energy and tariff peak included, among those that clear the pessimistic breach
+    (else those that reduce it). A candidate that adds no
     compressor heat (the compressor is saturated there) only drains degree minutes; it is kept only when its
     heater cost is priced in and it is still the cheapest. A bump whose nominal plan runs more heater in a
     slot dearer than the original plan's dearest heater slot is never taken if a candidate avoids that.
@@ -179,17 +181,27 @@ def robustness_bump(prob: DpProblem, sol: DpSolution, priced: bool = False) -> t
         if breach0[0] <= 0:
             break
         cands = []
-        for ks in [(k,) for k in range(min(ROBUST_BLOCKS, prob.N))] + [tuple(range(min(2, prob.N)))]:
+        for ks in [(k,) for k in range(min(ROBUST_BLOCKS, prob.N))]:
             trial = sol.offsets.copy()
             for k in ks:
                 trial[k] += 1
             if prob.feasible(trial) and not any(np.array_equal(trial, c) for c in cands):
                 cands.append(trial)
-        if not cands:
-            break
+        old_bump = _v041_trial(prob, sol.offsets)
+        if np.array_equal(old_bump, sol.offsets):
+            if not cands:
+                break
+            old_bump = cands[0]
+        cands.append(old_bump)
         breach, _ = _pessimistic(prob, np.array(cands))
         sims = simulate_batch(prob, np.array(cands), sol.caps)
         dear = _dear_heater(prob, sol.sim)
+        v041 = len(cands) - 1  # blocks 0–1 together: the v0.4.1 bump, kept whenever it works and is clean
+        if (breach[v041] <= 0 or breach[v041] < breach0[0] - BUMP_EFFECT_K) and _dear_heater(
+            prob, sims[v041]
+        ) <= dear + 0.05:
+            sol, bumped = DpSolution(offsets=cands[v041], caps=sol.caps, sim=sims[v041]), True
+            continue
         ok = [i for i in range(len(cands)) if breach[i] <= 0]
         pool = ok or [i for i in range(len(cands)) if breach[i] < breach0[0] - 0.01]
         clean = [i for i in pool if _dear_heater(prob, sims[i]) <= dear + 0.05]
@@ -199,6 +211,20 @@ def robustness_bump(prob: DpProblem, sol: DpSolution, priced: bool = False) -> t
         best = min(pool, key=lambda i: sims[i].total)
         sol, bumped = DpSolution(offsets=cands[best], caps=sol.caps, sim=sims[best]), True
     return sol, bumped
+
+
+BUMP_EFFECT_K = 0.05  # a bump that shrinks the pessimistic breach by less than this adds next to no heat
+
+
+def _v041_trial(prob: DpProblem, offsets: np.ndarray) -> np.ndarray:
+    """The v0.4.1 bump: one step on blocks 0 and 1 where feasible."""
+    trial = offsets.copy()
+    for k in range(min(2, prob.N)):
+        up = trial.copy()
+        up[k] += 1
+        if prob.feasible(up):
+            trial = up
+    return trial
 
 
 def _dear_heater(prob: DpProblem, sim) -> float:
@@ -215,12 +241,7 @@ def _bump_v041(prob: DpProblem, sol: DpSolution) -> tuple[DpSolution, bool]:
     for _ in range(ROBUST_ROUNDS):
         if not _pessimistic_breach(prob, sol.offsets):
             break
-        trial = sol.offsets.copy()
-        for k in range(min(2, prob.N)):
-            up = trial.copy()
-            up[k] += 1
-            if prob.feasible(up):
-                trial = up
+        trial = _v041_trial(prob, sol.offsets)
         if np.array_equal(trial, sol.offsets):
             break
         sol, bumped = _with(prob, sol, trial), True

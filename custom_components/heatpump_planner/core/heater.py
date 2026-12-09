@@ -5,7 +5,7 @@ else, so it never saw that a higher offset on a saturated compressor only drains
 heater run. Here:
 
 * `refit`: ρ and a degree-minute shadow price λ from the exact simulation of a candidate plan. ρ is the
-  heater share that plan really gets (with the v0.4.1 risk ramp as a floor); λ (currency per K·h of shortfall
+  heater share that plan really gets; λ (currency per K·h of shortfall
   the heater does not cover) is the heater-weighted price of the heater runs that the shortfall feeds later
   (the DM deficit persists until DM is back at its maximum), so a shortfall ahead of a dear heater run costs
   what that run costs. The planner re-solves with them (a short fixed point) and keeps whichever candidate
@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .defaults import RHO_FAR
-from .heatpump import heat_kw_per_k, heater_risk
+from .heatpump import heat_kw_per_k
 from .types import HOUR_S, HeaterInputs, PlanInputs
 
 if TYPE_CHECKING:
@@ -35,6 +35,10 @@ if TYPE_CHECKING:
     from .optimizer import DpProblem
 
 HEATER_PASSES = 2  # extra DP solves of the fixed point (each only while the deadline allows)
+# a fixed-point candidate replaces the plan only when the exact simulation prices it this much lower (× p_ref):
+# below that the two are equal within the model's noise, and switching between them from one replan to the
+# next would only cost offset writes
+FIXED_POINT_MIN_GAIN = 0.5
 SATURATION_K = 0.05  # K of mean shortfall in a slot that counts as a saturated compressor
 HEATER_ON_KW = 0.05
 
@@ -87,10 +91,10 @@ def dm_shadow(prob: DpProblem, sim: SimCost) -> np.ndarray:
 
 def refit(prob: DpProblem, sim: SimCost) -> DpProblem:
     """The problem with ρ and λ taken from the exact simulation of a candidate plan."""
-    tr = sim.trace
-    dm_start = np.concatenate([[prob.inp.dm_now], np.asarray(tr.dm)[:-1]]) if tr.dm is not None else None
-    risk = heater_risk(dm_start, prob.inp.model.dm) if dm_start is not None else prob.rho
-    rho = np.clip(np.maximum(np.asarray(tr.rho), np.asarray(risk, dtype=float)), 0.0, 1.0)
+    # the heater share the exact simulation gives the plan (not v0.4.1's risk ramp, which credits heater heat
+    # ahead of the heater start: with λ pricing the shortfall that feeds the heater, the ramp's margin would
+    # count it twice and make the DP raise into heat that never comes)
+    rho = np.clip(np.asarray(sim.trace.rho, dtype=float), 0.0, 1.0)
     return replace(prob, rho=rho, dm_lambda=dm_shadow(prob, sim))
 
 

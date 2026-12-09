@@ -427,7 +427,7 @@ def _heater_fixed_point(prob: DpProblem, sol: DpSolution, offsets, deadline: flo
         cand = DpSolution(
             offsets=cand.offsets, caps=cand.caps, sim=simulate_policy(prob, cand.offsets, cand.caps)
         )
-        if cand.cost < best.cost - 1e-9:
+        if cand.cost < best.cost - heater.FIXED_POINT_MIN_GAIN * prob.p_ref:
             best = cand
         if np.array_equal(cand.offsets, cur.offsets):
             break
