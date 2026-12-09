@@ -21,6 +21,9 @@ money, and when it has no information it never lowers the offset.
   at its slot price (COP 1) and its power-tariff peak, instead of being avoided at all costs. Optionally its
   **max-power setting** becomes a third output, so a heater run never pushes the monthly power peak above a
   threshold you choose. Shadow by default.
+- **Heater-cap policy (v0.4.3, optional):** give the heat pump a total power allowance in the day tariff group
+  (at least a minimum you set, otherwise what this month's day peak leaves after the rest of the property) and
+  let the heater run free in the night group; the plan knows both and stores heat at night before a capped day.
 
 Requires Home Assistant **2026.10** or newer.
 
@@ -357,6 +360,39 @@ indoor temperature falls below your minimum: then the heater goes back to its no
   power** shows what it would write (`would_write`).
 
 Without the output nothing changes; without degree minutes the heater stays the v0.4.1 avoidance.
+
+**Heater-cap policy (v0.4.3, optional).** Two options under **Configure → Electric heater** change how the
+heater's max power is chosen when a power tariff with a day and a night group is set up:
+
+- **Heat pump day allowance, minimum** (F_min, kW). In the day group the heat pump *in total* (compressor, hot
+  water and heater) may draw `allowance = max(F_min, day peak − house)`, where *day peak* is this month's peak of
+  the day group (the same free level the tariff uses) and *house* is the property meter minus the heat pump's own
+  power. The heater gets what is left: `allowance − forecast compressor and hot-water draw` of the interval,
+  rounded down to the power step, never below 0. Example: day peak 5.5 kW, house 1.0 kW → the pump may use
+  4.5 kW. With a day peak of 4.5 kW, 3.5 kW is below a minimum of 4.0, so the pump may use 4.0 kW: the minimum
+  can raise the month's day peak a little, on purpose. For the running and the next tariff interval *house* is
+  the last hour's average; later intervals use the learned base-load profile (also property minus heat pump, from
+  the *Heat pump power for base load* entity, else the heat-pump power entity; without either, the whole
+  meter counts as house and the allowance is lower). A property meter that also measures other buildings or an
+  EV charger is fine: the tariff bills the property.
+- **Do not cap the heater in the night group.** The heater may use its nominal power at night (no threshold,
+  no reactive cut there).
+
+The plan uses these caps per slot: the exact simulation and the heater-share / degree-minute pricing see the
+heater limited in the day and free at night, so the optimizer can store heat in the (usually cheaper) night
+before a capped day. The plan's price comparison never lifts the policy's caps; only the minimum temperature
+does (the heater back to nominal at once). The reactive guard applies the same rule to live data (the allowance
+from the house load measured now), still within the daily write budget. In shadow the sensor previews the caps.
+
+How it combines with the **Effekttak** number: at 0 the policy alone decides in the day group, and the night
+group keeps v0.4.2's behaviour (this month's night peak) unless the night option is on. Above 0 it is a hard
+ceiling on the property's interval average on top of the day allowance (the lower of the two wins); with the
+night option on it does not apply in the night group. With both options unset everything is as in v0.4.2.
+
+The sensor **Heater: planned max power** shows `group` (the tariff group now), `allowance_kw`, `house_kw`,
+`day_peak_kw`, `uncapped` (night, no cap), `allowance_plan` (the allowance per interval), `plan` (the planned
+cap per interval), the guard's `live_allowance_kw` / `live_house_kw`, `threshold` (the property threshold of
+the current slot: in the day rule the allowance plus the house load) and `thresholds_by_group`.
 
 ## Migrating from nibepi price or indoor control
 

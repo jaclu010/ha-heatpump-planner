@@ -4,6 +4,60 @@ Each version's section is also its GitHub release text: the release workflow
 (`.github/workflows/release.yaml`) copies the section whose heading starts
 with `## <version>` when the tag `v<version>` is pushed.
 
+## 0.4.3 – 2026-12-09
+
+A heater-cap policy the plan knows about: a total power allowance for the
+heat pump in the day tariff group, and optionally no heater cap at night.
+
+- **Day allowance.** New option *Heat pump day allowance, minimum*
+  (F_min, kW). In the day tariff group the heat pump in total (compressor,
+  hot water and heater) may draw max(F_min, this month's day peak − house),
+  where *house* is the property meter minus the heat pump's own power. The
+  heater's max power is that allowance minus the interval's forecast
+  compressor and hot-water draw, rounded down to the power step. Example:
+  day peak 5.5 kW, house 1.0 kW → the pump may use 4.5 kW; with a day peak
+  of 4.5 kW the minimum of 4.0 kW applies (it may raise the month's day peak
+  a little, on purpose). *House* is the last hour's average for the running
+  and the next interval, the learned base-load profile after that.
+- **Night uncapped.** New option *Do not cap the heater in the night group*:
+  the heater may use its nominal power there (no threshold, no reactive
+  cut).
+- **In the plan, not only in the guard.** The per-slot caps go into the
+  exact simulation, the heater-share / degree-minute fixed point and the
+  tariff peak risk, so the optimizer sees the heater limited in the day and
+  free at night and can store heat at night before a capped day. The plan's
+  price comparison never lifts the policy's caps; the minimum temperature
+  still does. The reactive guard applies the same rule to live data (the
+  allowance from the house load measured now), within the daily write
+  budget. In shadow the sensor previews the caps.
+- **Effekttak.** Still an optional hard property ceiling when above 0 (the
+  lower of it and the day allowance wins; not applied in the night group
+  with the night option on). At 0 the policy decides alone.
+- **Sensor.** *Heater: planned max power* adds `group`, `allowance_kw`,
+  `house_kw`, `day_peak_kw`, `uncapped`, `allowance_plan` (per interval),
+  `live_allowance_kw`, `live_house_kw` and `thresholds_by_group`.
+- **Fix: `threshold`.** It showed the lowest threshold over the whole
+  horizon, i.e. the night group's peak while in the day group. It is now the
+  property threshold of the current slot (in the day rule: the allowance
+  plus the house load); the per-group values are in `thresholds_by_group`.
+- **Fix: reactive guard between ticks.** With *Effekttak* 0 the guard that
+  runs on meter changes between the 15-minute ticks had no tariff and never
+  cut; it now uses the current group's peak (or the policy).
+- **Unchanged without the options.** With both options unset the plan is
+  identical to v0.4.2 (tested).
+- **Simulation.** New S34: the S30 house in a −25 °C spell (the heater
+  runs day and night), day 06–23 with this month's peak 4.5 kW, night
+  peak 3.5 kW, F_min 4 and the night uncapped, against the same house with
+  both options unset (v0.4.2), 2 days: heater at night 34.3 → 42.1 kWh,
+  in the day 84.3 → 79.1 kWh, in the cheapest third 38.9 → 46.7 kWh;
+  indoor at 06:00 19.49/19.13 → 19.81/19.70 °C (stored at night); degree
+  hours below the band 40.3 → 33.9 K·h, below the minimum 0.38 → 0.17;
+  heater-cap writes 27 → 10; total cost −1.5 %. No day hour above
+  max(4 + house, day peak) (worst −0.11 kW; v0.4.2 +0.20 kW, which
+  released its caps where it priced that worth it). The night peak rises
+  (4.9 → 5.1 kW), as the night option allows. S30–S33 and the goldens are
+  unchanged.
+
 ## 0.4.2 – 2026-12-09
 
 The electric heater as a priced resource, an optional heater max-power
