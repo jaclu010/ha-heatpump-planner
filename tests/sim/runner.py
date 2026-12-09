@@ -215,6 +215,7 @@ def _loop(world: World, house: House, pol: object, start: int, end: int, offset:
             acc.heater(out.heater_kw, world.price_at(ts), world.band_at(ts))
             acc.minute(ts, world.price_at(ts), out.p_el, out.heater_kw, world.base_at(ts) + out.p_el,
                        house.st.t_air, c.lower[0], c.floor[0], c.quiet[0], quiet_floor)  # fmt: skip
+            acc.hourly_house[ts // 3600].append(world.base_at(ts))
             if house.p.lower is not None:
                 lt = world.sc.lower_target
                 acc.lower(house.st.t_low, lt - 0.8, lt + 0.8, out.q_low)

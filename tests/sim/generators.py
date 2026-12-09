@@ -100,6 +100,8 @@ COLD = WeatherStyle()
 MILD = WeatherStyle(mean=6.0, diurnal=2.0, synoptic_sigma=1.0, wind_mean=3.0)
 # v0.4.2 field case: a calm, cloudy cold spell, −5…−7 °C at night
 FIELD_COLD = WeatherStyle(mean=-4.5, diurnal=1.5, synoptic_sigma=0.5, wind_mean=2.0, clear_prob=0.0)
+# v0.4.3: the field case's calm, cloudy spell at −25 °C (the heater runs day and night)
+SPELL_25 = WeatherStyle(mean=-25.0, diurnal=1.5, synoptic_sigma=0.5, wind_mean=2.0, clear_prob=0.0)
 SNAP = WeatherStyle(mean=-20.0, diurnal=2.0, synoptic_sigma=1.5, wind_mean=2.0, clear_prob=0.6)
 
 

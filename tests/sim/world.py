@@ -62,6 +62,12 @@ class Scenario:
     heater_cap: bool = False  # the planner controls the heater's max power (v0.4.2 output)
     heater_cap_threshold_kw: float | None = None  # its power-peak threshold (None = this month's peak)
     heater_nominal_kw: float = 6.5
+    # v0.4.3 heater-cap policy: a day/night tariff (local hours of the day group; None = one group "all"), the
+    # night group's peak, and the two options
+    tariff_day_hours: tuple[int, int] | None = None
+    peak_night_kw: float | None = None
+    heater_allowance_min_kw: float | None = None
+    heater_night_uncapped: bool = False
     start_t_in: float | None = None  # indoor at the start (None = target)
     start_dm: float = 0.0
 

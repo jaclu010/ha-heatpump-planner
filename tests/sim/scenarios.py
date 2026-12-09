@@ -131,12 +131,50 @@ SCENARIOS: dict[str, Scenario] = {
             internal=0.35,
         ),
     ),
+    # v0.4.3: the field house in a harder cold snap (−25 °C), so the heater runs day and night, with a day/night
+    # power tariff (day 06–23, this month's day peak 4.5 kW, night peak 3.5 kW) and the heater-cap policy: the heat
+    # pump may draw max(4 kW, day peak − house) in the day, the heater is free at night. S34v: the same with both
+    # options unset (v0.4.2: the heater kept under each group's peak).
+    "S34": Scenario(
+        "S34_heater_policy",
+        days=2,
+        start=(2026, 12, 7),
+        weather=gen.SPELL_25,
+        price=gen.FIELD_DEC,
+        model="matched",
+        authority=3,
+        target=20.5,
+        comfort_min_below=1.7,
+        model_heater_start=-850.0,
+        peak_free_kw=4.5,
+        peak_night_kw=3.5,
+        tariff_day_hours=(6, 23),
+        heater_cap=True,
+        heater_allowance_min_kw=4.0,
+        heater_night_uncapped=True,
+        start_dm=-390.0,
+        truth=TruthParams(
+            cap_kw=2.9,
+            night_factor=0.78,
+            night_hours=(22, 6),
+            dip_hours=(0, 2),
+            dip_factor=0.55,
+            heater_start=-1060.0,
+            heater_dm_per_step=50.0,
+            heater_steps=13,
+            heater_step_kw=0.5,
+            internal=0.35,
+        ),
+    ),
     # v0.4.2 regression: mild, no saturation, no heater
     "S31": Scenario(
         "S31_mild_volatile", days=2, weather=gen.MILD, price=gen.VOLATILE, model="matched", authority=3
     ),
     "S13": Scenario("S13_mild_flat", days=3, weather=gen.MILD, price=gen.FLAT, model="matched", authority=3),
 }
+SCENARIOS["S34v"] = replace(
+    SCENARIOS["S34"], name="S34v_heater_v042", heater_allowance_min_kw=None, heater_night_uncapped=False
+)
 
 
 def get(name: str, days: float | None = None, **changes: object) -> Scenario:

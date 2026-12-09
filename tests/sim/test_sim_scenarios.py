@@ -235,3 +235,38 @@ def test_s33_passive_slab_shadow() -> None:
     assert m.sp_writes_per_day == 0
     assert m.kh_below_floor < 0.01
     assert m.kh_above_upper_low <= 0.5 * 2
+
+
+# --- v0.4.3: the heater-cap policy (day allowance, night uncapped) ---------------------------------------------
+
+
+def _by_group(metrics: Metrics) -> tuple[dict[str, float], float]:
+    """(heater kWh per tariff group, worst day hour's property mean above max(F_min + house, day peak))."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    sc = get("S34")
+    zone = ZoneInfo("Europe/Stockholm")
+    kwh, worst = {"day": 0.0, "night": 0.0}, -math.inf
+    for ts, prop, house, heater_kwh in metrics.hours:
+        day = sc.tariff_day_hours[0] <= datetime.fromtimestamp(ts, zone).hour < sc.tariff_day_hours[1]
+        kwh["day" if day else "night"] += heater_kwh
+        if day:
+            worst = max(worst, prop - max(sc.heater_allowance_min_kw + house, sc.peak_free_kw))
+    return kwh, worst
+
+
+def test_s34_heater_policy_precharges_at_night() -> None:
+    """A −25 °C spell, day peak 4.5 kW, night peak 3.5 kW. With F_min 4 and the night uncapped the plan moves heater
+    energy into the night (cheap, uncapped) and no day hour's property mean exceeds max(4 + house, day peak); the
+    same house with both options unset (v0.4.2) keeps the heater under the night peak and runs more of it in the
+    day."""
+    rule, v042 = m("S34", "planner", 2), m("S34v", "planner", 2)
+    (k_rule, worst), (k_v042, _) = _by_group(rule), _by_group(v042)
+    assert worst <= 0.05
+    assert k_rule["night"] >= k_v042["night"] + 3.0
+    assert k_rule["day"] <= k_v042["day"] - 2.0
+    assert rule.heater_cheap_kwh > v042.heater_cheap_kwh
+    assert rule.kh_below_floor <= v042.kh_below_floor + 0.05
+    assert rule.kh_below_lower <= v042.kh_below_lower
+    assert rule.heater_cap_writes <= 12 * 2

@@ -41,6 +41,9 @@ class Accumulator:
     heater_band_kwh: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     heater_cost: float = 0.0
     heater_writes: int = 0
+    # v0.4.3: per hour the house (non-heat-pump) load and the heater energy, next to hourly_kw (the property)
+    hourly_house: dict[int, list[float]] = field(default_factory=lambda: defaultdict(list))
+    hourly_heater_kwh: dict[int, float] = field(default_factory=lambda: defaultdict(float))
     trace: list[tuple] = field(
         default_factory=list
     )  # per quarter: ts, offset, T, DM, heater kW, cap, price, kW
@@ -74,6 +77,7 @@ class Accumulator:
             self.min_t_quiet = min(self.min_t_quiet, t_air)
             self.kh_below_quiet_floor += max(0.0, quiet_floor - t_air) * h
         self.hourly_kw[ts // 3600].append(house_kw)
+        self.hourly_heater_kwh[ts // 3600] += heater_kw * h
         self.prices.append(price)
 
     def wrote(self, ts: int, delta: int) -> None:
@@ -113,12 +117,14 @@ class Metrics:
     heater_cost: float = 0.0
     heater_cap_writes: int = 0
     trace: list = field(default_factory=list, repr=False)
+    # v0.4.3: (hour start, property mean kW, house mean kW, heater kWh) per simulated hour
+    hours: list = field(default_factory=list, repr=False)
 
     def row(self) -> dict:
         return {
             k: (round(float(v), 3) if isinstance(v, float) else v)
             for k, v in asdict(self).items()
-            if k != "trace"
+            if k not in ("trace", "hours")
         }
 
 
@@ -148,6 +154,8 @@ def finish(acc: Accumulator, policy: str, days: float, tariff_cost: float, end_t
         heater_cheap_kwh=acc.heater_band_kwh[0], heater_mid_kwh=acc.heater_band_kwh[1],
         heater_dear_kwh=acc.heater_band_kwh[2], heater_cost=acc.heater_cost, heater_cap_writes=acc.heater_writes,
         trace=acc.trace,
+        hours=[(hr * 3600, float(np.mean(v)), float(np.mean(acc.hourly_house.get(hr) or [math.nan])),
+                acc.hourly_heater_kwh.get(hr, 0.0)) for hr, v in sorted(acc.hourly_kw.items())],
     )  # fmt: skip
 
 

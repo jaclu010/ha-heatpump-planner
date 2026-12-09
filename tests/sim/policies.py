@@ -51,6 +51,10 @@ try:  # v0.4.2 (absent when the harness drives v0.4.1 code)
     from custom_components.heatpump_planner.core.types import HeaterInputs
 except ImportError:  # pragma: no cover - comparison runs only
     CapGuardInputs = decide_cap = HeaterInputs = None
+try:  # v0.4.3 heater-cap policy (absent when the harness drives older code)
+    from custom_components.heatpump_planner.core.heater_cap import live_threshold
+except ImportError:  # pragma: no cover - comparison runs only
+    live_threshold = None
 try:
     from custom_components.heatpump_planner.core.nowcast import NowcastState, correct, lead_margins
 except ImportError:  # pragma: no cover - optional
@@ -214,16 +218,52 @@ class Planner:
         kw.update({k: v for k, v in extra.items() if k in _PLAN_FIELDS and v is not None})
         return PlanInputs(**kw)
 
+    def _group(self, ts: int) -> str:
+        """Tariff group of `ts`: "day" / "night" with a day/night tariff (v0.4.3 scenarios), else "all"."""
+        hours = self.world.sc.tariff_day_hours
+        if hours is None:
+            return "all"
+        h = datetime.fromtimestamp(ts, ZoneInfo(TZ)).hour
+        return "day" if hours[0] <= h < hours[1] else "night"
+
+    def _peak(self, group: str) -> float | None:
+        sc = self.world.sc
+        if group == "night" and sc.peak_night_kw is not None:
+            return sc.peak_night_kw
+        return sc.peak_free_kw
+
     def _tariff(self, slot0: int, n: int) -> TariffContext | None:
-        """Power tariff on one hourly group with this month's peak so far as its free level."""
+        """Power tariff on one hourly group with this month's peak so far as its free level (v0.4.3: or a day and a
+        night group with their own peaks)."""
         sc, w = self.world.sc, self.world
         if sc.peak_free_kw is None:
             return None
         starts = [slot0 + i * SLOT_S for i in range(n)]
+        groups = tuple(self._group(t) for t in starts)
+        names = sorted(set(groups))
         return TariffContext(
-            group_of_slot=("all",) * n, base_kw=tuple(w.base_at(t) for t in starts), free_cap={"all": sc.peak_free_kw},
-            rate={"all": sc.peak_rate}, top_n={"all": sc.peak_top_n}, weight={"all": 1.0}, interval_s=3600,
+            group_of_slot=groups, base_kw=tuple(w.base_at(t) for t in starts),
+            free_cap={g: self._peak(g) for g in names}, rate={g: sc.peak_rate for g in names},
+            top_n={g: sc.peak_top_n for g in names}, weight={g: 1.0 for g in names}, interval_s=3600,
         )  # fmt: skip
+
+    def _policy_fields(self, now: int) -> dict:
+        """v0.4.3: the heater-cap policy fields as the coordinator builds them (house: the last hour's mean for the
+        running and the next hour, the base-load profile after that)."""
+        sc, w = self.world.sc, self.world
+        if sc.heater_allowance_min_kw is None and not sc.heater_night_uncapped:
+            return {}
+        slot0, n = now - now % SLOT_S, 36 * 4 + 8
+        starts = [slot0 + i * SLOT_S for i in range(n)]
+        last = float(np.mean([w.base_at(now - k * 60) for k in range(1, 61)]))
+        live_until = now - now % 3600 + 2 * 3600
+        groups = tuple(self._group(t) for t in starts)
+        return {
+            "allowance_min_kw": sc.heater_allowance_min_kw, "night_uncapped": sc.heater_night_uncapped,
+            "ceiling_kw": sc.heater_cap_threshold_kw, "groups": groups,
+            "group_peaks": tuple(self._peak(g) or math.nan for g in groups),
+            "house_kw": tuple(last if t < live_until else w.base_at(t) for t in starts),
+        }  # fmt: skip
 
     def _heater_inputs(self, s: Snapshot) -> object | None:
         """v0.4.2 heater max-power output (None: not configured, or v0.4.1 code)."""
@@ -233,8 +273,17 @@ class Planner:
         if self.heater_cap_kw is None:
             self.heater_cap_kw = sc.heater_nominal_kw
         thr = sc.heater_cap_threshold_kw if sc.heater_cap_threshold_kw is not None else sc.peak_free_kw
+        extra: dict = {}
+        if (
+            sc.tariff_day_hours is not None and sc.heater_cap_threshold_kw is None
+        ):  # per slot: the group's peak
+            slot0 = s.now - s.now % SLOT_S
+            per = tuple(self._peak(self._group(slot0 + i * SLOT_S)) or math.inf for i in range(36 * 4 + 8))
+            extra["thresholds"] = per
+            thr = min(per)
+        extra.update(self._policy_fields(s.now))
         return HeaterInputs(nominal_kw=sc.heater_nominal_kw, step_kw=0.5, min_kw=0.0, current_kw=self.heater_cap_kw,
-                            threshold_kw=thr if thr is not None else 1e9, plan_caps=True)  # fmt: skip
+                            threshold_kw=thr if thr is not None else 1e9, plan_caps=True, **extra)  # fmt: skip
 
     def _heater_write(self, s: Snapshot, inp: PlanInputs | None) -> None:
         """The heater-cap guard on the plan's cap (live; budget 12/day, 15 min apart, reactive in-interval)."""
@@ -246,7 +295,17 @@ class Planner:
         if hp is not None and hp.caps:
             planned = next((c for a, b, c in hp.caps if a <= s.now < b), hp.cap_now)
         c = self.world.comfort(s.now - s.now % SLOT_S)
-        thr = sc.heater_cap_threshold_kw if sc.heater_cap_threshold_kw is not None else sc.peak_free_kw
+        thr = (
+            sc.heater_cap_threshold_kw
+            if sc.heater_cap_threshold_kw is not None
+            else self._peak(self._group(s.now))
+        )
+        if live_threshold is not None and (
+            sc.heater_allowance_min_kw is not None or sc.heater_night_uncapped
+        ):
+            thr = live_threshold(self._group(s.now), thr, allowance_min_kw=sc.heater_allowance_min_kw,
+                                 night_uncapped=sc.heater_night_uncapped, day_peak_kw=self._peak("day"),
+                                 house_kw=self.world.base_at(s.now), ceiling_kw=sc.heater_cap_threshold_kw)  # fmt: skip
         g = CapGuardInputs(
             now=s.now, mode=Mode.LIVE, planned=planned, current=self.heater_cap_kw, nominal_kw=sc.heater_nominal_kw,
             step_kw=0.5, min_kw=0.0, min_interval_s=900, max_writes_day=12,
