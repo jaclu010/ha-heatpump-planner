@@ -63,6 +63,10 @@ class TruthParams:
     heater_hyst: float = 100.0
     heater_step_kw: float = 0.5
     heater_steps: int = 6
+    heater_dm_per_step: float = 100.0  # v0.4.2: DM between heater steps (NIBE 47209; 50 on some pumps)
+    # v0.4.2: the pump lowers its current max frequency for a while (e.g. around midnight): capacity × this
+    dip_hours: tuple[int, int] | None = None
+    dip_factor: float = 1.0
     p_hw: float = 1.8
     hw_minutes: int = 25
     hw_rate: tuple[float, ...] = tuple(
@@ -122,6 +126,7 @@ class House:
         self.rng = random.Random(self.seed)
         self.st = TruthState(t_air=20.0, t_mass=20.0, tf=0.0, ts_cmd=30.0)
         self.low_sp = 20.0  # the lower thermostats' setpoint (written by a policy)
+        self.heater_cap_kw = math.inf  # v0.4.2: the heater's max power (written by a policy)
 
     def init(self, t_out: float, t_in: float = 20.0, t_low: float | None = None) -> None:
         """Start at a steady state for `t_out` with mass and air at `t_in` (and the slab holding `t_low`)."""
@@ -144,7 +149,23 @@ class House:
         hour = datetime.fromtimestamp(ts, ZoneInfo(self.tz)).hour
         lo, hi = p.night_hours
         night = hour >= lo or hour < hi
-        return p.cap_kw * (1.0 + 0.01 * t_out) * (p.night_factor if night else 1.0)
+        dip = p.dip_hours is not None and p.dip_hours[0] <= hour < p.dip_hours[1]
+        return (
+            p.cap_kw
+            * (1.0 + 0.01 * t_out)
+            * (p.night_factor if night else 1.0)
+            * (p.dip_factor if dip else 1.0)
+        )
+
+    def max_freq_share(self, ts: int) -> float:
+        """The pump's current max frequency as a share of its daytime max (night factor and dip)."""
+        return self.capacity(ts, 0.0) / self.p.cap_kw
+
+    def heater_power(self, dm: float) -> float:
+        """Heater kW the pump asks for at `dm` (steps of heater_step_kw per heater_dm_per_step), capped."""
+        p = self.p
+        steps = min(p.heater_steps, 1 + int((p.heater_start - dm) // p.heater_dm_per_step))
+        return min(max(1, steps) * p.heater_step_kw, self.heater_cap_kw)
 
     def cop(self, ts: float, load: float) -> float:
         return min(5.0, max(1.8, 4.2 - 0.07 * (ts - 30.0) - 0.6 * load))
@@ -188,8 +209,7 @@ class House:
             else:
                 st.heater_on = st.dm <= p.heater_start
             if st.heater_on:
-                steps = min(p.heater_steps, 1 + int((p.heater_start - st.dm) // 100))
-                heater = min(max(1, steps) * p.heater_step_kw, max(demand - q_comp, 0.0))
+                heater = min(self.heater_power(st.dm), max(demand - q_comp, 0.0))
             q_tot = q_comp + heater
             share = d_low / demand if demand > 0 else 0.0
             q_low, q_heat = q_tot * share, q_tot * (1.0 - share)
@@ -217,8 +237,7 @@ class House:
             else:
                 st.heater_on = st.dm <= p.heater_start
             if st.heater_on:
-                steps = min(p.heater_steps, 1 + int((p.heater_start - st.dm) // 100))
-                heater = min(max(1, steps) * p.heater_step_kw, max(demand - q_comp, 0.0))
+                heater = min(self.heater_power(st.dm), max(demand - q_comp, 0.0))
             q_heat = q_comp + heater
             ts_act = st.t_air + q_heat / p.k_em
             if p.hw_realistic:

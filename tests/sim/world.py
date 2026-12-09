@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -53,12 +53,23 @@ class Scenario:
     target: float = 20.0
     flex: float = 1.0  # PlannerSettings.flex_scale
     lower_target: float = 20.0  # v0.4 two-zone: the downstairs comfort target (and the constant setpoint)
+    # v0.4.2 heater / power-tariff case
+    comfort_min_below: float = 1.5  # minimum temperature = target − this
+    model_heater_start: float | None = None  # the planner's learned heater start (None = the truth's)
+    peak_free_kw: float | None = None  # power tariff: this month's peak so far (kW, hourly mean); None = off
+    peak_rate: float = 60.0  # currency per kW of the monthly peak (mean of top 3)
+    peak_top_n: int = 3
+    heater_cap: bool = False  # the planner controls the heater's max power (v0.4.2 output)
+    heater_cap_threshold_kw: float | None = None  # its power-peak threshold (None = this month's peak)
+    heater_nominal_kw: float = 6.5
+    start_t_in: float | None = None  # indoor at the start (None = target)
+    start_dm: float = 0.0
 
 
 def comfort_settings(sc: Scenario) -> ComfortSettings:
     t = sc.target
     return ComfortSettings(
-        day_target=t, band_below=0.3, band_above=1.0, comfort_min=t - 1.5, quiet_enabled=sc.quiet,
+        day_target=t, band_below=0.3, band_above=1.0, comfort_min=t - sc.comfort_min_below, quiet_enabled=sc.quiet,
         quiet_start_min=22 * 60, quiet_end_weekday_min=6 * 60, quiet_end_weekend_min=8 * 60,
         quiet_setback=1.0, quiet_floor=t - 1.0, morning_ramp_h=1.0, early_start_earliest_min=18 * 60,
     )  # fmt: skip
@@ -84,9 +95,23 @@ class World:
         self.base = gen.base_load(self.t0, hours, TZ, sc.seed, sc.base_spikes_per_day)
         self.comfort_s = comfort_settings(sc)
         self._comfort: dict[int, ComfortSchedule] = {}
+        self._band: dict[int, int] = {}
 
     def price_at(self, ts: int) -> float:
         return float(self.prices[(ts - self.t0) // SLOT_S])
+
+    def band_at(self, ts: int) -> int:
+        """0/1/2: the slot's price in the cheapest / middle / dearest third of its local day."""
+        slot = ts - ts % SLOT_S
+        if slot not in self._band:
+            t = datetime.fromtimestamp(slot, ZoneInfo(TZ))
+            d0 = int(datetime(t.year, t.month, t.day, tzinfo=ZoneInfo(TZ)).timestamp())
+            d1 = int((datetime(t.year, t.month, t.day, tzinfo=ZoneInfo(TZ)) + timedelta(days=1)).timestamp())
+            slots = list(range(d0, d1, SLOT_S))
+            ranked = sorted((self.price_at(s), s) for s in slots)
+            for r, (_, s) in enumerate(ranked):
+                self._band[s] = min(2, 3 * r // len(ranked))
+        return self._band[slot]
 
     def base_at(self, ts: int) -> float:
         return float(self.base[(ts - self.t0) // HOUR_S])
@@ -179,13 +204,27 @@ def matched_fit(p: TruthParams, now: int, lower: bool = True) -> ModelFit:
     )  # fmt: skip
 
 
+def with_heater_start(fit: ModelFit, heater_start: float | None) -> ModelFit:
+    """The fit with a learned heater start that differs from the truth (as in the field)."""
+    if heater_start is None:
+        return fit
+    from dataclasses import replace
+
+    return replace(fit, dm=replace(fit.dm, heater_start=heater_start))
+
+
 def _cap_factor(p: TruthParams) -> tuple[float, ...]:
     lo, hi = p.night_hours
+    # the dip (the pump's own, recent max-frequency cut) is not in the learned profile: only the live max
+    # frequency shows it
     return tuple(p.night_factor if (h >= lo or h < hi) else 1.0 for h in range(24))
 
 
 def _dm(p: TruthParams) -> DmParams:
+    extra = {}
+    if "dm_per_step" in {f.name for f in fields(DmParams)}:  # v0.4.2 (the harness also runs v0.4.1 code)
+        extra["dm_per_step"] = p.heater_dm_per_step
     return DmParams(
         enabled=True, heater_start=p.heater_start, heater_hyst=p.heater_hyst, k_cap=60.0, k_hw=60.0, k_rec=60.0,
-        dm_max=0.0, heater_step_kw=p.heater_step_kw, heater_steps=p.heater_steps, rho_no_dm=0.5,
+        dm_max=0.0, heater_step_kw=p.heater_step_kw, heater_steps=p.heater_steps, rho_no_dm=0.5, **extra,
     )  # fmt: skip

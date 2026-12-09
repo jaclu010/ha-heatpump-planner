@@ -41,6 +41,40 @@ SCENARIOS: dict[str, Scenario] = {
         authority=3,
         truth=TruthParams(lower=LowerTruth(), cap_kw=8.0),
     ),
+    # v0.4.2 field case (8–9 Dec): an exhaust-air pump saturated overnight at −5…−7 °C, its max frequency cut
+    # around midnight, the heater starting at −1060 DM (learned −850) in 0.5 kW steps per 50 DM, cheap 23–06,
+    # dear 07–10 and 16–19, this month's peak 6.4 kW. Starts at 18:00 with DM already at −390.
+    "S30": Scenario(
+        "S30_saturated_heater",
+        days=2,
+        start=(2026, 12, 7),
+        weather=gen.FIELD_COLD,
+        price=gen.FIELD_DEC,
+        model="matched",
+        authority=3,
+        target=20.5,
+        comfort_min_below=1.7,
+        model_heater_start=-850.0,
+        peak_free_kw=6.4,
+        heater_cap=True,
+        start_dm=-390.0,
+        truth=TruthParams(
+            cap_kw=2.9,
+            night_factor=0.78,
+            night_hours=(22, 6),
+            dip_hours=(0, 2),
+            dip_factor=0.55,
+            heater_start=-1060.0,
+            heater_dm_per_step=50.0,
+            heater_steps=13,
+            heater_step_kw=0.5,
+            internal=0.35,
+        ),
+    ),
+    # v0.4.2 regression: mild, no saturation, no heater
+    "S31": Scenario(
+        "S31_mild_volatile", days=2, weather=gen.MILD, price=gen.VOLATILE, model="matched", authority=3
+    ),
     "S13": Scenario("S13_mild_flat", days=3, weather=gen.MILD, price=gen.FLAT, model="matched", authority=3),
 }
 

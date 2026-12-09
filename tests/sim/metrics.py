@@ -37,6 +37,18 @@ class Accumulator:
     kh_above_upper_low: float = 0.0
     sp_writes: int = 0
     q_low_kwh: float = 0.0
+    # v0.4.2: heater by price band (the day's cheapest / middle / dearest third) and its money
+    heater_band_kwh: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    heater_cost: float = 0.0
+    heater_writes: int = 0
+    trace: list[tuple] = field(
+        default_factory=list
+    )  # per quarter: ts, offset, T, DM, heater kW, cap, price, kW
+
+    def heater(self, kw: float, price: float, band: int) -> None:
+        h = 1.0 / 60.0
+        self.heater_band_kwh[band] += kw * h
+        self.heater_cost += price * kw * h
 
     def lower(self, t_low: float, lower: float, upper: float, q_low: float) -> None:
         h = 1.0 / 60.0
@@ -95,14 +107,29 @@ class Metrics:
     kh_above_upper_low: float = 0.0
     sp_writes_per_day: float = 0.0
     slab_heat_kwh: float = 0.0
+    heater_cheap_kwh: float = 0.0
+    heater_mid_kwh: float = 0.0
+    heater_dear_kwh: float = 0.0
+    heater_cost: float = 0.0
+    heater_cap_writes: int = 0
+    trace: list = field(default_factory=list, repr=False)
 
     def row(self) -> dict:
-        return {k: (round(float(v), 3) if isinstance(v, float) else v) for k, v in asdict(self).items()}
+        return {
+            k: (round(float(v), 3) if isinstance(v, float) else v)
+            for k, v in asdict(self).items()
+            if k != "trace"
+        }
 
 
 def finish(acc: Accumulator, policy: str, days: float, tariff_cost: float, end_t: float, target: float,
-           c_total: float, solve_ms: list[float], stored_low_kwh: float = 0.0) -> Metrics:  # fmt: skip
-    """`stored_low_kwh`: heat stored downstairs (slab + room) above its target state at the end (two-zone)."""
+           c_total: float, solve_ms: list[float], stored_low_kwh: float = 0.0,
+           peak_free_kw: float | None = None, peak_rate: float = 0.0, peak_top_n: int = 1) -> Metrics:  # fmt: skip
+    """`stored_low_kwh`: heat stored downstairs (slab + room) above its target state at the end (two-zone).
+    With `peak_free_kw` the tariff cost is the marginal monthly charge of an hourly peak above it."""
+    if peak_free_kw is not None and acc.hourly_kw:
+        top = max(float(np.mean(v)) for v in acc.hourly_kw.values())
+        tariff_cost += peak_rate * max(0.0, top - peak_free_kw) / peak_top_n
     total = acc.energy_cost + tariff_cost
     stored_kwh_el = ((end_t - target) * c_total + stored_low_kwh) / COP_NOMINAL
     peaks = [float(np.mean(v)) for v in acc.hourly_kw.values()]
@@ -118,6 +145,9 @@ def finish(acc: Accumulator, policy: str, days: float, tariff_cost: float, end_t
         mean_t_low=acc.t_low_sum / acc.low_minutes if acc.low_minutes else math.nan,
         min_t_low=acc.min_t_low if acc.low_minutes else math.nan, kh_below_lower_low=acc.kh_below_lower_low,
         kh_above_upper_low=acc.kh_above_upper_low, sp_writes_per_day=acc.sp_writes / days, slab_heat_kwh=acc.q_low_kwh,
+        heater_cheap_kwh=acc.heater_band_kwh[0], heater_mid_kwh=acc.heater_band_kwh[1],
+        heater_dear_kwh=acc.heater_band_kwh[2], heater_cost=acc.heater_cost, heater_cap_writes=acc.heater_writes,
+        trace=acc.trace,
     )  # fmt: skip
 
 
@@ -142,4 +172,17 @@ def table_two_zone(rows: list[Metrics]) -> str:
     for m in rows:
         r = m.row()
         lines.append("| " + " | ".join(str(r[c]) for c in TWO_ZONE_COLS) + " |")
+    return "\n".join(lines)
+
+
+HEATER_COLS = ["policy", "total_adj", "total", "tariff_cost", "kwh", "heater_kwh", "heater_cheap_kwh", "heater_mid_kwh",
+               "heater_dear_kwh", "heater_cost", "min_t", "kh_below_lower", "kh_below_floor", "max_day_peak_kw",
+               "writes_per_day", "heater_cap_writes", "p95_solve_ms"]  # fmt: skip
+
+
+def table_heater(rows: list[Metrics]) -> str:
+    lines = ["| " + " | ".join(HEATER_COLS) + " |", "|" + "---|" * len(HEATER_COLS)]
+    for m in rows:
+        r = m.row()
+        lines.append("| " + " | ".join(str(r[c]) for c in HEATER_COLS) + " |")
     return "\n".join(lines)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -25,10 +25,14 @@ from custom_components.heatpump_planner.core.types import (
     PlanInputs,
     PlannerSettings,
     PlanResult,
+    TariffContext,
     WriteLimits,
 )
 
-from .world import SLOT_S, TZ, World, matched_fit
+from .world import SLOT_S, TZ, World, matched_fit, with_heater_start
+
+_PLAN_FIELDS = {f.name for f in fields(PlanInputs)}
+_GUARD_FIELDS = {f.name for f in fields(GuardInputs)}  # the harness also drives v0.4.1 code (comparison runs)
 
 P_GAIN = 1.0  # baseline P-term: steps per K below target
 OFFSETS = range(-10, 11)  # the pump's entity range (the planner's own range is narrower)
@@ -42,6 +46,11 @@ try:  # the production estimator and nowcast when present
     from custom_components.heatpump_planner.core.estimator import IndoorEstimator, StepDrivers
 except ImportError:  # pragma: no cover - optional
     IndoorEstimator = StepDrivers = None
+try:  # v0.4.2 (absent when the harness drives v0.4.1 code)
+    from custom_components.heatpump_planner.core.heater_cap import CapGuardInputs, decide_cap
+    from custom_components.heatpump_planner.core.types import HeaterInputs
+except ImportError:  # pragma: no cover - comparison runs only
+    CapGuardInputs = decide_cap = HeaterInputs = None
 try:
     from custom_components.heatpump_planner.core.nowcast import NowcastState, correct, lead_margins
 except ImportError:  # pragma: no cover - optional
@@ -63,6 +72,10 @@ class Snapshot:
     hw: bool
     tf_pump: float  # the pump's own outdoor filter (oracle only)
     t_low_rep: float | None = None  # v0.4: last reported downstairs value (two-zone truth)
+    max_freq_share: float = 1.0  # v0.4.2: the pump's current max frequency / its daytime max
+    grid_kwh_interval: float = 0.0  # v0.4.2: grid energy so far in the current (hourly) tariff interval
+    interval_start: int | None = None
+    grid_kw: float = 0.0  # the property's power now
 
 
 @dataclass
@@ -124,10 +137,13 @@ class Planner:
         sc = world.sc
         self.lower = lower if sc.truth.lower is not None else None
         joint = self.lower in ("off", "shadow", "live")
-        self.fit: ModelFit = (
-            fit if fit is not None and not oracle else matched_fit(sc.truth, world.start, lower=joint)
+        self.fit: ModelFit = with_heater_start(
+            fit if fit is not None and not oracle else matched_fit(sc.truth, world.start, lower=joint),
+            sc.model_heater_start,
         )
         self.low_sp: float | None = sc.lower_target if self.lower is not None else None
+        self.heater_cap_kw: float | None = None  # v0.4.2 heater max power in force (None: not controlled)
+        self.cap_writes: list[int] = []
         self.sp_writes: list[tuple[int, float]] = []
         self.slab: float | None = None
         self.slab_ts: int | None = None
@@ -185,14 +201,65 @@ class Planner:
             prev_bases = tuple((b.start + k * SLOT_S, b.base_offset) for b in self.last.blocks
                                for k in range((b.end - b.start) // SLOT_S))  # fmt: skip
         lower, t_adj = self._lower_inputs(s, t_in)
-        return PlanInputs(
+        extra = {"max_freq_now": s.max_freq_share, "heater": self._heater_inputs(s)}
+        kw = dict(  # noqa: C408 - keyword form, filtered for the v0.4.1 comparison runs
             now=s.now, tz=TZ, deadline_s=8.0, t_in=t_in, t_in_sigma=sigma, t_out_meas=t_meas, ts_now=s.ts_calc,
             ts_now_kind="calculated", offset_now=float(s.offset), t_out_f_now=s.tf_pump if self.oracle else self.tf,
             dm_now=s.dm, heater_kw_now=s.heater_kw, hw_now=s.hw, t_adj_now=t_adj, lower=lower,
             prices=w.price_series(s.now, self.oracle), weather=weather, comfort=w.comfort(slot0), model=self._model(),
             settings=self.settings, hw_share=tuple(self.fit.hw_profile[h] for h in hours), hw_blocks=(),
-            tariff=None, lead_margin=lead, p_ref=w.p_ref(s.now), prev_plan_offsets=prev, prev_plan_bases=prev_bases,
+            tariff=self._tariff(slot0, n), lead_margin=lead, p_ref=w.p_ref(s.now), prev_plan_offsets=prev,
+            prev_plan_bases=prev_bases,
         )  # fmt: skip
+        kw.update({k: v for k, v in extra.items() if k in _PLAN_FIELDS and v is not None})
+        return PlanInputs(**kw)
+
+    def _tariff(self, slot0: int, n: int) -> TariffContext | None:
+        """Power tariff on one hourly group with this month's peak so far as its free level."""
+        sc, w = self.world.sc, self.world
+        if sc.peak_free_kw is None:
+            return None
+        starts = [slot0 + i * SLOT_S for i in range(n)]
+        return TariffContext(
+            group_of_slot=("all",) * n, base_kw=tuple(w.base_at(t) for t in starts), free_cap={"all": sc.peak_free_kw},
+            rate={"all": sc.peak_rate}, top_n={"all": sc.peak_top_n}, weight={"all": 1.0}, interval_s=3600,
+        )  # fmt: skip
+
+    def _heater_inputs(self, s: Snapshot) -> object | None:
+        """v0.4.2 heater max-power output (None: not configured, or v0.4.1 code)."""
+        sc = self.world.sc
+        if not sc.heater_cap or HeaterInputs is None:
+            return None
+        if self.heater_cap_kw is None:
+            self.heater_cap_kw = sc.heater_nominal_kw
+        thr = sc.heater_cap_threshold_kw if sc.heater_cap_threshold_kw is not None else sc.peak_free_kw
+        return HeaterInputs(nominal_kw=sc.heater_nominal_kw, step_kw=0.5, min_kw=0.0, current_kw=self.heater_cap_kw,
+                            threshold_kw=thr if thr is not None else 1e9, plan_caps=True)  # fmt: skip
+
+    def _heater_write(self, s: Snapshot, inp: PlanInputs | None) -> None:
+        """The heater-cap guard on the plan's cap (live; budget 12/day, 15 min apart, reactive in-interval)."""
+        r, sc = self.last, self.world.sc
+        if not sc.heater_cap or decide_cap is None or self.heater_cap_kw is None or r is None:
+            return
+        hp = getattr(r, "heater", None)
+        planned = None
+        if hp is not None and hp.caps:
+            planned = next((c for a, b, c in hp.caps if a <= s.now < b), hp.cap_now)
+        c = self.world.comfort(s.now - s.now % SLOT_S)
+        thr = sc.heater_cap_threshold_kw if sc.heater_cap_threshold_kw is not None else sc.peak_free_kw
+        g = CapGuardInputs(
+            now=s.now, mode=Mode.LIVE, planned=planned, current=self.heater_cap_kw, nominal_kw=sc.heater_nominal_kw,
+            step_kw=0.5, min_kw=0.0, min_interval_s=900, max_writes_day=12,
+            writes_24h=sum(1 for t in self.cap_writes if t > s.now - 86400),
+            last_write_ts=self.cap_writes[-1] if self.cap_writes else None, hold_until=None,
+            ready_since=self.world.start, t_in=inp.t_in if inp is not None else self.t_last,
+            t_in_sigma=inp.t_in_sigma if inp is not None else 0.1, floor=c.floor[0], threshold_kw=thr,
+            interval_s=3600, interval_kwh=s.grid_kwh_interval, grid_kw=s.grid_kw, heater_kw=s.heater_kw,
+        )  # fmt: skip
+        dec = decide_cap(g)
+        if dec.write and dec.value is not None:
+            self.heater_cap_kw = dec.value
+            self.cap_writes.append(s.now)
 
     def _lower_inputs(self, s: Snapshot, t_up: float) -> tuple[LowerZoneInputs | None, float | None]:
         """As the coordinator builds them: the reported downstairs value, the slab tracker, the setpoint."""
@@ -259,6 +326,7 @@ class Planner:
             inp, solve_ms = None, math.nan
         r = self.last
         self._lower_write(s, inp)
+        self._heater_write(s, inp)
         block = next((b for b in r.blocks if b.start <= s.now < b.end), r.blocks[0])
         c = w.comfort(s.now - s.now % SLOT_S)
         t_in = inp.t_in if inp is not None else self.t_last
@@ -268,8 +336,12 @@ class Planner:
                 s.now, block.offset, block.base_offset, c.quiet[0], str(block.reason), solve_ms, str(r.tier)
             )
         )
+        hp = getattr(r, "heater", None)
+        planned = bool(hp is not None and hp.planned_now and block is r.blocks[0]
+                       and (self.heater_cap_kw is None or self.heater_cap_kw >= 0.5))  # fmt: skip
+        extra = {"heater_planned": planned} if "heater_planned" in _GUARD_FIELDS else {}
         g = GuardInputs(
-            now=s.now, mode=Mode.LIVE, tier=r.tier, requested=block.offset, current=float(s.offset),
+            **extra, now=s.now, mode=Mode.LIVE, tier=r.tier, requested=block.offset, current=float(s.offset),
             output_available=True, entity_min=OFFSETS[0], entity_max=OFFSETS[-1], entity_step=1.0,
             settings=self.settings, limits=LIMITS, last_write_ts=self.writes[-1][0] if self.writes else None,
             last_write_value=self.writes[-1][1] if self.writes else None,

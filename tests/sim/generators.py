@@ -25,11 +25,20 @@ class PriceStyle:
     adders: float = 0.45 + 0.05 * 1.25  # energy tax + a typical markup incl. VAT
     grid_day: float = 0.30
     grid_night: float = 0.15
+    # v0.4.2: a fixed total price per local hour (24 values, small noise added); None = the generated market
+    scripted: tuple[float, ...] | None = None
 
 
 VOLATILE = PriceStyle()
 # v0.4 two-zone scenario: a typical winter day, cheap night and an expensive evening, ~1-3 SEK/kWh
 EVENING = PriceStyle(level=1.0, level_sigma=0.15, shape=1.8, noise=0.05, spike_rate=0.0, negative_rate=0.0)
+# v0.4.2 field case (8–9 Dec): cheap 23–06, dear 07–10 and 16–19 (total SEK/kWh)
+FIELD_DEC = PriceStyle(
+    noise=0.03,
+    scripted=tuple(
+        0.9 if (h >= 23 or h < 6) else 3.6 if 7 <= h < 10 else 3.0 if 16 <= h < 19 else 1.6 for h in range(24)
+    ),
+)
 FLAT = PriceStyle(level=0.6, level_sigma=0.05, shape=0.03, noise=0.01, spike_rate=0.0, negative_rate=0.0,
                   grid_day=0.27, grid_night=0.27)  # fmt: skip
 
@@ -52,6 +61,9 @@ def prices(start: int, n_slots: int, tz: str, seed: int, style: PriceStyle = VOL
         if day not in day_level:
             day_level[day] = style.level * math.exp(rng.normal(0.0, style.level_sigma))
         hour = t.hour + t.minute / 60
+        if style.scripted is not None:
+            out[i] = style.scripted[t.hour] * (1.0 + rng.normal(0.0, style.noise))
+            continue
         if t.minute == 0:
             spike = 0.0
             if rng.random() < style.spike_rate:
@@ -86,6 +98,8 @@ class WeatherStyle:
 
 COLD = WeatherStyle()
 MILD = WeatherStyle(mean=6.0, diurnal=2.0, synoptic_sigma=1.0, wind_mean=3.0)
+# v0.4.2 field case: a calm, cloudy cold spell, −5…−7 °C at night
+FIELD_COLD = WeatherStyle(mean=-4.5, diurnal=1.5, synoptic_sigma=0.5, wind_mean=2.0, clear_prob=0.0)
 SNAP = WeatherStyle(mean=-20.0, diurnal=2.0, synoptic_sigma=1.5, wind_mean=2.0, clear_prob=0.6)
 
 
