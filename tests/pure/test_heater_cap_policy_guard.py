@@ -182,6 +182,5 @@ def test_a_small_budget_still_allows_a_cap() -> None:
     """With 3 writes a day (1 normal + the reserve) the one normal write may cap."""
     dec = decide_cap(g(CapPolicy(near=near(3.2, 4.0)), max_writes_day=3))
     assert dec.write
-    assert decide_cap(g(CapPolicy(near=near(2.4, 4.0)), current=3.0, max_writes_day=3, writes_24h=1)).reason == (
-        Reason.WRITE_BUDGET
-    )
+    after_one = g(CapPolicy(near=near(2.4, 4.0)), current=3.0, max_writes_day=3, writes_24h=1)
+    assert decide_cap(after_one).reason == Reason.WRITE_BUDGET
