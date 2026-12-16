@@ -93,6 +93,7 @@ async def async_get_config_entry_diagnostics(
             "hot_water": {**rt.hw.as_dict(), "blocks": serialize.dump(list(coord.hw_blocks))},
             "savings": coord.savings,
             "forecast_err": coord.fc_err.to_dict(),
+            "forecast_verify": {**coord.forecast_report(), "state": coord.fc_verify.to_dict()},  # v0.4.4
             "buffer": {"rows": len(rt.buf), "events": len(rt.buf.events().t)},
             "timing": _timing(list(coord.timing)),
             "lower": {  # v0.4 lower zone; empty report without one

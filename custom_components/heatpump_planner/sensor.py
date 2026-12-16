@@ -105,7 +105,15 @@ def _status_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
         ],
         "warnings": list(s.warnings),
         **({"lower": {k: s.lower.get(k) for k in LOWER_STATUS_KEYS}} if s.lower else {}),
+        "forecast_error": _forecast_error(c),
     }
+
+
+def _forecast_error(c: PlannerCoordinator) -> dict[str, Any]:
+    """v0.4.4: outdoor forecast MAE / bias (forecast − measured, K) per lead over 7 days, the weather source and
+    its last fetch."""
+    rep = c.forecast_report()
+    return {"source": rep["source"], "fetched_at": _iso(rep["fetched_at"]), **rep["leads"]}
 
 
 def _lower_setpoint_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:

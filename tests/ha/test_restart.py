@@ -70,13 +70,16 @@ async def test_state_restored(
     hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker, hass_storage: dict[str, Any]
 ) -> None:
     await prepare(hass, freezer, aioclient_mock, indoor=20.0, output=-3)
+    day = T0 // 86400
     hass_storage[KEY] = stored(
         override=[2, T0 + 7200],
         writer={"last_write_ts": T0 - 600, "last_write_value": -1.0, "lockout_until": T0 + 3600,
                 "external_hold_until": T0 + 1800},
+        forecast_verify={"days": {str(day): {"6": [12.0, -6.0, 8.0]}}},  # v0.4.4
     )  # fmt: skip
     entry = await setup_entry(hass)
     rt = entry.runtime_data
+    assert rt.coordinator.fc_verify.stats()["6h"] == {"mae": 1.5, "bias": -0.75, "n": 8}
     assert rt.coordinator.mode == Mode.LIVE and rt.writer.mode == Mode.LIVE
     assert rt.writer.last_write == (T0 - 600, -1.0)
     assert rt.writer.external.lockout_until == T0 + 3600

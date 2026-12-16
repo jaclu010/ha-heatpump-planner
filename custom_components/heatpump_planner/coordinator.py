@@ -133,7 +133,7 @@ from .core.hwmodel import (
     share_reduction,
     tank_kwh_per_k,
 )
-from .core.nowcast import ForecastErrorStats, NowcastState, correct, lead_margins
+from .core.nowcast import ForecastErrorStats, ForecastVerification, NowcastState, correct, lead_margins
 from .core.planner import plan
 from .core.price_model import (
     GridFeeCheck,
@@ -304,6 +304,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         nc = stored.get("nowcast") or {}
         self.nowcast = NowcastState(nc.get("night_bias"), nc.get("night_bias_ts"))
         self.fc_err = ForecastErrorStats.from_dict(stored.get("forecast_err") or {})
+        self.fc_verify = ForecastVerification.from_dict(stored.get("forecast_verify"))  # v0.4.4
         self.grid_check = GridFeeCheck(**(stored.get("grid_check") or {}))
         pc = stored.get("price_check")
         self.price_check = PriceCheck.from_dict(pc if isinstance(pc, dict) else {})
@@ -600,6 +601,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "price_history": self.price_history.to_dict(),
             "nowcast": {"night_bias": self.nowcast.night_bias, "night_bias_ts": self.nowcast.night_bias_ts},
             "forecast_err": self.fc_err.to_dict(),
+            "forecast_verify": self.fc_verify.to_dict(),
             "grid_check": asdict(self.grid_check),
             "price_check": self.price_check.to_dict(),
             "savings": self.savings,
@@ -957,6 +959,20 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         fresh = snap.outdoor.health == Health.OK and (snap.outdoor.age_s or 0) < d.NOWCAST_FRESH_S
         if fresh and snap.outdoor.value is not None and self._ghi_at(weather, now) < d.NOWCAST_GHI_MAX:
             self.fc_err.observe(now, snap.outdoor.value)
+        # v0.4.4: verify the provider's own forecast (not the nowcast-corrected one) at all hours
+        raw = self.rt.weather.series()
+        if raw is not None and raw.t_out:
+            self.fc_verify.issue(now, lambda ts: self._series_at(raw, "t_out", ts))
+        self.fc_verify.measure(now, snap.outdoor.value if fresh else None)
+
+    def forecast_report(self) -> dict[str, Any]:
+        """v0.4.4: the weather source, its last fetch and the outdoor forecast's MAE / bias per lead (7 days)."""
+        series = self.rt.weather.series()
+        return {
+            "source": series.source if series is not None else None,
+            "fetched_at": series.fetched_at if series is not None else None,
+            "leads": self.fc_verify.stats(),
+        }
 
     def _monitor(self, now: int, inp: PlanInputs, ts_kind: str, snap: InputSnapshot) -> None:
         """Learner monitors: supply residual, estimator divergence, comfort brake."""

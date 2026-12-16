@@ -305,6 +305,9 @@ FC_LEADS_H = (1, 6, 12, 24)
 FC_ERR_DAYS = 60
 FC_ERR_MIN_PAIRS = 48
 FC_MATCH_S = 1800
+# v0.4.4 forecast verification (all hours, the raw provider forecast against the configured outdoor sensor)
+FC_VERIFY_LEADS_H = (1, 6, 24)
+FC_VERIFY_DAYS = 7
 SUN_BIAS_K = 3.0
 SUN_BIAS_DAYS = 14
 SUN_GHI_HIGH = 300.0

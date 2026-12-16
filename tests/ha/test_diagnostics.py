@@ -16,6 +16,7 @@ from custom_components.heatpump_planner.const import (
     CONF_OM_API_KEY,
 )
 from custom_components.heatpump_planner.diagnostics import async_get_config_entry_diagnostics
+from custom_components.heatpump_planner.sensor import _status_attrs
 
 from .runtime_helpers import advance, openmeteo_payload, prepare, runtime_env, setup_entry  # noqa: F401
 
@@ -56,4 +57,10 @@ async def test_redaction_and_content(
     assert {"writer", "external", "peaks", "hot_water", "savings", "forecast_err", "regime_breaks"} <= set(
         diag
     )
+    # v0.4.4: forecast verification (the source by name only, never the provider key with the location)
+    fv = diag["forecast_verify"]
+    assert fv["source"] == "open_meteo" and fv["fetched_at"] and set(fv["leads"]) == {"1h", "6h", "24h"}
+    assert fv["state"]["pending"]  # forecasts for the next 1, 6 and 24 h are remembered
+    status = _status_attrs(entry.runtime_data.coordinator.data, entry.runtime_data.coordinator)
+    assert status["forecast_error"]["source"] == "open_meteo" and status["forecast_error"]["24h"]["n"] == 0
     assert await hass.config_entries.async_unload(entry.entry_id)

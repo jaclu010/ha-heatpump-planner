@@ -73,6 +73,7 @@ def default_data(options: Mapping[str, Any]) -> dict[str, Any]:
         "price_history": {},
         "nowcast": {},
         "forecast_err": {},
+        "forecast_verify": {},
         "grid_check": {},
         "price_check": {},
         "savings": {},
