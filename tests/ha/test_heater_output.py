@@ -22,6 +22,7 @@ from custom_components.heatpump_planner.const import (
 from custom_components.heatpump_planner.core.types import Mode, Reason
 from custom_components.heatpump_planner.diagnostics import async_get_config_entry_diagnostics
 from custom_components.heatpump_planner.heater_writer import HeaterCapWriter
+from custom_components.heatpump_planner.sensor import _heater_cap_attrs
 
 from .runtime_helpers import OUTPUT, OUTPUT_ATTRS, advance, prepare, runtime_env, setup_entry  # noqa: F401
 
@@ -130,6 +131,31 @@ async def test_persistence_round_trip(hass: HomeAssistant, cap_calls: list) -> N
     assert again.last_write == w.last_write and again.as_dict() == w.as_dict()
 
 
+async def test_shadow_bookkeeping(hass: HomeAssistant, cap_calls: list) -> None:
+    """v0.4.4: shadow keeps what live would have written (value and log), persisted, reset on a mode change and
+    on a change from outside; nothing reaches the entity."""
+    hass.states.async_set(CAP, "6.5", CAP_ATTRS)
+    w = _writer(hass, Mode.SHADOW)
+    assert w.shadow_value() == 6.5 and w.shadow_last_write is None
+    w.shadow_note(1000, 3.0, "binding")
+    w.shadow_note(2000, 6.5, "leave_day")
+    w.raise_since = 1500
+    assert w.shadow_value() == 6.5 and w.shadow_last_write == (2000, 6.5)
+    assert w.shadow_write_times(2000 + 3600) == (1000, 2000)
+    assert w.shadow_write_times(1000 + 86400) == (2000,)
+    again = HeaterCapWriter(hass, CAP, {}, _noop)
+    again.restore(w.as_dict())
+    assert again.as_dict() == w.as_dict() and again.raise_since == 1500
+    w.shadow_note(3000, 2.5, "binding")
+    hass.states.async_set(CAP, "5.0", CAP_ATTRS)  # set from outside: shadow follows, as live would
+    await hass.async_block_till_done()
+    assert w.shadow_value() == 5.0
+    w.shadow_note(4000, 2.5, "binding")
+    await w.async_set_mode(Mode.LIVE)
+    assert w.shadow_value() == 5.0 and w.raise_since is None
+    assert not cap_calls
+
+
 # --- runtime --------------------------------------------------------------------------------------------------
 
 
@@ -157,6 +183,12 @@ async def test_shadow_by_default_and_reported(
     h = c.data.heater
     assert h["mode"] == "shadow" and h["effective_mode"] == "shadow" and h["nominal"] == 6.5
     assert h["current"] == 6.5
+    assert h["would_writes_24h"] == 0 and h["shadow_cap"] == 6.5  # v0.4.4
+    attrs = _heater_cap_attrs(
+        c.data, c
+    )  # v0.4.4: planned energy under its new name, the old keys for one version
+    assert "heater_kwh_planned_24h" in attrs and "heater_kwh_24h" in attrs
+    assert attrs["would_writes_24h"] == 0 and "guard_detail" in attrs
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert diag["heater"]["mode"] == "shadow"
     assert await hass.config_entries.async_unload(entry.entry_id)

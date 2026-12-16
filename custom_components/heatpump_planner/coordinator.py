@@ -119,7 +119,7 @@ from .core.curve import absolute, bias_now, supply
 from .core.economics import EconomicsLedger, shares
 from .core.estimator import StepDrivers
 from .core.guard import decide_write
-from .core.heater_cap import CapDecision, CapGuardInputs, decide_cap, live_threshold
+from .core.heater_cap import CapDecision, CapGuardInputs, CapPolicy, decide_cap, live_threshold
 from .core.hotwater import HwSettings, plan_boosts
 from .core.hwmodel import (
     HwPattern,
@@ -1493,7 +1493,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         )
 
     def _cap_guard(self, now: int, snap: InputSnapshot, planned: float | None, reason: Reason | None,
-                   inp: PlanInputs | None) -> CapDecision | None:  # fmt: skip
+                   inp: PlanInputs | None, result: PlanResult | None = None) -> CapDecision | None:  # fmt: skip
         hw = self.rt.heater_writer
         if hw is None:
             return None
@@ -1502,6 +1502,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             return CapDecision(False, None, None, Reason.OUTPUT_UNAVAILABLE, False, False)
         lo, _, step_attr = hw.entity_range()
         mode = effective_mode(self.heater_mode, self.mode)
+        if hw.mode != mode:
+            hw.shadow_reset()
         hw.mode = mode
         t_in, sigma = (inp.t_in, inp.t_in_sigma) if inp is not None else self.rt.estimator.zone()
         # the reactive guard runs between ticks without plan inputs: the tariff for now from the tracker (v0.4.2
@@ -1514,8 +1516,16 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         aux = snap.aux.value if snap.aux.health == Health.OK else None
         self._heater_live = {}
         f_min, night = self._heater_policy()
+        policy: CapPolicy | None = None
         if (f_min is not None or night) and self.rt.tariff.spec is not None:  # v0.4.3 heater-cap policy
             groups, _ = self._slot_groups(tariff, [align_down(now)])
+            plan = result if result is not None else self.last_plan  # between ticks: the last plan's
+            hp = plan.heater if plan is not None and plan.tier == ControlTier.MPC else None
+            policy = CapPolicy(  # v0.4.4: write only where the cap binds, with hysteresis
+                near=hp.bind if hp is not None else (),
+                uncapped_now=groups[0] == "night" and night,
+                raise_since=hw.raise_since,
+            )
             day_peak = self._day_peak(tariff)
             pump = snap.power.value if snap.power.health == Health.OK else None
             house = None
@@ -1532,20 +1542,26 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 "threshold": thr if math.isfinite(thr) else None,
             }  # fmt: skip
         iv = self.rt.tariff.interval_energy(now, meter) if math.isfinite(thr) else None
+        shadow = mode == Mode.SHADOW  # v0.4.4: shadow runs the live logic on what live would have written
+        last = hw.shadow_last_write if shadow else hw.last_write
         g = CapGuardInputs(
-            now=now, mode=mode, planned=planned, current=hw.current(), nominal_kw=nominal,
+            now=now, mode=mode, planned=planned, current=hw.shadow_value() if shadow else hw.current(),
+            nominal_kw=nominal,
             step_kw=float(self.options.get(CONF_HEATER_STEP_KW) or step_attr or d.HEATER_CAP_STEP_KW),
             min_kw=max(0.0, lo or 0.0),
             min_interval_s=int(float(self.options.get(CONF_HEATER_MIN_INTERVAL_MIN)) * 60),
             max_writes_day=int(self.options.get(CONF_HEATER_MAX_WRITES_DAY)),
-            writes_24h=len(hw.write_times(now)), last_write_ts=hw.last_write[0] if hw.last_write else None,
+            writes_24h=len(hw.shadow_write_times(now) if shadow else hw.write_times(now)),
+            last_write_ts=last[0] if last else None,
             hold_until=hw.hold_until, ready_since=self._ready_since(),
             t_in=t_in if t_in is not None and math.isfinite(t_in) else None, t_in_sigma=sigma,
             floor=self._comfort_now(inp, now)[3], threshold_kw=thr if math.isfinite(thr) else None,
             interval_s=iv[0] if iv else HOUR_S, interval_kwh=iv[1] if iv else None,
-            grid_kw=meter if iv else None, heater_kw=aux, plan_reason=reason,
+            grid_kw=meter if iv else None, heater_kw=aux, plan_reason=reason, policy=policy,
         )  # fmt: skip
-        return decide_cap(g)
+        dec = decide_cap(g)
+        hw.raise_since = dec.raise_since if policy is not None else None
+        return dec
 
     def _day_peak(self, tariff: TariffContext | None) -> float | None:
         """This month's peak of the day group (its free level, kW); None without data."""
@@ -1566,12 +1582,17 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             planned = self.rt.heater_writer.nominal()  # no plan: the pump's own nominal power
             reason = Reason.HEATER_CAP_RELEASE
         async with self._heater_lock:
-            dec = self._cap_guard(now, snap, planned, reason, inp)
-            written = await self._apply_cap(dec)
+            dec = self._cap_guard(now, snap, planned, reason, inp, result)
+            written = await self._apply_cap(dec, now)
         self._heater_report(now, result, planned, reason, dec, written)
 
-    async def _apply_cap(self, dec: CapDecision | None) -> float | None:
+    async def _apply_cap(self, dec: CapDecision | None, now: int | None = None) -> float | None:
         hw = self.rt.heater_writer
+        if hw is not None and dec is not None and dec.reason == Reason.SHADOW and dec.value is not None:
+            why = "emergency" if dec.emergency else "reactive" if dec.reactive else dec.detail or "plan"
+            # what live would have written
+            hw.shadow_note(now if now is not None else now_ts(), dec.value, why)
+            return None
         if hw is None or dec is None or not dec.write or dec.value is None or hw.mode != Mode.LIVE:
             return None
         return dec.value if await hw.async_write(dec.value, dec.reason) else None
@@ -1591,6 +1612,10 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "nominal": hw.nominal() if hw is not None else None,
             "last_write": list(hw.last_write) if hw is not None and hw.last_write else None,
             "writes_24h": len(hw.write_times(now)) if hw is not None else 0,
+            # v0.4.4: shadow runs the live logic; the value live would have now and its writes in the last 24 h
+            "would_writes_24h": len(hw.shadow_write_times(now)) if hw is not None else 0,
+            "shadow_cap": hw.shadow_value() if hw is not None and hw.mode == Mode.SHADOW else None,
+            "guard_detail": dec.detail if dec is not None else None,
             "hold_until": hw.hold_until if hw is not None else None,
             "projected_kw": dec.projected_kw if dec is not None else None,
             # v0.4.3: the threshold of the current slot's group (v0.4.2 showed the horizon's minimum, i.e. the
@@ -1659,7 +1684,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             dec = self._cap_guard(now, snap, planned, reason, None)
             if dec is None or not (dec.reactive or dec.emergency):
                 return
-            written = await self._apply_cap(dec)
+            written = await self._apply_cap(dec, now)
         if written is not None:
             _LOGGER.info("Heater max power %s kW (%s, interval projected %.2f kW)", written, dec.reason,
                          dec.projected_kw or math.nan)  # fmt: skip

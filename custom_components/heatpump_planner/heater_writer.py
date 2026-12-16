@@ -69,6 +69,12 @@ class HeaterCapWriter:
         self.unconfirmed = 0
         self._unsub: CALLBACK_TYPE | None = None
         self._stopped = False
+        # v0.4.4: shadow runs the live logic on a virtual value (what live would have written) with its own log,
+        # so `would_write` and `would_writes_24h` show what live would do; `raise_since` is the policy guard's
+        # increase timer (per mode, reset on a mode change)
+        self._shadow_value: float | None = None
+        self._shadow_writes: list[list[Any]] = []  # [ts, value, reason]
+        self.raise_since: int | None = None
 
     # --- lifecycle ------------------------------------------------------------------------------------------
 
@@ -130,6 +136,30 @@ class HeaterCapWriter:
 
     def writes_log(self) -> list[list[Any]]:
         return [list(w) for w in self._writes]
+
+    # --- v0.4.4: shadow bookkeeping -----------------------------------------------------------------------
+
+    def shadow_value(self) -> float | None:
+        """The value live would have in the entity now (the entity's value until shadow would have written)."""
+        return self._shadow_value if self._shadow_value is not None else self.current()
+
+    def shadow_write_times(self, now: int) -> tuple[int, ...]:
+        return tuple(int(w[0]) for w in self._shadow_writes if w[0] > now - 86400)
+
+    @property
+    def shadow_last_write(self) -> tuple[int, float] | None:
+        w = self._shadow_writes[-1] if self._shadow_writes else None
+        return (int(w[0]), float(w[1])) if w else None
+
+    def shadow_note(self, now: int, value: float, reason: str) -> None:
+        """A write live would have made now (shadow)."""
+        self._shadow_value = float(value)
+        self._shadow_writes = [w for w in self._shadow_writes if w[0] > now - d.WRITE_LOG_S]
+        self._shadow_writes.append([int(now), float(value), str(reason)])
+
+    def shadow_reset(self) -> None:
+        self._shadow_value = None
+        self.raise_since = None
 
     def holds_our_value(self) -> bool:
         if self._last_write is None:
@@ -212,6 +242,8 @@ class HeaterCapWriter:
 
     async def async_set_mode(self, mode: Mode) -> bool:
         old, self.mode = self.mode, mode
+        if old != mode:
+            self.shadow_reset()  # shadow starts again from the entity's value; the increase timer restarts
         if old == Mode.LIVE and mode != Mode.LIVE:
             return await self.async_release()
         return False
@@ -241,6 +273,7 @@ class HeaterCapWriter:
         if echo or ctx.id in self._contexts or ctx.parent_id in self._contexts:
             return
         self._events.append({"ts": now, "old": old, "new": new, "user_id": ctx.user_id})
+        self._shadow_value = None  # shadow follows a value set from outside, as live would
         if self.mode == Mode.LIVE:
             user = ctx.user_id is not None
             hold_s = 60 * float(self._opt[CONF_USER_HOLD_MIN] if user else self._opt[CONF_EXTERNAL_HOLD_MIN])
@@ -260,6 +293,9 @@ class HeaterCapWriter:
             "external_events": list(self._events),
             "hold_until": self._hold_until,
             "hold_reason": self._hold_reason,
+            "shadow_value": self._shadow_value,
+            "shadow_writes": [list(w) for w in self._shadow_writes],
+            "raise_since": self.raise_since,
         }
 
     def restore(self, data: Mapping[str, Any]) -> None:
@@ -270,3 +306,8 @@ class HeaterCapWriter:
         self._hold_until = data.get("hold_until")
         reason = data.get("hold_reason")
         self._hold_reason = Reason(reason) if reason else None
+        sv = data.get("shadow_value")
+        self._shadow_value = float(sv) if sv is not None else None
+        self._shadow_writes = [list(w) for w in data.get("shadow_writes") or []]
+        rs = data.get("raise_since")
+        self.raise_since = int(rs) if rs is not None else None

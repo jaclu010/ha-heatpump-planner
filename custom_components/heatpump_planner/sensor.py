@@ -574,6 +574,10 @@ def _heater_cap_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
         "last_write": [_iso(last[0]), last[1]] if last else None,
         "hold_until": _iso(h.get("hold_until")),
         "writes_24h": h.get("writes_24h"),
+        # v0.4.4: the policy guard's state, and what live would have done (shadow)
+        "guard_detail": h.get("guard_detail"),
+        "would_writes_24h": h.get("would_writes_24h"),
+        "shadow_cap": h.get("shadow_cap"),
         "peak_kw": _num(peak, 2),
         "peak_uncapped_kw": _num(free, 2),
         "peak_avoided_kw": _num(max(0.0, free - peak), 2) if peak is not None and free is not None else None,
