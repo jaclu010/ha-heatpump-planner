@@ -510,6 +510,10 @@ class PlannedBlock:
     heater_cap: float | None = None  # v0.4.2: planned heater max power (kW) during the block
     saturated: bool = False  # v0.4.2: the compressor is at its capacity during the block
     heater_cost: float = 0.0  # v0.4.2: heater energy × price in the block
+    # v0.4.4: the weather the block was simulated with (means over its slots; None in a rule plan)
+    t_out: float | None = None  # °C, after the nowcast correction
+    ghi: float | None = None  # W/m²
+    wind: float | None = None  # m/s
 
 
 @dataclass(frozen=True, slots=True)

@@ -172,6 +172,10 @@ def _offset_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
                 "quiet": b.quiet,
                 "hw": b.hw,
                 "reason": str(b.reason),
+                # v0.4.4: the weather the step was simulated with (outdoor °C, GHI W/m², wind m/s)
+                "t_out": _num(b.t_out, 1),
+                "ghi": _num(b.ghi, 0),
+                "wind": _num(b.wind, 1),
             }
             for b in blocks
         ],

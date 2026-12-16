@@ -586,7 +586,7 @@ def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason 
                 price_estimated=bool(prob.price_est[sel].any()), cost=float(sim.slot_money[sel].sum()),
                 target=float(prob.target[sel].mean()), lower=float(prob.lower[sel].mean()),
                 quiet=bool(prob.quiet[sel].any()), hw=bool((prob.hw[sel] >= 0.999).any()),
-                reason=Reason.HOLD_TARGET, **low, **_heater_block(prob, sol, sel, sat),
+                reason=Reason.HOLD_TARGET, **low, **_heater_block(prob, sol, sel, sat), **_weather_block(prob, sel),
             )
         )  # fmt: skip
     prices = np.array([b.price for b in blocks])
@@ -624,6 +624,18 @@ def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason 
     reason, text, values = explain(result, inp)
     blocks[0] = replace(blocks[0], reason=reason)
     return replace(result, blocks=tuple(blocks), reason=reason, explanation=text, explain_vars=values)
+
+
+def _weather_block(prob: DpProblem, sel: slice) -> dict:
+    """v0.4.4: the drivers the block was simulated with (time-weighted means over its slots)."""
+    d = prob.drv
+    h = d.h[sel]
+    out = {}
+    for name in ("t_out", "ghi", "wind"):
+        v = np.asarray(getattr(d, name)[sel], dtype=float)
+        ok = np.isfinite(v)
+        out[name] = float((v[ok] * h[ok]).sum() / h[ok].sum()) if ok.any() and h[ok].sum() > 0 else None
+    return out
 
 
 def _heater_block(prob: DpProblem, sol: DpSolution, sel: slice, sat: np.ndarray | None) -> dict:
