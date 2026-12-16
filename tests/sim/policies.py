@@ -55,6 +55,10 @@ try:  # v0.4.3 heater-cap policy (absent when the harness drives older code)
     from custom_components.heatpump_planner.core.heater_cap import live_threshold
 except ImportError:  # pragma: no cover - comparison runs only
     live_threshold = None
+try:  # v0.4.4 policy guard (absent when the harness drives older code)
+    from custom_components.heatpump_planner.core.heater_cap import CapPolicy
+except ImportError:  # pragma: no cover - comparison runs only
+    CapPolicy = None
 try:
     from custom_components.heatpump_planner.core.nowcast import NowcastState, correct, lead_margins
 except ImportError:  # pragma: no cover - optional
@@ -148,6 +152,7 @@ class Planner:
         self.low_sp: float | None = sc.lower_target if self.lower is not None else None
         self.heater_cap_kw: float | None = None  # v0.4.2 heater max power in force (None: not controlled)
         self.cap_writes: list[int] = []
+        self.cap_raise_since: int | None = None  # v0.4.4 policy guard's increase timer
         self.sp_writes: list[tuple[int, float]] = []
         self.slab: float | None = None
         self.slab_ts: int | None = None
@@ -306,6 +311,14 @@ class Planner:
             thr = live_threshold(self._group(s.now), thr, allowance_min_kw=sc.heater_allowance_min_kw,
                                  night_uncapped=sc.heater_night_uncapped, day_peak_kw=self._peak("day"),
                                  house_kw=self.world.base_at(s.now), ceiling_kw=sc.heater_cap_threshold_kw)  # fmt: skip
+        policy = None
+        if CapPolicy is not None and (sc.heater_allowance_min_kw is not None or sc.heater_night_uncapped):
+            policy = CapPolicy(  # v0.4.4: as the coordinator builds it
+                near=tuple(getattr(hp, "bind", ()) or ()) if hp is not None else (),
+                uncapped_now=self._group(s.now) == "night" and sc.heater_night_uncapped,
+                raise_since=self.cap_raise_since,
+            )
+        extra = {"policy": policy} if policy is not None else {}
         g = CapGuardInputs(
             now=s.now, mode=Mode.LIVE, planned=planned, current=self.heater_cap_kw, nominal_kw=sc.heater_nominal_kw,
             step_kw=0.5, min_kw=0.0, min_interval_s=900, max_writes_day=12,
@@ -313,9 +326,10 @@ class Planner:
             last_write_ts=self.cap_writes[-1] if self.cap_writes else None, hold_until=None,
             ready_since=self.world.start, t_in=inp.t_in if inp is not None else self.t_last,
             t_in_sigma=inp.t_in_sigma if inp is not None else 0.1, floor=c.floor[0], threshold_kw=thr,
-            interval_s=3600, interval_kwh=s.grid_kwh_interval, grid_kw=s.grid_kw, heater_kw=s.heater_kw,
+            interval_s=3600, interval_kwh=s.grid_kwh_interval, grid_kw=s.grid_kw, heater_kw=s.heater_kw, **extra,
         )  # fmt: skip
         dec = decide_cap(g)
+        self.cap_raise_since = getattr(dec, "raise_since", None)
         if dec.write and dec.value is not None:
             self.heater_cap_kw = dec.value
             self.cap_writes.append(s.now)
