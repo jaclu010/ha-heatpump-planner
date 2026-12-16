@@ -105,6 +105,14 @@ async def test_sensor_attributes_and_threshold_per_group(
     assert h["live"]["group"] == "day" and h["live"]["house_kw"] == pytest.approx(2.0)
     assert h["live"]["allowance_kw"] == pytest.approx(4.41)
     assert all(cap <= 6.5 for _, _, cap in h["plan"])
+    # v0.4.4: the guard ran in shadow on what live would have (nothing binds here: no writes) ...
+    assert h["would_writes_24h"] == 0 and h["shadow_cap"] == 6.5 and h["guard_detail"] == "not_binding"
+    assert c.last_plan is not None and c.last_plan.heater is not None and c.last_plan.heater.bind
+    # ... and the reactive guard between ticks leaves the tick's raise timer alone
+    hw = entry.runtime_data.heater_writer
+    hw.raise_since = 12345
+    await c.async_heater_reactive()
+    assert hw.raise_since == 12345
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 

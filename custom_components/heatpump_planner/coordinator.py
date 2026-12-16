@@ -1697,8 +1697,11 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         snap = self.rt.inputs.read(now)
         async with self._heater_lock:
             planned, reason = self._planned_cap(self.last_plan, now)
+            raise_since = hw.raise_since
             dec = self._cap_guard(now, snap, planned, reason, None)
             if dec is None or not (dec.reactive or dec.emergency):
+                # v0.4.4: only the tick acts on the plan, its raise timer included
+                hw.raise_since = raise_since
                 return
             written = await self._apply_cap(dec, now)
         if written is not None:
