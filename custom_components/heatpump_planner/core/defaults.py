@@ -54,6 +54,13 @@ RHO_SPAN = 200.0
 PRIOR_TAU_H = 40.0
 PRIOR_D0 = 0.05
 PRIOR_C = 3e-4
+# v0.4.4 solar gain identifiability: c is fitted on GHI minus its mean hour-of-day profile (the day-to-day
+# variation of the sun), and held at PRIOR_C unless the window has enough clear and overcast days
+GHI_DAYTIME_MIN = 20.0  # W/m²: a bin of the mean profile counts as daytime above this
+GHI_CLEAR_RATIO = 1.25  # a day's GHI / its mean profile at or above this: clear
+GHI_OVERCAST_RATIO = 0.75  # ... at or below this: overcast
+GHI_CONTRAST_DAYS = 2  # at least this many clear and this many overcast days
+GHI_DAY_CORR_MAX = 0.95  # GHI that follows its daily profile closer than this carries no information on c
 PRIOR_E_FRAC = 0.25
 BOX_A = (0.002, 0.08)
 BOX_B = (0.002, 0.2)

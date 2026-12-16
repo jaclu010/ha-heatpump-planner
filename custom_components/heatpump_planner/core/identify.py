@@ -55,6 +55,11 @@ from .defaults import (
     EXCITE_RANGE,
     EXCITE_STD,
     FLATLINE_H,
+    GHI_CLEAR_RATIO,
+    GHI_CONTRAST_DAYS,
+    GHI_DAY_CORR_MAX,
+    GHI_DAYTIME_MIN,
+    GHI_OVERCAST_RATIO,
     HEATER_EVIDENCE_BINS,
     HEATER_EVIDENCE_DAYS,
     HEATER_HALF_LIFE_D,
@@ -519,6 +524,9 @@ class _Drv:
     ucap: np.ndarray
     rho: np.ndarray
     fin: np.ndarray
+    ghi_reg: np.ndarray | None = (
+        None  # v0.4.4: the radiation regressor (GHI minus its daily profile); None = ghi
+    )
 
 
 def _house_drivers(bins: TrainingBins, curve: CurveParams | None, elec: ElecParams) -> _Drv:
@@ -545,7 +553,8 @@ def _integrands(drv: _Drv, t_hat: np.ndarray) -> np.ndarray:
     u_eff = np.minimum(du, ucap)  # thermal.step_exact: capacity left after hot water
     u_del = u_eff + drv.rho * (1.0 - drv.hw) * (du - u_eff)
     adj = np.nan_to_num(drv.t_adj - t_hat)
-    return np.column_stack([d_o, u_del, drv.ghi, np.ones(len(d_o)), drv.wind * d_o, adj])
+    ghi = drv.ghi if drv.ghi_reg is None else drv.ghi_reg
+    return np.column_stack([d_o, u_del, ghi, np.ones(len(d_o)), drv.wind * d_o, adj])
 
 
 def _step1(T: float, i: int, drv: _Drv, p: HouseParams, h: float) -> float:
@@ -583,7 +592,7 @@ def _run(
     order = np.argsort(queries, kind="stable")
     q_t = np.asarray(queries, dtype=float)[order].tolist()
     resets = sorted(resets)
-    lists = _Drv(*(getattr(drv, f.name).tolist() for f in fields(_Drv)))
+    lists = _Drv(*(None if (v := getattr(drv, f.name)) is None else v.tolist() for f in fields(_Drv)))
     end = t0 + n * SLOT_S
     qi = ri = 0
     temp = math.nan
@@ -765,6 +774,52 @@ def _rows(
     return xi, pr.v2[keep] - pr.v1[keep], w * np.where(live >= 0.5, LIVE_ROW_WEIGHT, 1.0)
 
 
+def ghi_split(bins: TrainingBins, ghi: np.ndarray, ok: np.ndarray) -> tuple[np.ndarray, float, dict]:
+    """v0.4.4: (GHI minus its mean hour-of-day profile, the profile's mean over the usable bins, report).
+
+    Daytime internal gains (cooking, occupancy, hot water) follow the clock as the sun does; regressed on GHI
+    itself, c absorbs them (field: c 3.5 × the prior, worth ~11 K of outdoor temperature at a December noon).
+    On the anomaly only the day-to-day variation of the sun can load on c; the mean daily pattern goes to d
+    (the caller moves c × the profile's mean back out of it). The report says whether that variation is
+    there: enough clear and overcast days, GHI not just its own daily profile (`ghi_identifiable`)."""
+    hours = _hours_col(bins) % 24
+    sel = ok & np.isfinite(ghi)
+    prof = np.zeros(24)
+    for h in range(24):
+        m = sel & (hours == h)
+        prof[h] = float(ghi[m].mean()) if m.any() else 0.0
+    expected = prof[hours]
+    anom = np.where(np.isfinite(ghi), ghi - expected, 0.0)
+    report: dict = {
+        "ghi_identifiable": False,
+        "ghi_day_corr": None,
+        "ghi_clear_days": 0,
+        "ghi_overcast_days": 0,
+    }
+    if not sel.any() or float(np.var(ghi[sel])) <= 0:
+        return anom, 0.0, report
+    a, b = ghi[sel], expected[sel]
+    corr = float(np.corrcoef(a, b)[0, 1]) if float(np.var(b)) > 0 else 1.0
+    day = bins.t // 86400
+    per_h = max(1, round(1.0 / float(np.median(bins.dt_h)))) if len(bins.dt_h) else 4
+    clear = overcast = 0
+    daylight = sel & (expected > GHI_DAYTIME_MIN)
+    for dd in np.unique(day[daylight]):
+        m = daylight & (day == dd)
+        if m.sum() < 0.5 * float((prof > GHI_DAYTIME_MIN).sum()) * per_h:  # half the day's daylight bins
+            continue
+        ratio = float(ghi[m].sum() / max(expected[m].sum(), 1e-9))
+        clear += ratio >= GHI_CLEAR_RATIO
+        overcast += ratio <= GHI_OVERCAST_RATIO
+    report.update(
+        ghi_day_corr=round(corr, 3), ghi_clear_days=int(clear), ghi_overcast_days=int(overcast),
+        ghi_identifiable=bool(clear >= GHI_CONTRAST_DAYS and overcast >= GHI_CONTRAST_DAYS
+                              and corr <= GHI_DAY_CORR_MAX),
+    )  # fmt: skip
+    w = bins.dt_h[sel]
+    return anom, float((expected[sel] * w).sum() / w.sum()), report
+
+
 def fit_house(
     bins: TrainingBins,
     events: IndoorEvents,
@@ -805,6 +860,13 @@ def fit_house(
         [True, True, bool(drv.ghi.any()), True, bool(drv.wind.any()), bool(np.isfinite(drv.t_adj).any())]
     )
     theta0[~active & np.isin(np.arange(6), (2, 5))] = 0.0  # no radiation / no adjacent zone: c, e = 0
+    ghi_mean = 0.0
+    if active[2]:  # v0.4.4: c from the day-to-day variation of the sun only; held at the prior without it
+        anom, ghi_mean, ghi_rep = ghi_split(bins, drv.ghi, ok)
+        info.update(ghi_rep)
+        drv = replace(drv, ghi_reg=anom)
+        if not ghi_rep["ghi_identifiable"]:
+            active[2], theta0[2] = False, PRIOR_C
     p_track: HouseParams | None = None
     for _ in range(HOUSE_PASSES):
         parts = [_rows(bins, drv, ok, pr, p_track, span) for pr in pairs]
@@ -815,7 +877,9 @@ def fit_house(
         info["rows_per_sensor"] = {sid: len(pt[1]) for sid, pt in zip(pair_ids, parts, strict=True)}
         if len(y) < HOUSE_MIN_ROWS:
             return reject("house_few_rows")
-        theta = _ridge(x, y, w, theta0, active)
+        theta_fit = _ridge(x, y, w, theta0, active)
+        theta = theta_fit.copy()
+        theta[3] -= theta[2] * ghi_mean  # v0.4.4: d back to the model's form c·GHI + d (see ghi_split)
         p_track = HouseParams(*(_clip(float(v), _BOX[k]) for k, v in zip(_PARAMS, theta, strict=True)))
     for name, v in zip(_PARAMS, theta, strict=True):
         lo, hi = _BOX[name]
@@ -824,7 +888,7 @@ def fit_house(
     tau = 1.0 / (theta[0] + theta[1] + theta[5])
     if not BOX_TAU_H[0] <= tau <= BOX_TAU_H[1]:
         return reject("house_out_of_box_tau")
-    return HouseParams(*(float(v) for v in theta)), _posterior(x, y, w, theta, theta0, active)
+    return HouseParams(*(float(v) for v in theta)), _posterior(x, y, w, theta_fit, theta0, active)
 
 
 def _lambda(x: np.ndarray, w: np.ndarray, active: np.ndarray, hours: float) -> np.ndarray:
@@ -1367,6 +1431,8 @@ def run_fit(
         metrics = replace(
             metrics,
             rows=int(info.get("rows", 0)),
+            ghi_identifiable=info.get("ghi_identifiable"),
+            ghi_day_corr=info.get("ghi_day_corr"),
             curve_rmse=c_rmse,
             curve_residual_shift=c_shift,
             rejected=tuple(reasons),
@@ -1379,6 +1445,12 @@ def run_fit(
         "house_accepted": accepted,
         "rejected": list(reasons),
         "rows": int(info.get("rows", 0)),
+        # v0.4.4: the solar gain c (fitted on GHI's day-to-day variation, else held at the prior)
+        "ghi": {
+            k: info[k]
+            for k in ("ghi_identifiable", "ghi_day_corr", "ghi_clear_days", "ghi_overcast_days")
+            if k in info
+        },
         "rows_per_sensor": dict(info.get("rows_per_sensor", {})),
         "valid_hours": float(info.get("valid_hours", 0.0)),
         "modes": info.get("modes", {}),

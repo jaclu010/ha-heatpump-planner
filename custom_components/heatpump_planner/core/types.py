@@ -273,6 +273,9 @@ class FitMetrics:
     curve_rmse: float
     curve_residual_shift: float
     rejected: tuple[str, ...]
+    # v0.4.4: can the solar gain c be told apart from a daily pattern (internal gains by time of day)?
+    ghi_identifiable: bool | None = None  # None: no radiation data in the fit
+    ghi_day_corr: float | None = None  # correlation of GHI with its own mean hour-of-day profile
 
 
 @dataclass(frozen=True, slots=True)

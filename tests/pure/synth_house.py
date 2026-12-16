@@ -44,6 +44,8 @@ def make(
     t_adj: float | None = None,
     u_cap: float = math.inf,
     step: float = 0.2,
+    day_gain: float = 0.0,
+    sun_days: str = "varied",
 ) -> Synth:
     """Winter-ish weather, price-driven offsets (or constant), a NIBE-like curve and quantised sensors."""
     rng = np.random.default_rng(seed)
@@ -53,7 +55,15 @@ def make(
     day = (t - T0) / DAY
     t_out = -2 + 3.5 * np.sin(2 * np.pi * (h - 9) / 24) + 4 * np.sin(2 * np.pi * day / 6.3)
     t_out = t_out + np.cumsum(rng.normal(0, 0.05, n))
-    ghi = 220 * np.clip(np.sin(np.pi * (h - 8) / 8), 0, None) * (0.6 + 0.4 * np.sin(day))
+    shape = np.clip(np.sin(np.pi * (h - 8) / 8), 0, None)
+    if sun_days == "same":  # every day the same sun: GHI is only a daily pattern
+        ghi = 130 * shape
+    elif sun_days == "contrast":  # clear and overcast days in turn (v0.4.4)
+        ghi = 220 * shape * np.where(rng.random(days)[day.astype(int)] < 0.5, 1.0, 0.25)
+    else:
+        ghi = 220 * shape * (0.6 + 0.4 * np.sin(day))
+    # v0.4.4: internal gains by the clock (cooking, occupancy), K/h on top of d from 10 to 18
+    gain = np.where((h >= 10) & (h < 18), day_gain, 0.0)
     wind = 3 + 2 * np.sin(2 * np.pi * day / 4.1)
     if excite:
         hour = h.astype(int)
@@ -71,8 +81,13 @@ def make(
     temp = np.empty(n + 1)
     temp[0] = 21.0
     for i in range(n):
+        hp = (
+            house
+            if not gain[i]
+            else HouseParams(house.a, house.b, house.c, house.d + gain[i], house.w, house.e)
+        )
         temp[i + 1] = step_exact(
-            np.array([temp[i]]), t_out[i], ts[i], ghi[i], wind[i], adj[i], hw[i], u_cap, 0.0, house, 0.25
+            np.array([temp[i]]), t_out[i], ts[i], ghi[i], wind[i], adj[i], hw[i], u_cap, 0.0, hp, 0.25
         )[0][0]
     cols = {c: np.full(n, math.nan) for c in COLUMNS}
     cols.update(t_out=t_out, ts_calc=ts, offset=offset, hw=hw, ghi=ghi, wind=wind, aux_kw=np.zeros(n))
