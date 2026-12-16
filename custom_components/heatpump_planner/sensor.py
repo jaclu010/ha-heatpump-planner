@@ -577,6 +577,13 @@ def _heater_cap_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
         "peak_kw": _num(peak, 2),
         "peak_uncapped_kw": _num(free, 2),
         "peak_avoided_kw": _num(max(0.0, free - peak), 2) if peak is not None and free is not None else None,
+        # v0.4.4: the heater energy the plan expects over the next 24 h (planned, not measured); the old keys
+        # below carry the same values and are deprecated (removed in v0.4.5)
+        "heater_kwh_planned_24h": _num(h.get("heater_kwh_24h"), 2),
+        "heater_cost_planned_24h": _num(h.get("heater_cost_24h"), 2),
+        "heater_kwh_planned_cheap": _num(band[0], 2),
+        "heater_kwh_planned_mid": _num(band[1], 2),
+        "heater_kwh_planned_dear": _num(band[2], 2),
         "heater_kwh_24h": _num(h.get("heater_kwh_24h"), 2),
         "heater_cost_24h": _num(h.get("heater_cost_24h"), 2),
         "heater_kwh_cheap": _num(band[0], 2),
