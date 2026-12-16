@@ -206,6 +206,24 @@ The outdoor forecast is corrected toward your own outdoor sensor, but only at ni
 high in sunshine. If the forecast is unavailable, the planner holds the last values for up to 12 hours before it
 falls back to simple rules.
 
+**What the plan used, and how good the forecast is (v0.4.4).** Each step of the *Requested offset* sensor's
+`plan` attribute carries the weather it was simulated with: `t_out` (°C, after the night correction), `ghi`
+(W/m²) and `wind` (m/s). The status sensor's `forecast_error` attribute verifies the provider's outdoor forecast
+against your outdoor sensor: every hour the forecast for 1, 6 and 24 hours ahead is remembered, and once that hour
+has passed it is compared with the measured value (the mean of the readings within 30 minutes of the hour). It
+shows the mean absolute error (`mae`, K), the `bias` (forecast − measured; positive = forecast too warm) and the
+number of hours `n` per lead over the last 7 days, plus the weather `source` and its last fetch (`fetched_at`).
+All hours count, so a sensor that reads high in sunshine shows up as a negative daytime bias. Radiation is not
+verified (it is not measured). Hours are UTC hours, so the change to and from summer time loses or doubles none.
+
+**Sun in the house model (v0.4.4).** The solar gain is fitted on the day-to-day variation of the radiation (each
+hour's GHI minus its mean at that time of day over the fit window), not on the radiation itself. Daytime internal
+gains (cooking, people at home, hot-water charging) follow the clock like the sun; fitted on GHI itself they were
+taken for sun (one house: 3.5 × the default gain, worth about 11 K of outdoor temperature at a December noon).
+With too few clear and overcast days in the window the gain stays at its default. The nightly fit report shows
+`ghi_identifiable`, `ghi_day_corr` (how closely GHI follows its own daily profile) and the counted clear and
+overcast days.
+
 ## From shadow to live
 
 **Shadow** (the default) plans every quarter hour and shows the result in `sensor.<name>_requested_offset`
@@ -394,6 +412,36 @@ The sensor **Heater: planned max power** shows `group` (the tariff group now), `
 cap per interval), the guard's `live_allowance_kw` / `live_house_kw`, `threshold` (the property threshold of
 the current slot: in the day rule the allowance plus the house load) and `thresholds_by_group`.
 
+**Write only when the cap binds (v0.4.4).** With either policy option set, the max power is a guard against a new
+peak, not a setpoint that follows the allowance. (A week in shadow showed v0.4.3 re-targeting the allowance about
+every 15 minutes by ±0.5 kW, 20–40 times a day, while the heater never came near it; live it would have spent
+its 12 writes a day for nothing and then kept whatever low value came last.) Now:
+
+- **Binding only.** A cap is written only when, within the next hour, the heater's draw (as planned, or what it
+  draws now if that is more) would take the property within 0.2 kW of the threshold. Otherwise the value in force
+  stays, or goes back to nominal (see increases).
+- **Then with hysteresis.** The cap written is the lowest room of that hour minus the 0.2 kW margin, rounded down
+  to the power step. A cap in force is lowered at once only when it would let the property exceed the threshold
+  itself (safety; the reactive guard on the meter still cuts within the interval). It is raised only when the new
+  value is at least 1.0 kW higher and has been wanted for 30 minutes; a heater that draws the full cap in force
+  counts as still needing it.
+- **Budget.** Two of the daily writes are kept for releases. Leaving the day group with the night uncapped, and
+  the minimum-temperature release, always pass, whatever the budget. The last normal write may only raise the
+  cap: with the budget spent while capped, the higher value stays (towards comfort).
+- **Shadow runs the same logic** on the value live would have written: `would_write` is what live would write
+  now (empty when it would hold), `shadow_cap` the value live would have in force, `would_writes_24h` the writes
+  live would have made in the last 24 hours (`writes_24h` counts the real ones), `guard_detail` why it holds or
+  writes (`not_binding`, `binding`, `binding_hold`, `raise_pending`, `raise`, `release_soon`, `leave_day`,
+  `uncapped`). A week of shadow with `would_writes_24h` well under the budget is the sign to go live.
+
+Without either policy option the heater output behaves exactly as in v0.4.3.
+
+**Planned heater energy.** `heater_kwh_planned_24h`, `heater_cost_planned_24h` and
+`heater_kwh_planned_cheap` / `_mid` / `_dear` are the heater energy (and its cost) the *plan* expects over the
+next 24 hours, by price third; they are not measured values (the measured heater energy is in the *Heater energy
+today / this month* sensors). The old names `heater_kwh_24h`, `heater_cost_24h` and `heater_kwh_cheap` / `_mid`
+/ `_dear` carry the same values in v0.4.4 and will be removed in v0.4.5.
+
 ## Migrating from nibepi price or indoor control
 
 If nibepi (Node-RED for NIBE pumps) controls your curve offset today:
@@ -525,8 +573,8 @@ All entities belong to one device per planner. "(diag)" marks diagnostic entitie
 
 | Entity | State | Notable attributes |
 |---|---|---|
-| Status | `off`, `shadow_mpc`, `shadow_rule`, `live_mpc`, `live_rule`, `hold`, `idle`, `override`, `lockout`, `stalled` | `tier`, `trust`, `authority`, `guard_reason`, `would_write`, `health`, `last_records`, `warnings`, `lower` (with a lower zone: health, identified, trust, joint, mode, reason) |
-| Requested offset | the offset the planner wants now | `base_offset`, `neutral`, `observed_offset`, `next_change`, `plan`, `trajectory` |
+| Status | `off`, `shadow_mpc`, `shadow_rule`, `live_mpc`, `live_rule`, `hold`, `idle`, `override`, `lockout`, `stalled` | `tier`, `trust`, `authority`, `guard_reason`, `would_write`, `health`, `last_records`, `warnings`, `lower` (with a lower zone: health, identified, trust, joint, mode, reason), `forecast_error` (outdoor forecast `mae` / `bias` / `n` for `1h`, `6h`, `24h` over 7 days, `source`, `fetched_at`) |
+| Requested offset | the offset the planner wants now | `base_offset`, `neutral`, `observed_offset`, `next_change`, `plan` (per step also `t_out`, `ghi`, `wind`: the weather it was simulated with), `trajectory` |
 | Reason | why (e.g. `preheat_cheap`, `coast_expensive`, `quiet_night`, `floor_protect`; `base_clamped_low` / `base_clamped_high` when the plain curve would need an offset outside your offset range, so the planner holds the limit; v0.4.2 `saturated` and `heater_cheap`, see [The electric heater](#the-electric-heater)) | `explanation` (with the heater's planned kWh and cost when it matters) |
 | Indoor estimate | estimated indoor °C | `sigma`, `d`, `sensors` |
 | Effective target | target °C now | `lower`, `upper`, `floor`, `quiet` |
@@ -542,7 +590,7 @@ All entities belong to one device per planner. "(diag)" marks diagnostic entitie
 | Next hot-water boost | time (only with hot water) | `blocks`, `last_boost`, `skipped_reason` |
 | Last write (diag), Heartbeat (diag) | times | `value`, `reason`, `writes_24h` |
 | Floor heating: desired setpoint (only with a lower zone) | the planned lower-zone setpoint now | `reason` (`charge_slab_cheap`, `coast_slab_expensive`, `low_shift`, `hold_low_target`, `low_floor_protect`, `low_adjacent`), `explanation`, `mode`, `effective_mode`, `guard_reason`, `would_write`, `current`, `target`, `last_write`, `hold_until`, `writes_24h`, `joint`, `identified`, `trust`, `heat_kwh_24h`, `plan` |
-| Heater: planned max power (only with the heater output) | the planned heater max power now, kW | `reason`, `mode`, `effective_mode`, `guard_reason`, `would_write`, `current`, `nominal`, `threshold`, `projected_kw` (the running interval's projection), `last_write`, `writes_24h`, `peak_kw` / `peak_uncapped_kw` / `peak_avoided_kw` (forecast peak with / without the caps), `heater_kwh_24h`, `heater_cost_24h`, `heater_kwh_cheap` / `_mid` / `_dear`, `planned_now`, `plan` |
+| Heater: planned max power (only with the heater output) | the planned heater max power now, kW | `reason`, `mode`, `effective_mode`, `guard_reason`, `would_write`, `current`, `nominal`, `threshold`, `projected_kw` (the running interval's projection), `last_write`, `writes_24h`, `would_writes_24h`, `shadow_cap`, `guard_detail`, `peak_kw` / `peak_uncapped_kw` / `peak_avoided_kw` (forecast peak with / without the caps), `heater_kwh_planned_24h`, `heater_cost_planned_24h`, `heater_kwh_planned_cheap` / `_mid` / `_dear` (planned, not measured; the old names `heater_kwh_24h`, `heater_cost_24h`, `heater_kwh_cheap` / `_mid` / `_dear` are deprecated, removed in v0.4.5), `planned_now`, `plan`; with the policy also `group`, `allowance_kw`, `house_kw`, `day_peak_kw`, `uncapped`, `allowance_plan`, `live_allowance_kw`, `live_house_kw`, `thresholds_by_group` |
 | Heater: max-power reason (only with the heater output) | `heater_cap_peak`, `heater_cap_release`, `heater_cap_emergency`, `heater_cap_reactive` | `guard_reason` |
 | Estimated temperature downstairs (only with a lower zone) | lower-zone room °C | `sigma`, `slab`, `loop_opening`, `sensors`, `trajectory` |
 

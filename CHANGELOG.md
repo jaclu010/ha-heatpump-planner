@@ -4,6 +4,74 @@ Each version's section is also its GitHub release text: the release workflow
 (`.github/workflows/release.yaml`) copies the section whose heading starts
 with `## <version>` when the tag `v<version>` is pushed.
 
+## 0.4.4 – 2026-12-16
+
+After a week in shadow (10–16 Dec, −6.6 to +8 °C): the heater cap writes only
+where it binds, the weather the plan used is visible and the forecast is
+measured, and the solar gain no longer absorbs daytime internal gains.
+
+- **Heater cap: write only where it binds.** In shadow the v0.4.3 rule
+  re-targeted the day allowance about every 15 minutes (±0.5 kW, 20–40
+  `would_write` changes a day) while the heater (≤ 2.5 kW) never came near
+  the cap (2.0–5.5 kW) and no day hour came near the 6.41 kW threshold. Live
+  it would have spent its 12 writes a day on EEPROM wear for nothing, then
+  kept whatever low value came last. With either policy option set the cap
+  is now a guard against a new peak: written only when, within the next
+  hour, the heater's draw (planned, or the live draw if higher) would take
+  the property within 0.2 kW of the threshold, at the hour's lowest room
+  minus that margin. A cap in force is lowered at once only when it would
+  let the property exceed the threshold; it is raised only by ≥ 1.0 kW
+  wanted for 30 minutes (a heater drawing the full cap counts as still
+  needing it), and not just before the night release. Two of the daily
+  writes are kept for releases; leaving the day group (night uncapped) and
+  the minimum-temperature release always pass, and the last normal write
+  never lowers the cap (towards comfort). Without the policy options the
+  output behaves exactly as in v0.4.3.
+- **Shadow runs the live logic.** In shadow the guard runs on the value live
+  would have written, with its own write log: `would_write` is what live
+  would write now, new `shadow_cap` (the value live would have in force),
+  `would_writes_24h` (its writes in the last 24 h) and `guard_detail` (why it
+  holds or writes) on *Heater: planned max power*.
+- **Planned heater energy, clearly named.** New `heater_kwh_planned_24h`,
+  `heater_cost_planned_24h` and `heater_kwh_planned_cheap` / `_mid` /
+  `_dear`: the plan's expected heater energy, not a measured counter. The
+  old `heater_kwh_24h`, `heater_cost_24h`, `heater_kwh_cheap` / `_mid` /
+  `_dear` carry the same values and will be removed in 0.4.5.
+- **The weather the plan used.** Each step of the *Requested offset*
+  sensor's `plan` gets `t_out` (after the night correction), `ghi` and
+  `wind`, the drivers it was simulated with (the attribute is not recorded;
+  about 12.6 KB for a 42-step plan).
+- **Forecast verification.** Every hour the provider's outdoor forecast for
+  1, 6 and 24 h ahead is remembered and, once that hour has passed, compared
+  with the outdoor sensor (readings within 30 min of the hour). The status
+  sensor's new `forecast_error` attribute (and diagnostics) shows `mae`,
+  `bias` (forecast − measured) and `n` per lead over 7 days, plus the
+  weather `source` and `fetched_at`. UTC hours, so DST loses or doubles
+  none; stored with the planner state. Radiation is not verified.
+- **Solar gain from the sun's day-to-day variation.** The field fit gave
+  c = 0.00105 (3.5 × the prior; at a December noon c·GHI was worth ~11 K of
+  outdoor temperature): daytime internal gains follow the clock like the
+  sun and were taken for sun. c is now fitted on GHI minus its mean
+  hour-of-day profile (d gets c × the profile mean back, so the model's form
+  is unchanged), and held at the prior without at least two clear and two
+  overcast days in the window. The fit report and metrics show
+  `ghi_identifiable`, `ghi_day_corr` and the counted days. Synthetic test:
+  no sun but +0.15 K/h of gains 10–18 → c 0 (the old fit: 6.3e-4); a real
+  sun with clear and overcast days is still recovered.
+- **Simulation.** A minute-by-minute day of the field pattern (house
+  0.6–2.5 kW, compressor 1–3.4 kW, threshold 6.41 kW, F_min 4, night
+  uncapped), live: a day where the cap never binds 5 → 0 writes (v0.4.3 in
+  shadow: 25 `would_write` changes); a day where the heater needs up to
+  5 kW in the evening 12 (budget spent at 19:15, the cap left at 2.5 kW
+  through the night) → 6 writes (cap, two reactive cuts at cooking spikes,
+  one decrease, one raise, the release at 22:00). Over ten such day pairs:
+  quiet days 3–7 → 0 writes, binding days 12 → 2–7, hours above the
+  threshold 1 → 0. S34
+  (−25 °C, 2 days): heater-cap writes 10 → 11, worst day hour vs.
+  max(F_min + house, day peak) −0.11 → −0.47 kW, degree hours below the
+  band 33.9 → 34.3 K·h, below the minimum 0.17 → 0.14, total cost −0.3 %.
+  S30–S33 and the goldens are unchanged.
+
 ## 0.4.3 – 2026-12-09
 
 A heater-cap policy the plan knows about: a total power allowance for the
