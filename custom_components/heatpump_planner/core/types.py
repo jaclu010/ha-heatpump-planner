@@ -581,6 +581,10 @@ class HeaterPlan:
     day_peak_kw: float | None = None  # the day group's peak this month (kW)
     allowances: tuple[tuple[int, int, float], ...] = ()  # (start, end, allowance kW) per tariff interval
     uncapped: bool = False  # the current slot is in the night group with the night cap off
+    # v0.4.4: per slot of the next BIND_HORIZON_H (start, end, room kW, need kW): `room` is the heater power that
+    # keeps the slot's tariff interval at its threshold (inf: no threshold), `need` what the heater draws there
+    # with no cap; the guard writes a cap only where need would exceed room (see core.heater_cap)
+    bind: tuple[tuple[int, int, float, float], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

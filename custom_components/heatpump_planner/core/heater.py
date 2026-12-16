@@ -32,7 +32,7 @@ import numpy as np
 
 from .defaults import RHO_FAR
 from .heatpump import heat_kw_per_k
-from .types import HOUR_S, HeaterInputs, PlanInputs
+from .types import HOUR_S, SLOT_S, HeaterInputs, PlanInputs
 
 if TYPE_CHECKING:
     from .baseline import SimCost
@@ -258,7 +258,57 @@ def threshold_caps(prob: DpProblem, p_other: np.ndarray, base_kw: np.ndarray, th
     return out
 
 
-def plan_caps(prob: DpProblem, sim: SimCost, simulate) -> tuple[np.ndarray, SimCost, dict[str, float | None]]:
+def rooms(prob: DpProblem, p_other: np.ndarray, base_kw: np.ndarray) -> np.ndarray:
+    """v0.4.4: (n,) the heater power (kW, not snapped) that keeps each slot's tariff interval at its threshold
+    with the heat pump's other draw `p_other`: the unsnapped `rule_caps` in the day rule, the unsnapped
+    `threshold_caps` elsewhere; inf without a threshold (night group uncapped, no peak data)."""
+    h = prob.inp.heater
+    assert h is not None
+    kinds, thr, d, ids = rule_kinds(prob), slot_thresholds(prob), prob.drv, _intervals(prob)
+    allow, house = allowances(prob), house_slots(prob)
+    p_other = np.asarray(p_other, dtype=float)
+    out = np.full(prob.n, math.inf)
+    for iv in np.unique(ids):
+        sel = ids == iv
+        hs = d.h[sel]
+        pump = float((p_other[sel] * hs).sum() / hs.sum())
+        kind = int(kinds[sel][0])
+        if kind == RULE_NIGHT:
+            continue
+        if kind == RULE_DAY:
+            room = float(allow[sel][0]) - pump
+            if h.ceiling_kw is not None and math.isfinite(h.ceiling_kw):
+                room = min(room, float(h.ceiling_kw) - pump - float((house[sel] * hs).sum() / hs.sum()))
+        else:
+            room = float(thr[sel][0]) - float(
+                ((np.asarray(base_kw)[sel] + p_other[sel]) * hs).sum() / hs.sum()
+            )
+        out[sel] = room
+    return out
+
+
+BIND_HORIZON_H = 2.0  # slots reported for the guard's binding check (it looks at the first hour)
+
+
+def bind_slots(prob: DpProblem, free: SimCost) -> tuple[tuple[int, int, float, float], ...]:
+    """v0.4.4: (start, end, room kW, need kW) per slot of the next BIND_HORIZON_H, from the plan simulated with
+    the heater at its nominal power (`free`): the room under each slot's threshold and the heater's draw."""
+    base = prob.tariff.base_kw if prob.tariff is not None else np.zeros(prob.n)
+    heater_kw = np.asarray(free.trace.heater_kw, dtype=float)
+    room = rooms(prob, np.asarray(free.trace.p_el) - heater_kw, base)
+    out = []
+    for j in range(prob.n):
+        start = int(prob.drv.start[j])
+        if start >= prob.inp.now + BIND_HORIZON_H * HOUR_S:
+            break
+        end = start + SLOT_S
+        out.append(
+            (max(start, int(prob.inp.now)), end, round(float(room[j]), 3), round(float(heater_kw[j]), 3))
+        )
+    return tuple(out)
+
+
+def plan_caps(prob: DpProblem, sim: SimCost, simulate) -> tuple[np.ndarray, SimCost, dict]:
     """The heater's max power per slot for the offset plan `sim`, and the plan re-simulated with it.
 
     Only intervals where the heater at its nominal power would push the interval mean over the threshold
@@ -301,7 +351,7 @@ def plan_caps(prob: DpProblem, sim: SimCost, simulate) -> tuple[np.ndarray, SimC
         limited = math.isfinite(float(thr[sel][0]))  # no threshold at all: back to nominal
         capped[sel] = keep if limited and keep >= need + step - 1e-6 else h.nominal_kw
     best_caps, best = capped, (free if np.allclose(capped, nominal) else simulate(capped))
-    info: dict[str, float | None] = {"peak_uncapped": _peak(prob, free, base)}
+    info: dict = {"peak_uncapped": _peak(prob, free, base), "bind": bind_slots(prob, free)}
 
     def score(s: SimCost) -> float:
         return s.total + _over_threshold(prob, s, base)

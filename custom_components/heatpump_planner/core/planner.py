@@ -388,7 +388,7 @@ def _mpc(inp: PlanInputs, t0: float) -> PlanResult:
     bumped = False
     if inp.settings.robust_check:
         sol, bumped = robustness_bump(prob, sol, priced)
-    caps_info: dict[str, float | None] = {}
+    caps_info: dict = {}
     caps = None
     if inp.heater is not None and inp.heater.plan_caps:  # v0.4.2: the heater's max power under the threshold
         caps, sim, caps_info = heater.plan_caps(prob, sol.sim, lambda c: _sim_caps(prob, sol, c))
@@ -396,8 +396,10 @@ def _mpc(inp: PlanInputs, t0: float) -> PlanResult:
         sol = DpSolution(offsets=sol.offsets, caps=sol.caps, sim=sim)
     elif heater.rule_active(inp.heater):  # v0.4.3 shadow / off: preview the caps the policy would plan
         base = prob.tariff.base_kw if prob.tariff is not None else np.zeros(prob.n)
-        tr0 = _sim_caps(prob, sol, np.full(prob.n, inp.heater.nominal_kw)).trace  # type: ignore[union-attr]
+        free = _sim_caps(prob, sol, np.full(prob.n, inp.heater.nominal_kw))  # type: ignore[union-attr]
+        tr0 = free.trace
         caps = heater.cap_profile(prob, np.asarray(tr0.p_el) - np.asarray(tr0.heater_kw), base)
+        caps_info = {"bind": heater.bind_slots(prob, free)}  # v0.4.4: what the guard checks in shadow too
     truncated = truncated or time.monotonic() > deadline
     base_sim = neutral_hold(prob)
     sat = heater.saturated(prob, sol.sim)
@@ -463,7 +465,7 @@ def _heater_cheap_now(prob: DpProblem, sol: DpSolution) -> bool:
     return float(prob.price[sel].mean()) <= float(np.median(prob.price[day])) + 1e-9
 
 
-def _heater_plan(prob: DpProblem, sol: DpSolution, caps: np.ndarray | None, info: dict[str, float | None],
+def _heater_plan(prob: DpProblem, sol: DpSolution, caps: np.ndarray | None, info: dict,
                  cheap_now: bool) -> HeaterPlan | None:  # fmt: skip
     """The heater's part of the plan (None without DM data and without the heater output)."""
     inp = prob.inp
@@ -498,7 +500,8 @@ def _heater_plan(prob: DpProblem, sol: DpSolution, caps: np.ndarray | None, info
         kwh_24h=float(e[day].sum()), cost_24h=float((e * prob.price)[day].sum()), kwh_by_band=by_band,
         planned_now=cheap_now, cap_now=cap_now, cap_reason=cap_reason, caps=runs,
         peak_kw=info.get("peak"), peak_uncapped_kw=info.get("peak_uncapped"),
-        threshold_kw=_threshold_now(prob) if h_in is not None else None, **_rule_report(prob),
+        threshold_kw=_threshold_now(prob) if h_in is not None else None, bind=tuple(info.get("bind") or ()),
+        **_rule_report(prob),
     )  # fmt: skip
 
 
