@@ -4,6 +4,63 @@ Each version's section is also its GitHub release text: the release workflow
 (`.github/workflows/release.yaml`) copies the section whose heading starts
 with `## <version>` when the tag `v<version>` is pushed.
 
+## 0.4.5 – 2026-12-19
+
+Fewer back-and-forth offset writes, no false "compressor at capacity" while
+the compressor has headroom, and the night settings split from the quiet
+night.
+
+- **No back-and-forth writes.** When the plan wants to step back to a value
+  it wrote in the last few hours, or plans to step away and back within
+  three hours, the planner compares holding the current value for three
+  hours with holding the new one, both re-solved and priced by the same
+  simulation it plans with. It keeps the current value when switching gains
+  at most 0.15 × the reference price and holding actually saves a write.
+  New reason **Settled** (`settled`), e.g. *Offset −1 (base −2): holding
+  −1; switching to +0 would gain only 0.03 SEK in the next 3 h.* Never below
+  or above the comfort band, near the floor, in a robustness bump, a heater
+  decision or a lifted quiet night; the guard's own rules (degree minutes,
+  hot water, override, external change, release) act on the result as
+  before. The *Requested offset* sensor carries `settle`, `wobbles_24h` and
+  `writes_avoided_24h`; the diagnostics carry the counts.
+- **Not saturated while the compressor has headroom.** In the field a cold
+  house (indoor 1.5 °C below target, degree minutes far from the heater)
+  was reported as *Compressor at capacity* with the compressor at 30 Hz,
+  and the plan stayed at the base. The learned capacity was biased low:
+  hours at the max frequency while the pump had lowered its maximum (85 of
+  102 Hz) were scaled by the hourly max-frequency profile instead of their
+  own maximum. A rejected electricity fit never changed the capacity; it
+  comes from the capacity fit alone. Now:
+  - the capacity fit scales each hour by its own max frequency;
+  - with the compressor frequency mapped (NIBE 43136), a compressor at
+    10–80 % of its current max (not making hot water) is not at its
+    capacity for the next hour or two: the near-term capacity is raised to
+    the measured lift at the max frequency (at most 2.5 ×), and `saturated`
+    is not given there. The power model keeps the learned capacity;
+  - the nightly fit report shows `capacity` and the electricity-fit
+    candidate (`elec_candidate`, with the share of capacity-clipped hours)
+    even when that fit is rejected, to tell a real misfit from a bound.
+- **Night settings and quiet night are separate switches.** The old *Quiet
+  night* switch (same entity) is now **Night settings** (*Nattkonfiguration*):
+  the night target, band, floor and morning ramp. New **Quiet night** (*Tyst
+  natt*): no boosting at night together with *No boosting at night*, and
+  hot-water boosts stay out of the night. On an upgrade it starts with the
+  old switch's state, so nothing changes; fresh installs start with it off.
+  The night setback takes −2 to +4 °C: a negative setback is a warmer night
+  (the band and the upper limit move up with the target). The binary sensor
+  reads *Night settings active* (`quiet` attribute added), the time entities
+  *Night starts* / *Night ends, workdays* / *Night ends, weekends*. See the
+  README for how the three switches combine.
+- Sims (12 scenarios, 29 days, against v0.4.4): writes 256 → 243 (−5 %) at
+  −0.1 % cost, degree-hours below the band 53.57 → 53.53. Most of the gain
+  is in S2 (12.3 → 8.7 writes a day) and S14 / S1; S13 (7 days) gives
+  4.1 → 4.4 writes a day at −0.2 % cost: v0.4.4 already wobbles little
+  there, and the swings left are the plan changing its mind every 3–4 hours,
+  which no hold of three hours saves. With the anti-wobble step off v0.4.5
+  is v0.4.4 in every scenario.
+  The S1 golden is re-recorded for the settled step; the v0.4.2 file still
+  holds with that step off, and the mild-day golden (v0.4.1) is unchanged.
+
 ## 0.4.4 – 2026-12-16
 
 After a week in shadow (10–16 Dec, −6.6 to +8 °C): the heater cap writes only

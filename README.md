@@ -65,6 +65,16 @@ Every 15 minutes the planner:
    degree-minute part lets the increase through; hot water still blocks it;
 6. writes the value (live mode only) and records a decision.
 
+**No back-and-forth writes (v0.4.5).** When the plan wants to step back to a value it wrote in the last few hours
+(… 0 → −1 → 0), or plans to step away and back within three hours, the planner compares holding the current value
+for three hours with holding the new one, both priced by the same simulation it plans with. If switching would gain
+less than 0.15 × the reference price (a few öre) and holding the current value actually saves a write, it keeps the
+current value. Reason **Settled** (`settled`) says so: *Offset −1 (base −2): holding −1; switching to +0 would gain
+only 0.03 SEK in the next 3 h.* It never settles when the house is below or above the comfort band, near the floor,
+in a robustness bump, a heater decision or a lifted quiet night, and the guard's own rules (degree minutes, hot
+water, override, external change, release) act on the result as before. The *Requested offset* sensor shows
+`settle` (the pair and the gain) and `wobbles_24h` / `writes_avoided_24h`; diagnostics carry the same counts.
+
 When inputs are missing it degrades step by step instead of stopping: **planning → simple rules → hold →
 release to the fallback offset**.
 
@@ -134,8 +144,9 @@ The only dependency is `numpy`, which Home Assistant already ships.
 7. **Comfort.** These are starting values; afterwards they are entities you change day to day.
    - Comfort target.
    - Minimum temperature: a hard floor, day and night.
-   - Quiet night: no extra heating during the night, with its start, workday end and weekend end times, a setback
-     and a night floor.
+   - Night settings: a different target at night, with its start, workday end and weekend end times, a setback
+     (−2 to +4 °C; negative is a warmer night) and a night floor. The quiet night (no boosting) is a separate
+     switch afterwards, see [Night settings and the quiet night](#night-settings-and-the-quiet-night).
 8. **Heat-pump signals** (all optional):
    - total, compressor and immersion-heater power;
    - degree minutes, compressor frequency and max frequency;
@@ -352,7 +363,18 @@ in dearer hours, or compressor heat stored earlier. In practice:
 - the cold-case safety bump no longer raises the offset into a saturated compressor when that barely helps and
   only moves the heater into a dear hour; it picks the cheapest early block that keeps the minimum temperature.
 
-Map the degree minutes, the heater power and (for the live capacity) the max frequency. Under **Configure →
+**Not saturated while the compressor has headroom (v0.4.5).** With the compressor frequency mapped, a compressor
+running clearly below its current maximum (10–80 % of it, not making hot water) is not treated as at its capacity
+in the next hour or two: the near-term capacity is raised to what the measured lift would be at the max frequency
+(at most 2.5 × now), and the `saturated` reason is not given for those blocks. In the field a cold house with the
+compressor at 30 Hz was reported as *Compressor at capacity* and the plan stayed at the base: the learned capacity
+was biased low because hours at the max frequency during a lowered maximum (e.g. 85 of 102 Hz) were scaled by the
+hourly profile instead of their own maximum. The nightly fit now scales each hour by its own max frequency, and its
+report shows `capacity` and the electricity-fit candidate (`elec_candidate`, with the share of capacity-clipped
+hours) even when that fit is rejected.
+
+Map the degree minutes, the heater power and (for the live capacity) the compressor frequency and the max
+frequency. Under **Configure →
 Electric heater** set the pump's *degree minutes per heater step* (NIBE: the DM difference between additional
 steps; 100 by default, some installations use 50).
 
@@ -464,6 +486,7 @@ If nibepi (Node-RED for NIBE pumps) controls your curve offset today:
 Useful extra NIBE registers to poll, if you can:
 
 - 43123 (allowed max compressor frequency): improves night-capacity modelling;
+- 43136 (compressor frequency, actual): tells the planner when the compressor has headroom (v0.4.5);
 - BT7 (40013): needed for hot-water boosts;
 - 48072 (diff start addition, read once): tells you the immersion-heater threshold;
 - 47209 (DM difference between additional steps, read once): the *degree minutes per heater step* option;
@@ -574,10 +597,10 @@ All entities belong to one device per planner. "(diag)" marks diagnostic entitie
 | Entity | State | Notable attributes |
 |---|---|---|
 | Status | `off`, `shadow_mpc`, `shadow_rule`, `live_mpc`, `live_rule`, `hold`, `idle`, `override`, `lockout`, `stalled` | `tier`, `trust`, `authority`, `guard_reason`, `would_write`, `health`, `last_records`, `warnings`, `lower` (with a lower zone: health, identified, trust, joint, mode, reason), `forecast_error` (outdoor forecast `mae` / `bias` / `n` for `1h`, `6h`, `24h` over 7 days, `source`, `fetched_at`) |
-| Requested offset | the offset the planner wants now | `base_offset`, `neutral`, `observed_offset`, `next_change`, `plan` (per step also `t_out`, `ghi`, `wind`: the weather it was simulated with), `trajectory` |
-| Reason | why (e.g. `preheat_cheap`, `coast_expensive`, `quiet_night`, `floor_protect`; `base_clamped_low` / `base_clamped_high` when the plain curve would need an offset outside your offset range, so the planner holds the limit; v0.4.2 `saturated` and `heater_cheap`, see [The electric heater](#the-electric-heater)) | `explanation` (with the heater's planned kWh and cost when it matters) |
+| Requested offset | the offset the planner wants now | `base_offset`, `neutral`, `observed_offset`, `next_change`, `plan` (per step also `t_out`, `ghi`, `wind`: the weather it was simulated with), `trajectory`, `settle`, `wobbles_24h`, `writes_avoided_24h` (v0.4.5) |
+| Reason | why (e.g. `preheat_cheap`, `coast_expensive`, `quiet_night`, `floor_protect`; `base_clamped_low` / `base_clamped_high` when the plain curve would need an offset outside your offset range, so the planner holds the limit; v0.4.2 `saturated` and `heater_cheap`, see [The electric heater](#the-electric-heater); v0.4.5 `settled`, see [How it works](#how-it-works)) | `explanation` (with the heater's planned kWh and cost when it matters) |
 | Indoor estimate | estimated indoor °C | `sigma`, `d`, `sensors` |
-| Effective target | target °C now | `lower`, `upper`, `floor`, `quiet` |
+| Effective target | target °C now | `lower`, `upper`, `floor`, `quiet`, `night` |
 | Price now | total price per kWh | `spot`, `known_until`, `source`, `p_ref`, `prices` |
 | Expected savings 24 h | planned saving against holding the plain curve | costs, comfort cost, heater kWh |
 | Savings today / this month | realised saving (a model estimate) | predicted saving, degree-hours below the band |
@@ -602,7 +625,7 @@ indoor temperature at the end, kWh, price and reason. The `trajectory` attribute
 temperature per quarter hour. Both work with apexcharts-card, or use the `get_plan` action.
 
 **Binary sensors:**
-- Quiet night active (`ends`, `early`);
+- Night settings active (`ends`, `early`, `quiet`: the quiet night is on too);
 - External override (problem): another writer changed the offset (`events`);
 - Input problem (problem, diag): lists inputs that are stale, missing or implausible. A heat-pump input is
   stale when its device has stopped reporting, or when a value that should move has not changed for hours on
@@ -622,9 +645,9 @@ temperature per quarter hour. Both work with apexcharts-card, or use the `get_pl
 | Minimum temperature | 10–24 °C |
 | Flexibility | 0–100 % (50 = balanced; lower = comfort first, higher = money first) |
 | Max authority (config) | 0–5 offset steps from the plain curve once the model is trusted |
-| Quiet night (switch); No boosting at night (switch, config) | |
-| Night setback, Night floor | 0–4 °C, 10–24 °C |
-| Quiet night start / end on workdays / end on weekends (time) | start 18:00–23:59, end 00:00–12:00 |
+| Night settings (switch); Quiet night (switch); No boosting at night (switch, config) | see below |
+| Night setback, Night floor | −2–4 °C (negative: a warmer night), 10–24 °C |
+| Night starts / Night ends, workdays / Night ends, weekends (time) | start 18:00–23:59, end 00:00–12:00 |
 | Hot-water boosting (switch) | only when a hot-water output is set |
 | Floor-heating control (select) | off / shadow / live, only with a lower zone (default shadow; live needs the planner live) |
 | Comfort target downstairs | 15–25 °C, only with a lower zone |
@@ -633,6 +656,30 @@ temperature per quarter hour. Both work with apexcharts-card, or use the `get_pl
 | Power tariff (switch, config) | only when the power tariff is configured |
 
 The night setback never takes the target below the night floor. Flexibility never touches the minimum temperature.
+
+### Night settings and the quiet night
+
+v0.4.5 splits the old *Quiet night* switch in two; both use the same night times (and both start with an early
+night):
+
+- **Night settings** (*Nattkonfiguration*; the old switch, same entity): the night target (day target − setback),
+  the band down to the night floor and the morning ramp back to the day target. With a negative setback the night
+  is warmer: the whole band moves up with the target. Off: the day values all night.
+- **Quiet night** (*Tyst natt*, new): no boosting at night. Together with **No boosting at night** (*Ingen
+  förvärmning på natten*) the plan does not raise the offset above the base in the night (except to protect the
+  floor), the simple rules do the same, and hot-water boosts stay out of the night. With *No boosting at night* off
+  the quiet night only keeps hot-water boosts out and reports the night as `quiet_night`.
+
+| Night settings | Quiet night | Night behaviour |
+|---|---|---|
+| on | on | v0.4.4's quiet night: night target and no boosting |
+| on | off | night target, the plan may boost (e.g. a warmer night for a cold morning) |
+| off | on | the day target, without boosting |
+| off | off | the day all night |
+
+On an upgrade *Quiet night* starts with the old switch's state, so nothing changes until you change it; on a fresh
+install it starts off. Because the old entity keeps its id, the new switch gets the next free one (e.g.
+`switch.<name>_quiet_night_2` on an English install).
 
 **Buttons:**
 - Plan now;
@@ -666,7 +713,7 @@ All actions take an optional `config_entry_id`, which is needed only when you ha
 | Temperatures, Heat pump signals | As in setup, plus indoor staleness. |
 | Indoor sensors: offset and weight | Per indoor sensor an offset (°C added to put it on the comfort scale, default 0; the comfort target refers to sensors with offset 0), a weight in the mean (default 1) and an optional stale time in minutes. |
 | Price source, Price composition, Fallback prices, Weather source | As in setup. Weather also takes an Open-Meteo API key and a location override. |
-| Comfort, advanced | Comfort band, morning ramp, early quiet night (e.g. a night-mode boolean, from a time on), a workday sensor (holidays count as weekends) and the summer-idle temperature. |
+| Comfort, advanced | Comfort band, morning ramp, early night (e.g. a night-mode boolean, from a time on), a workday sensor (holidays count as weekends) and the summer-idle temperature. |
 | Power tariff | A monthly charge per kW of peak power: a property meter (power or energy), a 60 or 15 min interval, and day/night groups. Each group has a rate (or rate sensor), a window, weekdays, months, the number of peaks averaged, one peak per day, and a weight. Optional summer months with their own day/night rates, and the meter's physical limit (default 17.3 kW; intervals above it are data errors). The planner avoids new peaks when that is cheaper than the extra energy. |
 | Hot water | Pre-charge hot water in cheap hours before the expected draws through a select (e.g. a one-time increase) or a switch, with limits (per day, gap, minimum net gain, not at night, not in the day tariff window), and the tank: volume, the pump's normal start/stop temperatures, the boost stop temperature and the big-draw threshold. Off by default: see the Hot-water plan sensor first. |
 | Floor heating / lower zone | Lower-zone room sensors (then a page with their offset, weight and stale time), floor sensors, loop states, always-open loops, setpoint outputs, setpoint range (18–23 °C) and step (0.5 °C), minimum time between changes (60 min), changes per day (12), fallback setpoint, comfort band below/above the lower target (0.8/0.8 °C). See [Two zones](#two-zones-floor-heating-downstairs). |
