@@ -146,6 +146,7 @@ from .core.price_model import (
     grid_entity_expected,
     p_ref,
 )
+from .core.settle import SETTLE_LOOKBACK_S, SettleLog
 from .core.tariff import base_group, free_cap, group_for, has_data
 from .core.timegrid import NORDPOOL_TZ, align_down, day_bounds, interp_linear, local_parts, zone
 from .core.trust import authority
@@ -351,6 +352,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self._refresh_task: asyncio.Task | None = None
         self._last_refresh: int | None = None
         self.timing: deque[float] = deque(maxlen=96)
+        self.settle_log = SettleLog()  # v0.4.5 anti-wobble diagnostics (in memory)
         heater_stored = stored.get("heater") or {}
         self.heater_mode = Mode(heater_stored.get("mode") or DEFAULT_HEATER_MODE)  # v0.4.2 heater select
         self.heater_report: dict[str, Any] = {}
@@ -754,6 +756,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self.records.append(record)
         if result is not None and tier == ControlTier.MPC:
             self._econ_planned(now, result)
+        if result is not None:
+            self.settle_log.observe(now, result.settle if tier == ControlTier.MPC else None)
         if (
             result is not None
             and result is not self.last_plan
@@ -1126,6 +1130,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             p_ref=ref, prev_plan_offsets=prev, caps_hint=caps_hint or None, prev_plan_bases=prev_bases,
             lower=lower, max_freq_now=self._max_freq_share(snap, model),
             heater=self._heater_inputs(snap, tariff, slot_starts, now), freq_share_now=self._freq_share(snap),
+            recent_writes=rt.writer.recent_writes(now, SETTLE_LOOKBACK_S),
         )  # fmt: skip
 
     def _planning_model(self) -> ModelFit:

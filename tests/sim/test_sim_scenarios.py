@@ -9,8 +9,11 @@ import os
 from functools import cache
 from itertools import pairwise
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+
+from custom_components.heatpump_planner.core import planner
 
 from .metrics import Metrics
 from .runner import run
@@ -182,24 +185,30 @@ def test_s20_lower_shadow_changes_nothing() -> None:
     assert off.sp_writes_per_day == shadow.sp_writes_per_day == 0
 
 
-def _golden(name: str, scenario: str) -> None:
+def _golden(name: str, scenario: str, settle: bool = True) -> None:
     golden = json.loads((Path(__file__).parent / name).read_text(encoding="utf-8"))
-    metrics, records = result(scenario, "planner", 1.0)
+    if settle:
+        metrics, records = result(scenario, "planner", 1.0)
+    else:  # v0.4.5: the anti-wobble step off (not cached: `result` is the normal planner)
+        with patch.object(planner, "_may_settle", lambda *a: False):
+            metrics, records = run(get(scenario, 1.0), "planner")
     assert [[r.ts, r.requested, r.base, r.reason, r.tier] for r in records] == golden["records"]
     row = {k: v for k, v in metrics.row().items() if k in golden["metrics"]}
     assert row == golden["metrics"]
 
 
 def test_no_lower_zone_s1_day_is_reproducible() -> None:
-    """Without a lower zone the S1 day reproduces its records and metrics exactly. Re-recorded for v0.4.2: S1 is
-    a cold case where the heater is in play (DM within reach of its start), so pricing the heater changed some
-    decisions; the v0.3.0 file (6f1e532) held until v0.4.1."""
-    _golden("v042_s1_planner_1d.json", "S1")
+    """Without a lower zone the S1 day reproduces its records and metrics exactly. Re-recorded for v0.4.5: the
+    anti-wobble step settles one back-and-forth (14 → 11 writes on the day); the v0.4.2 file (re-recorded then
+    because pricing the heater changed some decisions) still holds with that step off."""
+    _golden("v045_s1_planner_1d.json", "S1")
+    _golden("v042_s1_planner_1d.json", "S1", settle=False)
 
 
 def test_mild_day_is_v041() -> None:
     """Mild weather (no saturation, no heater): the planner is exactly v0.4.1 (golden recorded with 88c68a1
-    through the same harness)."""
+    through the same harness). v0.4.5: the live compressor headroom and the anti-wobble step change nothing
+    here."""
     _golden("v041_s31_planner_1d.json", "S31")
 
 

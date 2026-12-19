@@ -183,6 +183,10 @@ class OutputWriter:
     def writes_last_24h(self, now: int) -> int:
         return sum(1 for w in self._writes if w[0] > now - 86400)
 
+    def recent_writes(self, now: int, window_s: float) -> tuple[tuple[int, float], ...]:
+        """v0.4.5: (ts, value) of this writer's writes in the last `window_s`, oldest first."""
+        return tuple((int(w[0]), float(w[1])) for w in self._writes if w[0] > now - window_s)
+
     def current(self) -> float | None:
         """The output's current numeric value."""
         return state_value(self.hass.states.get(self.entity_id))

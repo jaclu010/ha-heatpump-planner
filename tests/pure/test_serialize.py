@@ -158,6 +158,7 @@ SAMPLES: dict[type, Any] = {
         peak_uncapped_kw=None,
         threshold_kw=6.4,
     ),
+    t.SettleInfo: t.SettleInfo(kind="history", current=-1, alternative=0, held=-1, gain=0.03, window_h=3.0),
     t.GuardInputs: t.GuardInputs(
         now=1,
         mode=t.Mode.LIVE,

@@ -54,6 +54,8 @@ async def test_redaction_and_content(
     assert {p["key"] for p in diag["providers"]} == {"entity", "openmeteo"}
     assert diag["model"]["source"] in ("prior", "calibrated") and diag["estimator"]["sensors"]
     assert diag["timing"]["p50_ms"] is not None
+    assert set(diag["settle"]) == {"wobbles_24h", "writes_avoided_24h"}  # v0.4.5
+    assert 0 <= diag["settle"]["writes_avoided_24h"] <= diag["settle"]["wobbles_24h"]
     assert {"writer", "external", "peaks", "hot_water", "savings", "forecast_err", "regime_breaks"} <= set(
         diag
     )

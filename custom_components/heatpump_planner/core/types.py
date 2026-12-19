@@ -98,6 +98,8 @@ class Reason(StrEnum):
     HEATER_CAP_RELEASE = "heater_cap_release"  # heater power back at its nominal value (no limit needed)
     HEATER_CAP_EMERGENCY = "heater_cap_emergency"  # below the minimum temperature: heater released to nominal
     HEATER_CAP_REACTIVE = "heater_cap_reactive"  # the running interval would exceed the threshold: cut now
+    # v0.4.5: the plan wobbled between two adjacent values; the value in force is kept (cost within a margin)
+    SETTLED = "settled"
 
 
 @dataclass(frozen=True, slots=True)
@@ -461,6 +463,8 @@ class PlanInputs:
     # v0.4.5: the compressor's running frequency / its current max frequency (None = unknown); clearly below 1
     # it is live evidence that the compressor is not at its capacity now (thermal.live_headroom)
     freq_share_now: float | None = None
+    # v0.4.5: (ts, value) of the offset writes of the last hours, oldest first (core.settle: wobble detection)
+    recent_writes: tuple[tuple[int, float], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -570,6 +574,24 @@ class PlanResult:
     warnings: tuple[str, ...]
     lower: LowerPlan | None = None  # v0.4
     heater: HeaterPlan | None = None  # v0.4.2: the heater's planned use and max-power plan
+    settle: SettleInfo | None = None  # v0.4.5: the anti-wobble step's finding (None: no wobble)
+
+
+@dataclass(frozen=True, slots=True)
+class SettleInfo:
+    """What the settle step found (PlanResult.settle)."""
+
+    kind: str  # "history" (B was written recently) or "plan" (the plan steps A → B → A)
+    current: int  # A: the value in force
+    alternative: int  # B: the value the plan asked for
+    held: int  # the value the plan now holds for `window_h`
+    gain: float  # money (incl. comfort) B saves over holding A; < 0: B is dearer
+    window_h: float
+
+    @property
+    def kept(self) -> bool:
+        """The value in force was kept: a write avoided."""
+        return self.held == self.current
 
 
 @dataclass(frozen=True, slots=True)

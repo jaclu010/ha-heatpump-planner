@@ -1127,6 +1127,7 @@
           "low_shift": "Flyttar golvvärmen i tiden",
           "heater_cheap": "Elpatron avsiktligt (billigt)",
           "saturated": "Kompressorn på max",
+          "settled": "Stabiliserad (ingen skrivning fram och tillbaka)",
           "heater_cap_peak": "Elpatroneffekt begränsad (effekttopp)",
           "heater_cap_release": "Elpatroneffekt nominell",
           "heater_cap_emergency": "Elpatron frisläppt (lägsta temperatur)",

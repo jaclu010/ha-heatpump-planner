@@ -96,6 +96,7 @@ async def async_get_config_entry_diagnostics(
             "forecast_verify": {**coord.forecast_report(), "state": coord.fc_verify.to_dict()},  # v0.4.4
             "buffer": {"rows": len(rt.buf), "events": len(rt.buf.events().t)},
             "timing": _timing(list(coord.timing)),
+            "settle": coord.settle_log.report(now),  # v0.4.5 anti-wobble
             "lower": {  # v0.4 lower zone; empty report without one
                 "mode": str(coord.lower_mode),
                 "report": {k: v for k, v in coord.lower_report.items() if k != "trajectory"},

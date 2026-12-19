@@ -188,7 +188,18 @@ def _offset_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
             for b in blocks
         ],
         "trajectory": [[_iso(t), _num(v, 2)] for t, v in p.trajectory] if p else [],
+        **_settle_attrs(s, c),
     }
+
+
+def _settle_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
+    """v0.4.5 anti-wobble: the plan's settled pair and the episodes over 24 h."""
+    st = s.plan.settle if s.plan else None
+    return {
+        "settle": {"held": st.held, "alternative": st.alternative if st.kept else st.current,
+                   "gain": _num(st.gain, 3), "kind": st.kind} if st else None,
+        **(c.settle_log.report(s.now) if c is not None else {}),
+    }  # fmt: skip
 
 
 def _indoor_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:

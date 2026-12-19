@@ -226,6 +226,7 @@ class Planner:
             tariff=self._tariff(slot0, n), lead_margin=lead, p_ref=w.p_ref(s.now), prev_plan_offsets=prev,
             prev_plan_bases=prev_bases,
         )  # fmt: skip
+        extra["recent_writes"] = tuple((t, float(v)) for t, v in self.writes if t > s.now - 6 * 3600)
         kw.update({k: v for k, v in extra.items() if k in _PLAN_FIELDS and v is not None})
         return PlanInputs(**kw)
 

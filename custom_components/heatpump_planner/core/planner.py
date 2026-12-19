@@ -34,6 +34,7 @@ from .local_search import ROBUST_H, dm_repair, polish, robustness_bump
 from .lower_plan import hold_plan, lower_plan, solve_two_zone
 from .optimizer import DpProblem, DpSolution, TariffArrays, solve
 from .rule_policy import prices_known_h, rule_offset
+from .settle import settle
 from .thermal import SlotDrivers, drivers, neutral_u, simulate, two_zone
 from .thermal import heater_cap_now as thermal_cap_now
 from .timegrid import align_down
@@ -47,6 +48,7 @@ from .types import (
     PlannedBlock,
     PlanResult,
     Reason,
+    SettleInfo,
 )
 
 POLISH_PASSES = 2
@@ -388,6 +390,9 @@ def _mpc(inp: PlanInputs, t0: float) -> PlanResult:
     bumped = False
     if inp.settings.robust_check:
         sol, bumped = robustness_bump(prob, sol, priced)
+    settled: SettleInfo | None = None
+    if _may_settle(prob, sol, bumped, heater0, priced):  # v0.4.5: anti-wobble
+        sol, settled = settle(prob, sol, lambda pr: offsets(pr)[0])
     caps_info: dict = {}
     caps = None
     if inp.heater is not None and inp.heater.plan_caps:  # v0.4.2: the heater's max power under the threshold
@@ -411,8 +416,15 @@ def _mpc(inp: PlanInputs, t0: float) -> PlanResult:
         marker = Reason.HEATER_AVOID
     elif priced and _heater_cheap_now(prob, sol):
         marker = Reason.HEATER_CHEAP
-    elif priced and bool(sat[prob.slots_of(0)].any()) and sol.offsets[0] <= prob.base[0]:
+    elif (
+        priced
+        and bool(sat[prob.slots_of(0)].any())
+        and sol.offsets[0] <= prob.base[0]
+        and not (settled is not None and settled.kept)
+    ):
         marker = Reason.SATURATED
+    elif settled is not None and settled.kept:
+        marker = Reason.SETTLED
     elif _tariff_binding(prob, sol):
         marker = Reason.TARIFF_CAP
     else:
@@ -424,7 +436,22 @@ def _mpc(inp: PlanInputs, t0: float) -> PlanResult:
     else:
         lower = hold_plan(inp, joint=False)
     hp = _heater_plan(prob, sol, caps, caps_info, marker == Reason.HEATER_CHEAP)
-    return _result(prob, sol, base_sim, marker, solves, truncated, warnings, t0, lower, hp, sat)
+    return _result(prob, sol, base_sim, marker, solves, truncated, warnings, t0, lower, hp, sat, settled)
+
+
+def _may_settle(prob: DpProblem, sol: DpSolution, bumped: bool, heater0: bool, priced: bool) -> bool:
+    """v0.4.5: the plan's step now is a plain economic decision that may be settled: no floor lift, robustness
+    bump, heater avoidance or deliberate heater run, and the indoor inside the comfort band and above the floor
+    (else recover_below_band / ceiling_protect / floor_protect take precedence)."""
+    inp = prob.inp
+    if bumped or heater0 or bool(prob.quiet_lifted[0]):
+        return False
+    if priced and _heater_cheap_now(prob, sol):
+        return False
+    t, sigma = inp.t_in, max(0.0, inp.t_in_sigma)
+    if not math.isfinite(t):
+        return False
+    return bool(prob.lower[0] <= t <= prob.upper[0] and t - sigma >= prob.floor[0])
 
 
 def _sim_caps(prob: DpProblem, sol: DpSolution, caps: np.ndarray) -> SimCost:
@@ -565,7 +592,8 @@ def _tariff_binding(prob: DpProblem, sol: DpSolution) -> bool:
 
 def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason | None, solves: int,
             truncated: bool, warnings: tuple[str, ...], t0: float, lower: LowerPlan | None = None,
-            hp: HeaterPlan | None = None, sat: np.ndarray | None = None) -> PlanResult:  # fmt: skip
+            hp: HeaterPlan | None = None, sat: np.ndarray | None = None, settled: SettleInfo | None = None
+            ) -> PlanResult:  # fmt: skip
     inp, sim = prob.inp, sol.sim
     tr, h = sim.trace, prob.drv.h
     starts = prob.drv.start
@@ -619,7 +647,7 @@ def _result(prob: DpProblem, sol: DpSolution, base_sim: SimCost, marker: Reason 
         degree_hours_below=float((np.maximum(0.0, prob.lower - tr.T) * h).sum()),
         heater_kwh=float((tr.heater_kw * h).sum()), min_dm=None if tr.dm is None else float(tr.dm.min()),
         caps=dict(sol.caps), solves=solves, solve_ms=(time.monotonic() - t0) * 1000.0, truncated=truncated,
-        warnings=warnings, lower=lower, heater=hp,
+        warnings=warnings, lower=lower, heater=hp, settle=settled,
     )  # fmt: skip
     reason, text, values = explain(result, inp)
     blocks[0] = replace(blocks[0], reason=reason)

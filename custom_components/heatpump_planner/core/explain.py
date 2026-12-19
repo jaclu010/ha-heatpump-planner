@@ -15,7 +15,7 @@ CHEAP_PCT, DEAR_PCT = 35, 65
 RECOVER_WINDOW_H = 3
 # Reasons the planner records on block 0 from the solve itself (rows 1, 3, 4, 6 of the table)
 SOLVE_MARKERS = (Reason.FLOOR_PROTECT, Reason.ROBUSTNESS_BUMP, Reason.HEATER_AVOID, Reason.TARIFF_CAP,
-                 Reason.HEATER_CHEAP, Reason.SATURATED)  # fmt: skip
+                 Reason.HEATER_CHEAP, Reason.SATURATED, Reason.SETTLED)  # fmt: skip
 
 HEAD = "Offset {offset:+d} (base {base:+d}): "
 TAIL = " Indoor {t_in:.1f} °C (±{sigma:.2f}). Expected 24 h saving {saving_24h:.2f} {currency}."
@@ -26,6 +26,7 @@ TEMPLATES: dict[str, str] = {
     Reason.HEATER_AVOID: "kept low so the degree minutes stay clear of the electric heater: coasting is cheaper here than heater heat ({heater_kwh_24h:.1f} kWh, {heater_cost_24h:.2f} {currency} planned in 24 h).",
     Reason.HEATER_CHEAP: "the compressor is at its capacity and electricity is cheap ({price:.2f} {currency}/kWh), so the electric heater runs on purpose now: {heater_kwh_24h:.1f} kWh for {heater_cost_24h:.2f} {currency} in 24 h, {heater_dear_kwh:.1f} kWh of it in dear hours.",
     Reason.SATURATED: "the compressor is at its capacity; a higher offset would only drain the degree minutes into the electric heater. Heater planned: {heater_kwh_24h:.1f} kWh, {heater_cost_24h:.2f} {currency} in 24 h.",
+    Reason.SETTLED: "holding {offset:+d}; switching to {settle_alt:+d} would gain only {settle_gain:.2f} {currency} in the next {settle_h:.0f} h.",
     Reason.HW_BOOST: "hot water is being boosted now.",
     Reason.TARIFF_CAP: "keeping power under the {cap:.1f} kW peak level.",
     Reason.PREHEAT_CHEAP: "price {price:.2f} {currency}/kWh is in the cheapest {rank_pct:.0f} % of the next {horizon_h:.0f} h; storing heat.",
@@ -81,6 +82,7 @@ def block_reason(blk: PlannedBlock, marker: Reason | None, t_now: float | None, 
         (marker == Reason.HEATER_CHEAP, Reason.HEATER_CHEAP),
         (marker == Reason.SATURATED, Reason.SATURATED),
         (marker == Reason.TARIFF_CAP, Reason.TARIFF_CAP),
+        (marker == Reason.SETTLED, Reason.SETTLED),
         (blk.offset > blk.base_offset and blk.price <= cheap and blk.price < dear, Reason.PREHEAT_CHEAP),
         (blk.offset < blk.base_offset and blk.price >= dear and blk.price > cheap, Reason.COAST_EXPENSIVE),
         (t < blk.lower, Reason.RECOVER_BELOW_BAND),
@@ -140,7 +142,17 @@ def explain_vars(result: PlanResult, inp: PlanInputs, reason: Reason, prices: np
         "offset_min": int(inp.settings.offset_min),
         "offset_max": int(inp.settings.offset_max),
         **_heater_vars(result),
+        **_settle_vars(result),
     }
+
+
+def _settle_vars(result: PlanResult) -> dict[str, float]:
+    """v0.4.5: the settled pair (0 without a wobble)."""
+    st = result.settle
+    if st is None:
+        return {"settle_alt": 0, "settle_gain": 0.0, "settle_h": 0.0}
+    return {"settle_alt": int(st.alternative), "settle_gain": round(max(0.0, st.gain), 2),
+            "settle_h": float(st.window_h)}  # fmt: skip
 
 
 def _heater_vars(result: PlanResult) -> dict[str, float]:

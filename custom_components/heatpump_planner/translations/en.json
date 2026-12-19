@@ -1127,6 +1127,7 @@
           "low_shift": "Shifting the floor heating in time",
           "heater_cheap": "Heater on purpose (cheap)",
           "saturated": "Compressor at capacity",
+          "settled": "Settled (no back-and-forth write)",
           "heater_cap_peak": "Heater power limited (peak)",
           "heater_cap_release": "Heater power at nominal",
           "heater_cap_emergency": "Heater released (minimum temperature)",

@@ -108,6 +108,8 @@ async def test_states_and_attributes(hass: HomeAssistant, started: Any) -> None:
     assert offset.state not in ("unknown", "unavailable")
     assert offset.attributes["plan"] and {"start", "offset", "reason"} <= set(offset.attributes["plan"][0])
     assert offset.attributes["attribution"] == "Weather data by Open-Meteo.com"
+    assert 0 <= offset.attributes["writes_avoided_24h"] <= offset.attributes["wobbles_24h"]  # v0.4.5
+    assert "settle" in offset.attributes
     reason = _state(hass, started, "sensor", "reason")
     assert reason.state in [str(r) for r in Reason] and "explanation" in reason.attributes
     price = _state(hass, started, "sensor", "price_now")
