@@ -48,6 +48,13 @@ class SlotDrivers:
     t_out_f: np.ndarray  # curve outdoor filter value at each slot start
     dt_from_now_h: np.ndarray
     bias: float  # curve bias at now
+    # v0.4.5: the capacity for the electricity model's load term, without the live headroom (which says the
+    # compressor can deliver more now, not that it is more efficient there); None = u_cap
+    u_cap_elec: np.ndarray | None = None
+
+    @property
+    def u_cap_load(self) -> np.ndarray:
+        return self.u_cap if self.u_cap_elec is None else self.u_cap_elec
 
 
 def step_exact(
@@ -241,9 +248,11 @@ def drivers(inp: PlanInputs, n_slots: int, t_out_shift: float = 0.0) -> SlotDriv
     if live is not None:  # v0.4.2: the pump's live max frequency sets the first hour's capacity
         w, share = live
         u_cap = (1.0 - w) * u_cap + w * inp.model.elec.u_cap_ref * share
+    u_cap_elec = None
     head = live_headroom(inp, start)
     if head is not None:  # v0.4.5: a compressor well below its max frequency is not at its capacity now
         w, floor = head
+        u_cap_elec = u_cap
         u_cap = u_cap + w * np.maximum(floor - u_cap, 0.0)
     c = inp.model.curve
     tf_now = next((v for v in (inp.t_out_f_now, inp.t_out_meas) if v is not None), None)
@@ -261,6 +270,7 @@ def drivers(inp: PlanInputs, n_slots: int, t_out_shift: float = 0.0) -> SlotDriv
         t_out_f=np.concatenate([[tf_now], tf[:-1]]) if n_slots else tf,
         dt_from_now_h=np.maximum(start - inp.now, 0) / HOUR_S,
         bias=0.0 if inp.ts_now is None else bias_now(c, inp.ts_now, tf_now, inp.offset_now),
+        u_cap_elec=u_cap_elec,
     )
 
 
@@ -428,7 +438,7 @@ def simulate(
             out[k] = np.empty((m, n))
     for j in range(n):
         u_cap = d.u_cap[j] * cap_scale
-        u_cap_full = u_cap
+        u_cap_full = d.u_cap_load[j] * cap_scale  # the power model's load term (v0.4.5: without the headroom)
         ts_j = ts[:, j]
         t_adj = d.t_adj
         q = None

@@ -172,7 +172,7 @@ def _block_stage(prob: DpProblem, k: int, T: np.ndarray, caps: Mapping[str, floa
             d.h[j],
         )
         u_all = u_eff + prob.low_q[j] / ke if two else u_eff
-        p_hp = hp_kw(u_all, ts, d.t_out[j], prob.hw[j], d.u_cap[j], elec)
+        p_hp = hp_kw(u_all, ts, d.t_out[j], prob.hw[j], d.u_cap_load[j], elec)
         heat = ke * dl
         stage += power_cost(prob.price[j], p_hp, heat, prob.rho[j], d.h[j])
         if prob.dm_lambda is not None and prob.dm_lambda[j] > 0:

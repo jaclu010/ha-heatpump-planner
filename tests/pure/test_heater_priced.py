@@ -208,6 +208,7 @@ def test_live_headroom_lifts_the_near_term_capacity() -> None:
     d1 = drivers(_field(freq_share_now=0.4), 16)
     assert d1.u_cap[0] > 2 * d0.u_cap[0]  # 40 % of max: there is room for well over twice the lift
     assert d1.u_cap[-1] == pytest.approx(d0.u_cap[-1])  # fades back into the fit after the first hours
+    assert d1.u_cap_load[0] == pytest.approx(d0.u_cap[0])  # more capacity, not a cheaper kWh at high lift
     # no headroom: at (near) its max, idle (no evidence), or making hot water
     for share in (0.9, 0.05, None):
         assert drivers(_field(freq_share_now=share), 4).u_cap[0] == pytest.approx(d0.u_cap[0])
