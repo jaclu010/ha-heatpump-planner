@@ -35,7 +35,7 @@ BASE_KEYS = {
     "binary_sensor": {"quiet_night_active", "external_override", "input_problem", "prices_tomorrow"},
     "select": {"mode"},
     "number": {"comfort_target", "comfort_min", "flexibility", "max_authority", "quiet_setback", "quiet_floor"},
-    "switch": {"quiet_night", "quiet_no_boost"},
+    "switch": {"quiet_night", "night_quiet", "quiet_no_boost"},
     "time": {"quiet_start", "quiet_end_weekday", "quiet_end_weekend"},
     "button": {"replan", "refit_model", "resume"},
 }  # fmt: skip
@@ -87,8 +87,9 @@ async def test_every_key_with_translation(hass: HomeAssistant, started: Any) -> 
         "sensor.planner_status",
         "sensor.planner_requested_offset",
         "number.planner_comfort_target",
+        "switch.planner_night_settings",
         "switch.planner_quiet_night",
-        "time.planner_quiet_night_start",
+        "time.planner_night_starts",
         "button.planner_plan_now",
         "binary_sensor.planner_external_override",
         "select.planner_mode",
@@ -122,6 +123,11 @@ async def test_states_and_attributes(hass: HomeAssistant, started: Any) -> None:
     assert "state_class" not in _state(hass, started, "sensor", "expected_savings_24h").attributes
     assert float(_state(hass, started, "sensor", "indoor_estimate").state) == pytest.approx(20.0, abs=0.5)
     assert _state(hass, started, "sensor", "effective_target").attributes["floor"] is not None
+    target = _state(hass, started, "sensor", "effective_target").attributes
+    night = _state(hass, started, "binary_sensor", "quiet_night_active")  # v0.4.5: the night settings
+    assert (
+        night.state == ("on" if target["night"] else "off") and night.attributes["quiet"] == target["quiet"]
+    )
     assert _state(hass, started, "binary_sensor", "input_problem").state == "off"
     # the price entity's list reaches past tomorrow, even though the 12 h planning horizon is shorter
     assert _state(hass, started, "binary_sensor", "prices_tomorrow").state == "on"
@@ -160,7 +166,7 @@ async def test_runtime_settings_persist_and_replan(
                                                                "value": 70}, blocking=True)  # fmt: skip
         await hass.services.async_call("switch", "turn_off", {"entity_id": _eid(hass, started, "switch", "quiet_no_boost")},
                                        blocking=True)  # fmt: skip
-        await hass.services.async_call("time", "set_value", {"entity_id": "time.planner_quiet_night_start",
+        await hass.services.async_call("time", "set_value", {"entity_id": "time.planner_night_starts",
                                                              "time": "22:30:00"}, blocking=True)  # fmt: skip
         assert [c.args[0] for c in replan.call_args_list] == [
             "setting:comfort_target",
@@ -176,7 +182,7 @@ async def test_runtime_settings_persist_and_replan(
     assert coordinator.settings["comfort_target"] == 21.0 and coordinator.settings["flexibility"] == 70
     assert hass.states.get("number.planner_comfort_target").state == "21.0"
     assert _state(hass, started, "switch", "quiet_no_boost").state == "off"
-    assert hass.states.get("time.planner_quiet_night_start").state == "22:30:00"
+    assert hass.states.get("time.planner_night_starts").state == "22:30:00"
     await advance(hass, freezer, 31)  # delayed store save
     saved = hass_storage[f"{DOMAIN}.{started.entry_id}"]["data"]["settings"]
     assert saved["comfort_target"] == 21.0 and saved["quiet_start"] == "22:30:00"

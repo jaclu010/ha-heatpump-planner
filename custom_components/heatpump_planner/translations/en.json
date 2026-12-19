@@ -211,21 +211,21 @@
         "data": {
           "day_target": "Comfort target",
           "comfort_min": "Minimum temperature",
-          "quiet_enabled": "Quiet night",
-          "quiet_start": "Quiet night starts",
-          "quiet_end_weekday": "Quiet night ends (workdays)",
-          "quiet_end_weekend": "Quiet night ends (weekends)",
+          "quiet_enabled": "Night settings",
+          "quiet_start": "Night starts",
+          "quiet_end_weekday": "Night ends (workdays)",
+          "quiet_end_weekend": "Night ends (weekends)",
           "quiet_setback": "Night setback",
           "quiet_floor": "Night floor"
         },
         "data_description": {
           "day_target": "Starting value; change it later with the comfort target entity.",
           "comfort_min": "Hard floor, day and night. The planner never trades it for money.",
-          "quiet_enabled": "No extra heating (pump noise) during the night.",
+          "quiet_enabled": "Use the night target (setback, night floor) in the night times. The quiet night (no boosting) is a switch of its own on the device.",
           "quiet_start": "Between 18:00 and 23:59; otherwise 22:00 is used.",
           "quiet_end_weekday": "Between 00:00 and 12:00; otherwise 06:00 is used.",
           "quiet_end_weekend": "Between 00:00 and 12:00; otherwise 06:00 is used.",
-          "quiet_setback": "How much lower the target is during quiet night.",
+          "quiet_setback": "How much lower the target is at night; a negative value gives a warmer night (−2 to +4 °C).",
           "quiet_floor": "The night target never goes below this."
         }
       },
@@ -717,14 +717,14 @@
           "band_below": "Comfort band below target",
           "band_above": "Comfort band above target",
           "morning_ramp_h": "Morning ramp",
-          "early_start_entity": "Early quiet night",
+          "early_start_entity": "Early night",
           "early_start_earliest": "Early start not before",
           "workday_entity": "Workday sensor",
           "summer_idle_temp": "Summer idle above"
         },
         "data_description": {
-          "morning_ramp_h": "Time to climb back to the target after quiet night.",
-          "early_start_entity": "When on (after the time below), quiet night starts now.",
+          "morning_ramp_h": "Time to climb back to the target after the night.",
+          "early_start_entity": "When on (after the time below), the night starts now (night settings and quiet night).",
           "workday_entity": "Holidays then count as weekends, e.g. from the Workday integration.",
           "summer_idle_temp": "Mean outdoor temperature where the planner stops steering."
         }
@@ -912,7 +912,7 @@
       },
       "init": {
         "title": "Heat pump planner options",
-        "description": "Day-to-day settings (comfort target, flexibility, quiet night) are entities on the device.",
+        "description": "Day-to-day settings (comfort target, flexibility, night settings, quiet night) are entities on the device.",
         "menu_options": {
           "outputs": "Output and write limits",
           "sensors": "Temperatures",
@@ -1220,7 +1220,7 @@
     },
     "binary_sensor": {
       "quiet_night_active": {
-        "name": "Quiet night active"
+        "name": "Night settings active"
       },
       "external_override": {
         "name": "External override"
@@ -1286,6 +1286,9 @@
     },
     "switch": {
       "quiet_night": {
+        "name": "Night settings"
+      },
+      "night_quiet": {
         "name": "Quiet night"
       },
       "quiet_no_boost": {
@@ -1300,13 +1303,13 @@
     },
     "time": {
       "quiet_start": {
-        "name": "Quiet night start"
+        "name": "Night starts"
       },
       "quiet_end_weekday": {
-        "name": "Quiet night end, workdays"
+        "name": "Night ends, workdays"
       },
       "quiet_end_weekend": {
-        "name": "Quiet night end, weekends"
+        "name": "Night ends, weekends"
       }
     },
     "button": {

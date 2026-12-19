@@ -24,6 +24,7 @@ from .const import (
     SETTING_COMFORT_TARGET,
     SETTING_DEFAULTS,
     SETTING_LOWER_TARGET,
+    SETTING_NIGHT_QUIET,
     SETTING_QUIET_END_WEEKDAY,
     SETTING_QUIET_END_WEEKEND,
     SETTING_QUIET_FLOOR,
@@ -119,4 +120,8 @@ async def async_load_planner(store: PlannerStore, options: Mapping[str, Any]) ->
     # v0.4: the lower comfort target starts at the (upper) comfort target in force
     if SETTING_LOWER_TARGET not in (stored.get("settings") or {}):
         data["settings"][SETTING_LOWER_TARGET] = data["settings"].get(SETTING_COMFORT_TARGET)
+    # v0.4.5: the old "quiet night" switch did both the night target and the no-boosting rule; on an upgrade the
+    # new quiet-night switch starts at its state, so the installation behaves exactly as before
+    if stored.get("settings") and SETTING_NIGHT_QUIET not in stored["settings"]:
+        data["settings"][SETTING_NIGHT_QUIET] = bool(data["settings"].get(SETTING_QUIET_NIGHT))
     return data

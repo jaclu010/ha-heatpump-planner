@@ -101,6 +101,7 @@ from .const import (
     SETTING_HW_BOOST_ENABLED,
     SETTING_LOWER_TARGET,
     SETTING_MAX_AUTHORITY,
+    SETTING_NIGHT_QUIET,
     SETTING_QUIET_END_WEEKDAY,
     SETTING_QUIET_END_WEEKEND,
     SETTING_QUIET_FLOOR,
@@ -114,7 +115,7 @@ from .const import (
 from .core import defaults as d
 from .core import serialize, zones
 from .core.baseline import quarter_savings
-from .core.comfort import ComfortSettings, build_schedule, sanitize
+from .core.comfort import ComfortSettings, build_schedule, night_flags, sanitize
 from .core.curve import absolute, bias_now, supply
 from .core.economics import EconomicsLedger, shares
 from .core.estimator import StepDrivers
@@ -224,7 +225,8 @@ class PlannerState:
     health: dict[str, Health]
     t_in: float | None
     t_in_sigma: float
-    comfort_now: tuple[float, float, float, float, bool]  # target, lower, upper, floor, quiet
+    # target, lower, upper, floor, quiet, night (v0.4.5: the night settings apply)
+    comfort_now: tuple[float, float, float, float, bool, bool]
     price_now: float | None
     price_status: dict[str, ProviderStatus]
     weather_status: ProviderStatus | None
@@ -1004,7 +1006,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             band_below=float(o[CONF_BAND_BELOW]),
             band_above=float(o[CONF_BAND_ABOVE]),
             comfort_min=float(s[SETTING_COMFORT_MIN]),
-            quiet_enabled=bool(s[SETTING_QUIET_NIGHT]),
+            quiet_enabled=bool(s[SETTING_NIGHT_QUIET]),
+            night_enabled=bool(s[SETTING_QUIET_NIGHT]),
             quiet_start_min=_minutes(s[SETTING_QUIET_START], d.QUIET_START_MIN),
             quiet_end_weekday_min=_minutes(s[SETTING_QUIET_END_WEEKDAY], d.QUIET_END_WEEKDAY_MIN),
             quiet_end_weekend_min=_minutes(s[SETTING_QUIET_END_WEEKEND], d.QUIET_END_WEEKEND_MIN),
@@ -1804,13 +1807,14 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         ready = max(avail + d.OUTPUT_STABLE_S, self._ha_started + d.STARTUP_GRACE_S)
         return max(ready, self._live_since) if self._live_since is not None else ready
 
-    def _comfort_now(self, inp: PlanInputs | None, now: int) -> tuple[float, float, float, float, bool]:
+    def _comfort_now(self, inp: PlanInputs | None, now: int) -> tuple[float, float, float, float, bool, bool]:
         if inp is not None and inp.comfort.target:
             c = inp.comfort
             i = min(max((align_down(now) - c.start) // SLOT_S, 0), len(c.target) - 1)
-            return c.target[i], c.lower[i], c.upper[i], c.floor[i], bool(c.quiet[i])
+            return c.target[i], c.lower[i], c.upper[i], c.floor[i], bool(c.quiet[i]), bool(night_flags(c)[i])
         s = self._comfort_settings()
-        return s.day_target, s.day_target - s.band_below, s.day_target + s.band_above, s.comfort_min, False
+        return (s.day_target, s.day_target - s.band_below, s.day_target + s.band_above, s.comfort_min, False,
+                False)  # fmt: skip
 
     # --- step 10: bookkeeping ---------------------------------------------------------------------------------
 

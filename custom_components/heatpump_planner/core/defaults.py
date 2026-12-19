@@ -241,7 +241,7 @@ DECISION_RECORDS = 192
 # Runtime entity ranges and option ranges: (min, max)
 COMFORT_TARGET_RANGE = (15.0, 25.0)
 COMFORT_MIN_RANGE = (10.0, 24.0)
-QUIET_SETBACK_RANGE = (0.0, 4.0)
+QUIET_SETBACK_RANGE = (-2.0, 4.0)  # v0.4.5: a negative setback is a warmer night
 QUIET_FLOOR_RANGE = (10.0, 24.0)
 FLEXIBILITY_RANGE = (0, 100)
 MAX_AUTHORITY_RANGE = (0, 5)

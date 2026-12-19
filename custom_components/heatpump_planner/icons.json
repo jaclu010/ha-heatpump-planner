@@ -96,7 +96,11 @@
         "default": "mdi:weather-night",
         "state": { "off": "mdi:weather-sunny" }
       },
-      "quiet_no_boost": { "default": "mdi:volume-off" },
+      "night_quiet": {
+        "default": "mdi:volume-off",
+        "state": { "off": "mdi:volume-high" }
+      },
+      "quiet_no_boost": { "default": "mdi:thermometer-off" },
       "hw_boost_enabled": { "default": "mdi:water-boiler" },
       "tariff_active": { "default": "mdi:transmission-tower" }
     },

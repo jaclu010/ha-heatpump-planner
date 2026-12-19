@@ -1,4 +1,8 @@
-"""Per-slot comfort schedule: target, band, floor, quiet night and morning ramp."""
+"""Per-slot comfort schedule: target, band, floor, night settings, quiet night and morning ramp.
+
+v0.4.5: the night settings (night target = day target − setback, bounded by the night floor; a negative
+setback is a warmer night) and the quiet night (no boosting) are separate switches over the same night times.
+"""
 
 from __future__ import annotations
 
@@ -28,7 +32,7 @@ class ComfortSettings:
     band_below: float
     band_above: float
     comfort_min: float
-    quiet_enabled: bool
+    quiet_enabled: bool  # quiet night: the night times are quiet (no boosting)
     quiet_start_min: int
     quiet_end_weekday_min: int
     quiet_end_weekend_min: int
@@ -36,6 +40,13 @@ class ComfortSettings:
     quiet_floor: float
     morning_ramp_h: float
     early_start_earliest_min: int
+    # v0.4.5: the night settings (target, band, floor) apply in the night times; None = as quiet_enabled
+    # (v0.4.4: one switch did both)
+    night_enabled: bool | None = None
+
+    @property
+    def night_on(self) -> bool:
+        return self.quiet_enabled if self.night_enabled is None else self.night_enabled
 
 
 def sanitize(s: ComfortSettings) -> tuple[ComfortSettings, tuple[str, ...]]:
@@ -77,15 +88,30 @@ def _at_minute(ts: int, tz: str, minute: int) -> int:
 
 
 def _quiet_flags(starts: list[int], tz: str, s: ComfortSettings, early_start_active: bool,
-                 workday_of: Callable[[int], bool], now: int) -> list[bool]:  # fmt: skip
+                 workday_of: Callable[[int], bool], now: int, enabled: bool | None = None
+                 ) -> list[bool]:  # fmt: skip
+    """Per slot: in the night times with the switch `enabled` (default: the quiet night), or in an early start
+    (which starts the night now whatever the switches say, as before)."""
+    on = s.quiet_enabled if enabled is None else enabled
     early_until = (
         _night_end(now, s.early_start_earliest_min, tz, s, workday_of) if early_start_active else None
     )
     out = []
     for ts in starts:
-        quiet = s.quiet_enabled and _night_end(ts, s.quiet_start_min, tz, s, workday_of) is not None
+        quiet = on and _night_end(ts, s.quiet_start_min, tz, s, workday_of) is not None
         out.append(quiet or (early_until is not None and now - SLOT_S < ts < early_until))
     return out
+
+
+def night_values(s: ComfortSettings) -> tuple[float, float, float, float]:
+    """(target, lower, upper, floor) in the night settings. The target is day − setback, never below the night
+    floor + QUIET_TARGET_ABOVE_FLOOR; with a setback ≥ 0 the band reaches down to the night floor, with a
+    negative one (a warmer night) the band moves up with the target and the upper limit too."""
+    target = max(s.quiet_floor + QUIET_TARGET_ABOVE_FLOOR, s.day_target - s.quiet_setback)
+    lower = s.quiet_floor if s.quiet_setback >= 0 else max(s.quiet_floor, target - s.band_below)
+    upper = max(s.day_target, target) + s.band_above
+    floor = min(s.comfort_min, s.quiet_floor - QUIET_FLOOR_MARGIN)
+    return target, lower, upper, floor
 
 
 def build_schedule(
@@ -101,38 +127,39 @@ def build_schedule(
     ramp_slots = max(0, round(s.morning_ramp_h * HOUR_S / SLOT_S))
     starts = [start + (i - ramp_slots) * SLOT_S for i in range(n_slots + ramp_slots)]
     quiet_all = _quiet_flags(starts, tz, s, early_start_active, workday_of, start)
+    night_all = _quiet_flags(starts, tz, s, early_start_active, workday_of, start, s.night_on)
 
-    night_target = max(s.quiet_floor + QUIET_TARGET_ABOVE_FLOOR, s.day_target - s.quiet_setback)
-    night_floor = min(s.comfort_min, s.quiet_floor - QUIET_FLOOR_MARGIN)
-    day_lower = s.day_target - s.band_below
-    target, lower, floor, ramp = [], [], [], []
-    last_quiet_end: int | None = None
-    for ts, quiet in zip(starts, quiet_all, strict=True):
-        if quiet:
-            last_quiet_end = ts + SLOT_S
-            vals = (night_target, s.quiet_floor, night_floor, False)
-        elif last_quiet_end is not None and ramp_slots and ts < last_quiet_end + ramp_slots * SLOT_S:
-            f = (ts + SLOT_S - last_quiet_end) / ((ramp_slots + 1) * SLOT_S)
+    night_target, night_lower, night_upper, night_floor = night_values(s)
+    day_lower, day_upper = s.day_target - s.band_below, s.day_target + s.band_above
+    target, lower, upper, floor, ramp = [], [], [], [], []
+    last_night_end: int | None = None
+    for ts, night in zip(starts, night_all, strict=True):
+        if night:
+            last_night_end = ts + SLOT_S
+            vals = (night_target, night_lower, night_upper, night_floor, False)
+        elif last_night_end is not None and ramp_slots and ts < last_night_end + ramp_slots * SLOT_S:
+            f = (ts + SLOT_S - last_night_end) / ((ramp_slots + 1) * SLOT_S)
             vals = (
                 night_target + f * (s.day_target - night_target),
-                s.quiet_floor + f * (day_lower - s.quiet_floor),
+                night_lower + f * (day_lower - night_lower),
+                night_upper + f * (day_upper - night_upper),
                 s.comfort_min,
                 True,
             )
         else:
-            vals = (s.day_target, day_lower, s.comfort_min, False)
-        for col, v in zip((target, lower, floor, ramp), vals, strict=True):
+            vals = (s.day_target, day_lower, day_upper, s.comfort_min, False)
+        for col, v in zip((target, lower, upper, floor, ramp), vals, strict=True):
             col.append(v)
     keep = slice(ramp_slots, None)
-    upper = s.day_target + s.band_above
     return ComfortSchedule(
         start=start,
         target=tuple(float(v) for v in target[keep]),
         lower=tuple(float(v) for v in lower[keep]),
-        upper=(float(upper),) * n_slots,
+        upper=tuple(float(v) for v in upper[keep]),
         floor=tuple(float(v) for v in floor[keep]),
         quiet=tuple(quiet_all[keep]),
         ramp=tuple(ramp[keep]),
+        night=tuple(night_all[keep]),
     )
 
 
@@ -144,7 +171,14 @@ def quiet_now(
     return _quiet_flags([now - now % SLOT_S], tz, s, early_start_active, workday_of, now)[0]
 
 
+def night_flags(c: ComfortSchedule) -> tuple[bool, ...]:
+    """Per slot: the night settings apply (v0.4.4 schedules without the column: the quiet flags)."""
+    return c.night if len(c.night) == len(c.quiet) else c.quiet
+
+
 def schedule_arrays(c: ComfortSchedule, slot0: int, n: int) -> dict[str, np.ndarray]:
     """Schedule columns aligned to `n` slots from `slot0`; the edges are held."""
     idx = np.clip((slot0 - c.start) // SLOT_S + np.arange(n), 0, max(len(c.target) - 1, 0))
-    return {k: np.asarray(getattr(c, k))[idx] for k in ("target", "lower", "upper", "floor", "quiet", "ramp")}
+    out = {k: np.asarray(getattr(c, k))[idx] for k in ("target", "lower", "upper", "floor", "quiet", "ramp")}
+    out["night"] = np.asarray(night_flags(c))[idx] if len(c.quiet) else out["quiet"]
+    return out

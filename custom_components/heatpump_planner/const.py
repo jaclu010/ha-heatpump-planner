@@ -437,7 +437,8 @@ SETTING_COMFORT_TARGET: Final = "comfort_target"
 SETTING_COMFORT_MIN: Final = "comfort_min"
 SETTING_FLEXIBILITY: Final = "flexibility"
 SETTING_MAX_AUTHORITY: Final = "max_authority"
-SETTING_QUIET_NIGHT: Final = "quiet_night"
+SETTING_QUIET_NIGHT: Final = "quiet_night"  # v0.4.5: the night settings (target, band, floor) only
+SETTING_NIGHT_QUIET: Final = "night_quiet"  # v0.4.5: quiet night (no boosting), split off "quiet_night"
 SETTING_QUIET_NO_BOOST: Final = "quiet_no_boost"
 SETTING_QUIET_SETBACK: Final = "quiet_setback"
 SETTING_QUIET_FLOOR: Final = "quiet_floor"
@@ -454,6 +455,7 @@ SETTING_DEFAULTS: Final[dict[str, Any]] = {
     SETTING_FLEXIBILITY: d.FLEXIBILITY,
     SETTING_MAX_AUTHORITY: d.MAX_AUTHORITY,
     SETTING_QUIET_NO_BOOST: True,
+    SETTING_NIGHT_QUIET: False,  # v0.4.5; an upgrade starts it at the night settings' state (storage)
     SETTING_HW_BOOST_ENABLED: False,
     SETTING_TARIFF_ACTIVE: True,
 }

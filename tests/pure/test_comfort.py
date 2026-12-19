@@ -129,3 +129,45 @@ def test_dst_day_slot_count() -> None:
     _, sch = quiet_map(start, n / 4)
     assert len(sch.quiet) == 100
     assert sch.quiet[0] and not sch.quiet[n - 1 - 8]  # 21:45 local on the 25-h day
+
+
+# --- v0.4.5: night settings and quiet night are separate switches -------------------------------------------
+
+
+def test_warmer_night_with_a_negative_setback() -> None:
+    warm = replace(SAMPLE, quiet_setback=-1.0)
+    _, sch = quiet_map(local(2026, 11, 18, 3), 6, s=warm)
+    assert sch.target[0] == pytest.approx(21.0)  # 20 − (−1)
+    assert sch.lower[0] == pytest.approx(20.7)  # the band moves up with the target ...
+    assert sch.upper[0] == pytest.approx(22.0)  # ... and so does the upper limit
+    assert sch.floor[0] == pytest.approx(18.5)
+    day = [i for i, (q, r) in enumerate(zip(sch.night, sch.ramp, strict=True)) if not q and not r]
+    assert sch.target[day[0]] == pytest.approx(20.0) and sch.upper[day[0]] == pytest.approx(21.0)
+    ramp = [i for i, r in enumerate(sch.ramp) if r]
+    assert ramp and all(20.0 < sch.target[i] < 21.0 for i in ramp)  # down to the day target
+
+
+def test_night_settings_without_the_quiet_night() -> None:
+    s = replace(SAMPLE, quiet_enabled=False, night_enabled=True)
+    _, sch = quiet_map(local(2026, 11, 17, 21), 12, s=s)
+    assert any(sch.night) and not any(sch.quiet)  # setback, but boosting allowed
+    i = sch.night.index(True)
+    assert sch.target[i] == pytest.approx(19.3)
+
+
+def test_quiet_night_without_the_night_settings() -> None:
+    s = replace(SAMPLE, quiet_enabled=True, night_enabled=False)
+    _, sch = quiet_map(local(2026, 11, 17, 21), 12, s=s)
+    assert any(sch.quiet) and not any(sch.night) and not any(sch.ramp)
+    assert set(sch.target) == {20.0}  # the day target all night, without boosting
+
+
+def test_early_start_starts_both() -> None:
+    s = replace(SAMPLE, quiet_enabled=False, night_enabled=False)
+    _, sch = quiet_map(local(2026, 11, 17, 19), 1, s=s, early=True)
+    assert sch.quiet[0] and sch.night[0]
+
+
+def test_v044_settings_keep_one_switch_for_both() -> None:
+    _, sch = quiet_map(local(2026, 11, 17, 21), 12)  # night_enabled None: as quiet_enabled
+    assert sch.night == sch.quiet and any(sch.night)

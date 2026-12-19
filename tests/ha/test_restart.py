@@ -270,3 +270,32 @@ async def test_planning_uses_the_estimator_disturbance(
     rt.estimator._d = d_fit + 0.5
     assert rt.coordinator._planning_model().house.d == pytest.approx(d_fit + 0.1)
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("old", [True, False])
+async def test_v044_quiet_night_migrates_to_both_switches(
+    hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker, hass_storage: dict[str, Any],
+    old: bool,
+) -> None:  # fmt: skip
+    """v0.4.5: the old switch did the night target and the no-boosting rule; the new quiet-night switch starts
+    at its state (a fresh install starts with it off)."""
+    await prepare(hass, freezer, aioclient_mock)
+    data = stored()
+    settings = data["data"]["settings"]
+    settings.pop("night_quiet", None)
+    settings["quiet_night"] = old
+    hass_storage[KEY] = data
+    entry = await setup_entry(hass)
+    s = entry.runtime_data.coordinator.settings
+    assert s["quiet_night"] is old and s["night_quiet"] is old
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_fresh_install_quiet_night_off(
+    hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker
+) -> None:
+    await prepare(hass, freezer, aioclient_mock)
+    entry = await setup_entry(hass)
+    s = entry.runtime_data.coordinator.settings
+    assert s["night_quiet"] is False
+    assert await hass.config_entries.async_unload(entry.entry_id)

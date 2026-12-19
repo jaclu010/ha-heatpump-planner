@@ -162,8 +162,10 @@ class ComfortSchedule:
     lower: tuple[float, ...]
     upper: tuple[float, ...]
     floor: tuple[float, ...]
-    quiet: tuple[bool, ...]
+    quiet: tuple[bool, ...]  # quiet night: no boosting (with quiet_no_boost), hot-water boosts respect it
     ramp: tuple[bool, ...]
+    # v0.4.5: the night settings' target, band and floor apply (empty: as `quiet`, the v0.4.4 single switch)
+    night: tuple[bool, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -211,8 +211,9 @@ def _indoor_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
 
 
 def _target_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
-    _, lower, upper, floor, quiet = s.comfort_now
-    return {"lower": _num(lower, 2), "upper": _num(upper, 2), "floor": _num(floor, 2), "quiet": quiet}
+    _, lower, upper, floor, quiet, night = s.comfort_now
+    return {"lower": _num(lower, 2), "upper": _num(upper, 2), "floor": _num(floor, 2), "quiet": quiet,
+            "night": night}  # fmt: skip
 
 
 def _price_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:

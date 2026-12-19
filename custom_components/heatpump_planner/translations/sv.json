@@ -211,21 +211,21 @@
         "data": {
           "day_target": "Komfortmål",
           "comfort_min": "Lägsta temperatur",
-          "quiet_enabled": "Tyst natt",
-          "quiet_start": "Tyst natt börjar",
-          "quiet_end_weekday": "Tyst natt slutar (vardagar)",
-          "quiet_end_weekend": "Tyst natt slutar (helger)",
+          "quiet_enabled": "Nattkonfiguration",
+          "quiet_start": "Natten börjar",
+          "quiet_end_weekday": "Natten slutar (vardagar)",
+          "quiet_end_weekend": "Natten slutar (helger)",
           "quiet_setback": "Nattsänkning",
           "quiet_floor": "Nattgolv"
         },
         "data_description": {
           "day_target": "Startvärde; ändras sedan med entiteten för komfortmål.",
           "comfort_min": "Hårt golv, dag som natt. Planeraren byter det aldrig mot pengar.",
-          "quiet_enabled": "Ingen extra uppvärmning (pumpljud) under natten.",
+          "quiet_enabled": "Använd nattmålet (nattsänkning, nattgolv) under natten. Tyst natt (ingen förvärmning) är en egen brytare på enheten.",
           "quiet_start": "Mellan 18:00 och 23:59; annars används 22:00.",
           "quiet_end_weekday": "Mellan 00:00 och 12:00; annars används 06:00.",
           "quiet_end_weekend": "Mellan 00:00 och 12:00; annars används 06:00.",
-          "quiet_setback": "Hur mycket lägre målet är under tyst natt.",
+          "quiet_setback": "Hur mycket lägre målet är på natten; ett negativt värde ger en varmare natt (−2 till +4 °C).",
           "quiet_floor": "Nattmålet går aldrig under detta."
         }
       },
@@ -717,14 +717,14 @@
           "band_below": "Komfortband under målet",
           "band_above": "Komfortband över målet",
           "morning_ramp_h": "Morgonrampning",
-          "early_start_entity": "Tidig tyst natt",
+          "early_start_entity": "Tidig natt",
           "early_start_earliest": "Tidig start tidigast",
           "workday_entity": "Arbetsdagsgivare",
           "summer_idle_temp": "Sommarvila över"
         },
         "data_description": {
-          "morning_ramp_h": "Tid att nå målet igen efter tyst natt.",
-          "early_start_entity": "När den är på (efter tiden nedan) börjar tyst natt direkt.",
+          "morning_ramp_h": "Tid att nå målet igen efter natten.",
+          "early_start_entity": "När den är på (efter tiden nedan) börjar natten direkt (nattkonfiguration och tyst natt).",
           "workday_entity": "Helgdagar räknas då som helg, t.ex. från integrationen Workday.",
           "summer_idle_temp": "Medelutetemperatur då planeraren slutar styra."
         }
@@ -912,7 +912,7 @@
       },
       "init": {
         "title": "Inställningar för värmepumpsplaneraren",
-        "description": "Vardagsinställningar (komfortmål, flexibilitet, tyst natt) finns som entiteter på enheten.",
+        "description": "Vardagsinställningar (komfortmål, flexibilitet, nattkonfiguration, tyst natt) finns som entiteter på enheten.",
         "menu_options": {
           "outputs": "Utgång och skrivgränser",
           "sensors": "Temperaturer",
@@ -1220,7 +1220,7 @@
     },
     "binary_sensor": {
       "quiet_night_active": {
-        "name": "Tyst natt aktiv"
+        "name": "Nattkonfiguration aktiv"
       },
       "external_override": {
         "name": "Extern överstyrning"
@@ -1286,6 +1286,9 @@
     },
     "switch": {
       "quiet_night": {
+        "name": "Nattkonfiguration"
+      },
+      "night_quiet": {
         "name": "Tyst natt"
       },
       "quiet_no_boost": {
@@ -1300,13 +1303,13 @@
     },
     "time": {
       "quiet_start": {
-        "name": "Tyst natt börjar"
+        "name": "Natten börjar"
       },
       "quiet_end_weekday": {
-        "name": "Tyst natt slutar, vardagar"
+        "name": "Natten slutar, vardagar"
       },
       "quiet_end_weekend": {
-        "name": "Tyst natt slutar, helger"
+        "name": "Natten slutar, helger"
       }
     },
     "button": {
