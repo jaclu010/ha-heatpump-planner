@@ -1122,7 +1122,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             lead_margin=lead_margins(n, self.fc_err.sigma, sim_rmse if math.isfinite(sim_rmse) else 0.0),
             p_ref=ref, prev_plan_offsets=prev, caps_hint=caps_hint or None, prev_plan_bases=prev_bases,
             lower=lower, max_freq_now=self._max_freq_share(snap, model),
-            heater=self._heater_inputs(snap, tariff, slot_starts, now),
+            heater=self._heater_inputs(snap, tariff, slot_starts, now), freq_share_now=self._freq_share(snap),
         )  # fmt: skip
 
     def _planning_model(self) -> ModelFit:
@@ -1410,6 +1410,16 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         if value is None or not math.isfinite(ref) or ref <= 0:
             return None
         return float(value) / ref
+
+    @staticmethod
+    def _freq_share(snap: InputSnapshot) -> float | None:
+        """v0.4.5: the compressor's running frequency / its current max frequency (None without either)."""
+        if snap.freq.health != Health.OK or snap.max_freq.health != Health.OK:
+            return None
+        f, f_max = snap.freq.value, snap.max_freq.value
+        if f is None or f_max is None or f_max <= 0:
+            return None
+        return float(f) / float(f_max)
 
     def _heater_threshold(self, tariff: TariffContext | None, slot_starts: list[int]) -> tuple[float, tuple]:
         """(threshold kW, per-slot thresholds): the "Effekttak" setting, else this month's peak of each slot's

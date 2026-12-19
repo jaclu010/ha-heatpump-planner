@@ -163,6 +163,7 @@ def _loop(world: World, house: House, pol: object, start: int, end: int, offset:
                 t_low_rep=st.reported_low, max_freq_share=house.max_freq_share(ts),
                 grid_kwh_interval=hour_kwh, interval_start=hour_start,
                 grid_kw=world.base_at(ts) + (out.p_el if out is not None else 0.0),
+                freq_share=out.comp_share if out is not None else None,
             )  # fmt: skip
             new = pol.decide(snap)
             if new != offset:

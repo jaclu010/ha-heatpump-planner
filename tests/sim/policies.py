@@ -84,6 +84,8 @@ class Snapshot:
     grid_kwh_interval: float = 0.0  # v0.4.2: grid energy so far in the current (hourly) tariff interval
     interval_start: int | None = None
     grid_kw: float = 0.0  # the property's power now
+    # v0.4.5: running frequency / current max frequency (compressor heat / its capacity)
+    freq_share: float | None = None
 
 
 @dataclass
@@ -210,7 +212,11 @@ class Planner:
             prev_bases = tuple((b.start + k * SLOT_S, b.base_offset) for b in self.last.blocks
                                for k in range((b.end - b.start) // SLOT_S))  # fmt: skip
         lower, t_adj = self._lower_inputs(s, t_in)
-        extra = {"max_freq_now": s.max_freq_share, "heater": self._heater_inputs(s)}
+        extra = {
+            "max_freq_now": s.max_freq_share,
+            "heater": self._heater_inputs(s),
+            "freq_share_now": s.freq_share,
+        }
         kw = dict(  # noqa: C408 - keyword form, filtered for the v0.4.1 comparison runs
             now=s.now, tz=TZ, deadline_s=8.0, t_in=t_in, t_in_sigma=sigma, t_out_meas=t_meas, ts_now=s.ts_calc,
             ts_now_kind="calculated", offset_now=float(s.offset), t_out_f_now=s.tf_pump if self.oracle else self.tf,

@@ -113,6 +113,7 @@ class StepOut:
     ts_act: float
     hw: bool
     q_low: float = 0.0
+    comp_share: float | None = None  # v0.4.5: compressor heat / its capacity now (running frequency / max)
 
 
 @dataclass
@@ -191,6 +192,7 @@ class House:
         st.ts_cmd += (target - st.ts_cmd) * (1.0 - math.exp(-1.0 / p.ramp_tau_min))
         hw = st.hw_left > 0
         q_heat, heater, p_comp, ts_act = 0.0, 0.0, p.standby_kw, st.t_air
+        q_comp = 0.0
         lt, q_low = p.lower, 0.0
         if lt is not None:  # the aggregate thermostat (hysteresis around the setpoint) opens the 7 loops
             if st.loops_on and st.t_low > self.low_sp + lt.hyst / 2:
@@ -265,8 +267,15 @@ class House:
         q_mass = p.h_am * (st.t_air - st.t_mass) + p.h_mo * (t_out - st.t_mass)
         st.t_air += MIN_H * q_air / p.c_air
         st.t_mass += MIN_H * q_mass / p.c_mass
+        share = q_comp / cap if cap > 0 and not hw else None
         return StepOut(
-            p_el=p_comp + heater, heater_kw=heater, ts_target=target, ts_act=ts_act, hw=hw, q_low=q_low
+            p_el=p_comp + heater,
+            heater_kw=heater,
+            ts_target=target,
+            ts_act=ts_act,
+            hw=hw,
+            q_low=q_low,
+            comp_share=share,
         )
 
     def report(self) -> float | None:

@@ -950,12 +950,15 @@ def fit_elec(
     house: HouseParams,
     prior: ElecParams,
     reasons: list[str] | None = None,
+    info: dict | None = None,
 ) -> ElecParams:
     """Hourly ridge of P_comp on [1, u_eff·(1−γ_out(To−7)), u_eff·(Ts−35), u_eff²/ucap], pulled
     toward the prior by 48 pseudo-rows that the prior model predicts at the observed inputs.
 
     The indoor temperature comes from `bins.cols["t_in"]` (20 °C without it); `house` is not needed by
-    the v1 regression and is kept for the contract.
+    the v1 regression and is kept for the contract. v0.4.5: `info["elec_candidate"]` gets the fitted values
+    before the range check and the share of the fitted hours whose u_eff the capacity clips (a capacity set too
+    low makes u_eff and u_eff²/ucap collinear, and the split between k_e and eta arbitrary).
     """
     del house
     reasons = reasons if reasons is not None else []
@@ -1012,6 +1015,14 @@ def fit_elec(
         (1.0 + lam) * gram + 1e-9 * np.diag(np.diag(gram)), xa.T @ y_res + lam * gram @ theta0[act]
     )
     p0, k_e = float(theta[0]), float(theta[1])
+    if info is not None:
+        clipped = ok & np.isfinite(ucap) & (np.maximum(ts - _indoor(bins), 0.0) >= ucap)
+        info["elec_candidate"] = {
+            "p0": round(p0, 4), "k_e": round(k_e, 4),
+            "gamma": round(float(theta[2]) / k_e, 4) if k_e else None,
+            "eta": round(float(theta[3]) / k_e, 4) if k_e and limited else None,
+            "hours": int(good.sum()), "clipped_share": round(float(clipped.sum() / max(1, ok.sum())), 3),
+        }  # fmt: skip
     lo, hi = ELEC_KE_RANGE
     if not (lo * prior.k_e <= k_e <= hi * prior.k_e and 0.0 <= p0 <= 1.0):
         reasons.append("elec_out_of_range")
@@ -1060,6 +1071,9 @@ def fit_capacity(bins: TrainingBins, masks: dict[str, np.ndarray], prior: ElecPa
     if bins.dt_h[ok].sum() < CAP_MIN_H:
         return out
     u_ref = u[ok] / cf[hours[ok] % 24]
+    if out.max_freq_ref > 0:  # v0.4.5: each row by its own max frequency (as the planner scales it live), not
+        # by the hour's recent median: rows at a since-lifted max (a stuck 85 Hz latch) stood for that max only
+        u_ref = u[ok] * out.max_freq_ref / max_freq[ok]
     return replace(out, u_cap_ref=float(np.percentile(u_ref, CAP_PERCENTILE)))
 
 
@@ -1386,7 +1400,7 @@ def run_fit(
     house = house_prior
     if len(bins.t):
         elec = fit_capacity(bins, masks, cal.elec, tz)
-        elec = fit_elec(bins, masks, cal.house, elec, reasons)
+        elec = fit_elec(bins, masks, cal.house, elec, reasons, info)
         dm = fit_dm(bins, masks, elec, cal.dm, reasons)
         lower, elec, lower_report = _fit_lower(bins, masks, curve, elec, prev, lower_prior, lower_sp)
         if lower_prior is not None and "t_low" in bins.cols:  # the lower zone is the upper zone's neighbour
@@ -1452,6 +1466,12 @@ def run_fit(
             if k in info
         },
         "rows_per_sensor": dict(info.get("rows_per_sensor", {})),
+        # v0.4.5: the electric fit's values before its range check (why `elec_out_of_range`), and the capacity
+        "elec_candidate": info.get("elec_candidate"),
+        "capacity": {
+            "u_cap_ref": round(elec.u_cap_ref, 2) if math.isfinite(elec.u_cap_ref) else None,
+            "max_freq_ref": elec.max_freq_ref,
+        },
         "valid_hours": float(info.get("valid_hours", 0.0)),
         "modes": info.get("modes", {}),
         "quantisation": {k: list(v) for k, v in quant.items()},

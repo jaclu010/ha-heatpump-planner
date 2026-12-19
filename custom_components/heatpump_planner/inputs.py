@@ -22,6 +22,7 @@ from homeassistant.util.unit_conversion import EnergyConverter, PowerConverter, 
 from .const import (
     CONF_ADJACENT_ENTITY,
     CONF_AUX_POWER_ENTITY,
+    CONF_COMPRESSOR_FREQ_ENTITY,
     CONF_COMPRESSOR_POWER_ENTITY,
     CONF_DAY_RATE,
     CONF_DAY_RATE_ENTITY,
@@ -83,6 +84,7 @@ NOT_CONFIGURED = Reading(None, Health.NOT_CONFIGURED, None, None)
 # inputs whose staleness follows their source (`_sourced`); indoor and output keep their own age
 _SOURCED_KEYS = (CONF_OUTDOOR_ENTITY, CONF_SUPPLY_ENTITY, CONF_SUPPLY_MEASURED_ENTITY, CONF_POWER_ENTITY,
                  CONF_COMPRESSOR_POWER_ENTITY, CONF_AUX_POWER_ENTITY, CONF_DM_ENTITY, CONF_MAX_FREQ_ENTITY,
+                 CONF_COMPRESSOR_FREQ_ENTITY,
                  CONF_HW_TEMP_ENTITY, CONF_METER_ENTITY, CONF_ADJACENT_ENTITY)  # fmt: skip
 
 
@@ -112,6 +114,7 @@ class InputSnapshot:
     workday_tomorrow: bool | None
     rate_entities: dict[str, float | None]
     supply_measured: Reading = NOT_CONFIGURED
+    freq: Reading = NOT_CONFIGURED  # v0.4.5: the compressor's running frequency (Hz)
     grid_fee: float | None = None
     large_load: bool = False
     missing: tuple[str, ...] = field(default=())  # configured entity ids without a state
@@ -243,6 +246,7 @@ class InputReader:
             workday_tomorrow=None,
             rate_entities=rates,
             supply_measured=self._sourced("supply", CONF_SUPPLY_MEASURED_ENTITY, "temp", now),
+            freq=self._sourced("freq", CONF_COMPRESSOR_FREQ_ENTITY, "plain", now),
             grid_fee=self._number(opt(CONF_GRID_FEE_ENTITY)),
             large_load=self._is_on(opt(CONF_LARGE_LOAD_ENTITY)) is True,
             missing=tuple(eid for eid in configured if self.hass.states.get(eid) is None),

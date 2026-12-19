@@ -81,6 +81,22 @@ def test_fit_capacity_from_max_freq_profile() -> None:
     assert out.u_cap_ref == pytest.approx(18.0)
 
 
+def test_fit_capacity_scales_each_row_by_its_own_max_freq() -> None:
+    """v0.4.5: rows at a max frequency that has since been lifted (an 85 Hz latch, now 102) stood for that
+    max only: u_cap_ref is their lift × 102/85, as the planner scales the live max frequency."""
+    days, n = 20, 20 * 96
+    latched = np.arange(n) < 10 * 96  # the first 10 days at the latch, the last 10 at 102 Hz
+    max_freq = np.where(latched, 85.0, 102.0)
+    at_max = latched & (np.arange(n) % 3 == 0)  # since the latch lifted, the mild weather never needs the max
+    freq = np.where(at_max, max_freq, 0.5 * max_freq)
+    lift = 18.0 * max_freq / 102.0  # heat output follows the max frequency
+    ts_meas = np.where(at_max, 20.0 + lift, 28.0)
+    b = bins(days, max_freq=max_freq, freq=freq, t_in=np.full(n, 20.0), ts_meas=ts_meas)
+    out = fit_capacity(b, build_masks(b, [], None), PRI.elec, TZ)
+    assert out.max_freq_ref == pytest.approx(102.0)
+    assert out.u_cap_ref == pytest.approx(18.0)  # v0.4.4: 15.0 (the latched rows' lift)
+
+
 def test_fit_capacity_from_frequency_and_too_few_hours() -> None:
     days, n = 14, 14 * 96
     b0 = bins(days)

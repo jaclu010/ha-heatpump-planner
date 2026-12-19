@@ -32,6 +32,7 @@ import numpy as np
 
 from .defaults import RHO_FAR
 from .heatpump import heat_kw_per_k
+from .thermal import headroom_now, live_headroom
 from .types import HOUR_S, SLOT_S, HeaterInputs, PlanInputs
 
 if TYPE_CHECKING:
@@ -63,8 +64,17 @@ def in_play(prob: DpProblem, sim: SimCost) -> bool:
 
 
 def saturated(prob: DpProblem, sim: SimCost) -> np.ndarray:
-    """(n,) bool: the compressor is at its capacity in the slot (a shortfall in the simulation)."""
-    return np.asarray(sim.trace.deficit) > SATURATION_K
+    """(n,) bool: the compressor is at its capacity in the slot (a shortfall in the simulation).
+
+    v0.4.5: never while the live evidence says otherwise: with the compressor clearly below its current max
+    frequency (thermal.headroom_now) the slots the live floor holds (weight ≥ 0.5) are not saturated."""
+    out = np.asarray(sim.trace.deficit) > SATURATION_K
+    head = live_headroom(prob.inp, prob.drv.start)
+    if head is not None:
+        out = out & ~(head[0] >= 0.5)
+    elif headroom_now(prob.inp) is not None:  # headroom without a usable supply: the next hour at least
+        out = out & ~(prob.drv.start < prob.inp.now + HOUR_S)
+    return out
 
 
 def dm_shadow(prob: DpProblem, sim: SimCost) -> np.ndarray:

@@ -180,6 +180,7 @@ HEALTH_RULES: dict[str, tuple[float | None, float, float]] = {
     "aux": (900, 0.0, 20.0),
     "dm": (900, -5000.0, 500.0),
     "max_freq": (7200, 10.0, 150.0),
+    "freq": (900, 0.0, 200.0),  # v0.4.5: the compressor's running frequency (live headroom)
     "hw_temp": (7200, 10.0, 90.0),
     "meter": (300, 0.0, 100.0),
     "adjacent": (7200, 5.0, 35.0),
@@ -202,6 +203,7 @@ CONSTANT_MAX_H: dict[str, float | None] = {
     "aux": 12.0,
     "dm": 6.0,
     "max_freq": None,
+    "freq": 24.0,
     "hw_temp": 6.0,
     "meter": 24.0,
     "adjacent": 6.0,

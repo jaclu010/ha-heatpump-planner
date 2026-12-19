@@ -20,7 +20,7 @@ from .types import HOUR_S, Health
 
 BLANK_STATES = frozenset({"unavailable", "unknown"})
 _TRUE_STRINGS = frozenset({"on", "true", "yes"})
-_IDLE_AT_REST = frozenset({"power", "compressor", "aux"})  # an idle reading may hold for weeks
+_IDLE_AT_REST = frozenset({"power", "compressor", "aux", "freq"})  # an idle reading may hold for weeks
 _WHILE_HEATING = frozenset({"supply", "dm"})  # only move while the pump heats the house
 
 

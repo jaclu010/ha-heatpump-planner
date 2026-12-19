@@ -456,6 +456,9 @@ class PlanInputs:
     # the capacity of the first hour, and fades into the learned hourly profile over the next hour
     max_freq_now: float | None = None
     heater: HeaterInputs | None = None  # v0.4.2: the heater max-power output; None = not configured
+    # v0.4.5: the compressor's running frequency / its current max frequency (None = unknown); clearly below 1
+    # it is live evidence that the compressor is not at its capacity now (thermal.live_headroom)
+    freq_share_now: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

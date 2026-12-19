@@ -9,7 +9,7 @@ import numpy as np
 
 from . import zones
 from .curve import bias_now, lowpass, supply
-from .defaults import PESSIMISTIC
+from .defaults import PESSIMISTIC, UCAP_HEADROOM
 from .heatpump import dm_step, heat_kw_per_k, heater_kw, heater_risk, hp_kw, u_cap_at
 from .timegrid import align_down, interp_linear, local_parts
 from .types import HOUR_S, SLOT_S, HouseParams, LowerZoneParams, PlanInputs
@@ -241,6 +241,10 @@ def drivers(inp: PlanInputs, n_slots: int, t_out_shift: float = 0.0) -> SlotDriv
     if live is not None:  # v0.4.2: the pump's live max frequency sets the first hour's capacity
         w, share = live
         u_cap = (1.0 - w) * u_cap + w * inp.model.elec.u_cap_ref * share
+    head = live_headroom(inp, start)
+    if head is not None:  # v0.4.5: a compressor well below its max frequency is not at its capacity now
+        w, floor = head
+        u_cap = u_cap + w * np.maximum(floor - u_cap, 0.0)
     c = inp.model.curve
     tf_now = next((v for v in (inp.t_out_f_now, inp.t_out_meas) if v is not None), None)
     if tf_now is None:
@@ -273,6 +277,42 @@ def live_cap_weight(inp: PlanInputs, start: np.ndarray) -> tuple[np.ndarray, flo
     dt = np.maximum(start - inp.now, 0) / HOUR_S
     w = np.clip(1.0 - (dt - LIVE_CAP_H) / LIVE_CAP_FADE_H, 0.0, 1.0)
     return w, float(np.clip(share, *LIVE_CAP_CLIP))
+
+
+LIVE_HEADROOM_SHARE = 0.8  # running frequency / current max frequency below this: clear headroom
+LIVE_RUNNING_SHARE = 0.1  # ... above this: the compressor runs (stopped or starting is no evidence)
+
+
+def headroom_now(inp: PlanInputs) -> float | None:
+    """v0.4.5: the compressor's live headroom (current max frequency / running frequency) when it is clearly
+    below its max now (running, no hot water); None otherwise."""
+    share = inp.freq_share_now
+    if share is None or not math.isfinite(share) or inp.hw_now:
+        return None
+    if not LIVE_RUNNING_SHARE <= share < LIVE_HEADROOM_SHARE:
+        return None
+    return 1.0 / share
+
+
+def live_headroom(inp: PlanInputs, start: np.ndarray) -> tuple[np.ndarray, float] | None:
+    """(weight per slot, capacity floor K) from the live headroom; None without clear headroom.
+
+    Heat output follows the compressor speed (the same assumption as the live max-frequency scaling and the
+    fit's frequency headroom), so a compressor delivering Ts − T at a share f/f_max of its current max
+    frequency could deliver (Ts − T)·f_max/f: the capacity is at least that, the factor bounded like the fit's
+    headroom (UCAP_HEADROOM). Ts is the pump's supply now, at the current offset. The floor holds like the live
+    max frequency (LIVE_CAP_H, then fades over LIVE_CAP_FADE_H)."""
+    head = headroom_now(inp)
+    if head is None or inp.ts_now is None or not math.isfinite(inp.ts_now) or not math.isfinite(inp.t_in):
+        return None
+    if not math.isfinite(inp.model.elec.u_cap_ref):
+        return None
+    u_now = inp.ts_now - inp.t_in
+    if u_now <= 0:
+        return None
+    dt = np.maximum(start - inp.now, 0) / HOUR_S
+    w = np.clip(1.0 - (dt - LIVE_CAP_H) / LIVE_CAP_FADE_H, 0.0, 1.0)
+    return w, float(u_now * min(head, UCAP_HEADROOM[1]))
 
 
 def two_zone(inp: PlanInputs) -> bool:

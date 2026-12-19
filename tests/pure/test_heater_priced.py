@@ -188,3 +188,38 @@ def test_dm_terminal_charges_a_deficit_left_at_the_end() -> None:
 
 def test_now_is_a_whole_hour() -> None:
     assert NOW % 3600 == 0 and math.isfinite(NOW)
+
+
+# --- v0.4.5 WP2: a compressor well below its max frequency is not at its capacity -----------------------------
+
+
+def _field(**kw):
+    """Indoor well below target, compressor at 40 % of its max frequency, DM far from the heater start, and a
+    capacity fit biased low (the field case)."""
+    dm = replace(DM_ON, heater_start=-1040.0, dm_per_step=50.0, heater_steps=13)
+    fit = model(elec=replace(ELEC, u_cap_ref=12.0, k_e=0.1106), dm=dm)
+    return inputs(t_out=3.0, fit=fit, dm_now=-200.0, heater_kw_now=0.0, t_in=19.5, settings={"authority": 2},
+                  comfort_kw={"target": 21.0, "lower": 20.7, "upper": 21.8, "floor": 19.0}, max_freq_now=87 / 102,
+                  **kw)  # fmt: skip
+
+
+def test_live_headroom_lifts_the_near_term_capacity() -> None:
+    d0 = drivers(_field(), 16)
+    d1 = drivers(_field(freq_share_now=0.4), 16)
+    assert d1.u_cap[0] > 2 * d0.u_cap[0]  # 40 % of max: there is room for well over twice the lift
+    assert d1.u_cap[-1] == pytest.approx(d0.u_cap[-1])  # fades back into the fit after the first hours
+    # no headroom: at (near) its max, idle (no evidence), or making hot water
+    for share in (0.9, 0.05, None):
+        assert drivers(_field(freq_share_now=share), 4).u_cap[0] == pytest.approx(d0.u_cap[0])
+    assert drivers(_field(freq_share_now=0.4, hw_now=True), 4).u_cap[0] == pytest.approx(d0.u_cap[0])
+
+
+def test_field_case_raises_instead_of_reporting_saturated() -> None:
+    before = plan(_field(), ControlTier.MPC)
+    assert before.reason == Reason.SATURATED  # the v0.4.4 behaviour on the biased fit
+    r = plan(_field(freq_share_now=0.4), ControlTier.MPC)
+    assert r.reason != Reason.SATURATED
+    assert all(b.offset == b.base_offset for b in before.blocks[:4])  # v0.4.4: stays at base
+    assert r.requested_offset >= r.blocks[0].base_offset
+    assert max(b.offset - b.base_offset for b in r.blocks[:4]) >= 1  # v0.4.5: raises to recover
+    assert not any(b.saturated for b in r.blocks[:4])
