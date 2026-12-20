@@ -205,8 +205,10 @@ def _loop(world: World, house: House, pol: object, start: int, end: int, offset:
                     acc.sp_writes += 1
         hc = getattr(pol, "heater_cap_kw", None)
         if hc is not None and abs(hc - house.heater_cap_kw) > 1e-9:
+            # the policy taking over the nominal power is not a write
+            first = not math.isfinite(house.heater_cap_kw)
             house.heater_cap_kw = hc
-            if acc is not None:
+            if acc is not None and not first:
                 acc.heater_writes += 1
         out = house.step(ts, offset, t_out, wind, ghi, cap)
         hour_kwh += (world.base_at(ts) + out.p_el) / 60.0

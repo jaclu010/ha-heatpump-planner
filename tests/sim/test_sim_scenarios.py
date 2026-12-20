@@ -279,3 +279,43 @@ def test_s34_heater_policy_precharges_at_night() -> None:
     assert rule.kh_below_floor <= v042.kh_below_floor + 0.05
     assert rule.kh_below_lower <= v042.kh_below_lower
     assert rule.heater_cap_writes <= 12 * 2
+
+
+# --- v0.4.6: the fixed daytime heater cap ----------------------------------------------------------------------
+
+
+def _day_hours(metrics: Metrics, name: str) -> list[float]:
+    """Heater kWh of each simulated hour in the day group."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    lo, hi = get(name).tariff_day_hours
+    zone = ZoneInfo("Europe/Stockholm")
+    return [kwh for ts, _, _, kwh in metrics.hours if lo <= datetime.fromtimestamp(ts, zone).hour < hi]
+
+
+def test_s35b_fixed_day_cap() -> None:
+    """A cold spell with a fixed 2 kW day cap: two writes a day (plus a release and its return per minimum-
+    temperature event), the heater never above 2 kW in a day hour without such an event, no time below the
+    minimum to speak of."""
+    fixed = m("S35b", "planner", 2)
+    assert fixed.heater_cap_writes <= 2 * 2 + 2 * fixed.cap_emergencies
+    if fixed.cap_emergencies == 0:
+        assert max(_day_hours(fixed, "S35b")) <= 2.0 + 1e-6
+    assert fixed.heater_night_kwh > 0 and fixed.kh_below_floor < 0.05
+
+
+@pytest.mark.slow
+def test_s35_fixed_cap_against_the_allowance_week() -> None:
+    """A week: the fixed 2 kW day cap costs about what the v0.4.5 allowance rule costs, with about the same
+    comfort, and writes two times a day; the mild week runs the same plan whatever the day cap."""
+    rule, fixed = m("S35a", "planner", 7), m("S35b", "planner", 7)
+    assert fixed.total <= rule.total * 1.02
+    assert (
+        fixed.kh_below_lower <= rule.kh_below_lower * 1.15
+        and fixed.kh_below_floor <= rule.kh_below_floor + 0.05
+    )
+    assert fixed.heater_cap_writes <= 2 * 7 + 2 * fixed.cap_emergencies + 1
+    mild_rule, mild_zero = m("S36a", "planner", 7), m("S36c", "planner", 7)
+    assert mild_zero.total == pytest.approx(mild_rule.total, rel=0.01)
+    assert mild_zero.heater_cap_writes <= 2 * 7 + 1
