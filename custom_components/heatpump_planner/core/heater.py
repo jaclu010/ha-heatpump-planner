@@ -16,6 +16,10 @@ heater run. Here:
   max(F_min, day peak − house); the heater's cap is that allowance minus the forecast compressor and hot-water
   draw of the interval. Optionally no cap at all in the night group. Both are fixed by the rule: the plan's
   price comparison never releases them.
+* v0.4.6 fixed daytime cap (`day_fixed_kw`, RULE_FIXED): in the day group the heater's cap is a fixed value
+  (snapped to the step grid; the "Effekttak" ceiling on top), whatever the forecast load or the degree minutes.
+  It replaces the day allowance; the night group is as above. Only the guard's minimum-temperature release lifts
+  it.
 
 A degree-minute state in the DP (a 2-D grid) would be exact but costs the DP's time × the DM bins; the fixed
 point costs one or two more DP solves, and only when the heater is in play (DM within reach of the heater
@@ -131,7 +135,7 @@ def snap_cap(value: float, h: HeaterInputs) -> float:
 # --- v0.4.3: the heater-cap policy -------------------------------------------------------------------------
 
 DAY_GROUP, NIGHT_GROUP = "day", "night"
-RULE_NONE, RULE_DAY, RULE_NIGHT = 0, 1, 2
+RULE_NONE, RULE_DAY, RULE_NIGHT, RULE_FIXED = 0, 1, 2, 3
 
 
 def day_allowance(f_min: float, day_peak: float | None, house_kw: float) -> float:
@@ -143,19 +147,33 @@ def day_allowance(f_min: float, day_peak: float | None, house_kw: float) -> floa
 
 
 def rule_active(h: HeaterInputs | None) -> bool:
-    """One of the v0.4.3 options is set (else everything is v0.4.2)."""
-    return h is not None and (h.allowance_min_kw is not None or h.night_uncapped)
+    """One of the v0.4.3 / v0.4.6 options is set (else everything is v0.4.2)."""
+    return h is not None and (
+        h.allowance_min_kw is not None or h.night_uncapped or h.day_fixed_kw is not None
+    )
+
+
+def fixed_cap(h: HeaterInputs) -> float | None:
+    """v0.4.6: the fixed daytime cap on the step grid (min_kw..nominal_kw; nominal when set at or above it), None
+    when the option is off."""
+    if h.day_fixed_kw is None or not math.isfinite(h.day_fixed_kw):
+        return None
+    v = max(0.0, float(h.day_fixed_kw))
+    return float(h.nominal_kw) if v >= h.nominal_kw - 1e-6 else snap_cap(v, h)
 
 
 def rule_kinds(prob: DpProblem) -> np.ndarray:
-    """(n,) per slot: RULE_DAY (the day allowance applies), RULE_NIGHT (night, uncapped) or RULE_NONE (v0.4.2)."""
+    """(n,) per slot: RULE_FIXED (the fixed daytime cap), RULE_DAY (the day allowance), RULE_NIGHT (night,
+    uncapped) or RULE_NONE (v0.4.2). The fixed cap replaces the allowance in the day group."""
     h = prob.inp.heater
     out = np.zeros(prob.n, dtype=int)
     if not rule_active(h):
         return out
     assert h is not None
     for i, g in enumerate(h.groups[: prob.n]):
-        if g == DAY_GROUP and h.allowance_min_kw is not None:
+        if g == DAY_GROUP and h.day_fixed_kw is not None:
+            out[i] = RULE_FIXED
+        elif g == DAY_GROUP and h.allowance_min_kw is not None:
             out[i] = RULE_DAY
         elif g == NIGHT_GROUP and h.night_uncapped:
             out[i] = RULE_NIGHT
@@ -202,12 +220,15 @@ def allowances(prob: DpProblem) -> np.ndarray:
 def rule_caps(prob: DpProblem, p_other: np.ndarray) -> np.ndarray:
     """(n,) the heater cap the rule fixes per slot (NaN where it does not apply): in the day group the allowance
     minus the interval's mean compressor + hot-water draw, snapped down to the step grid (with the "Effekttak"
-    ceiling on top when set); in the night group with the night cap off, the nominal power."""
+    ceiling on top when set); in the night group with the night cap off, the nominal power. v0.4.6: with the fixed
+    daytime cap, that value in the day group (the ceiling on top)."""
     h = prob.inp.heater
     assert h is not None
     kinds = rule_kinds(prob)
     out = np.full(prob.n, math.nan)
     out[kinds == RULE_NIGHT] = h.nominal_kw
+    if (kinds == RULE_FIXED).any():
+        out = _fixed_caps(prob, kinds, p_other, out)
     if not (kinds == RULE_DAY).any():
         return out
     allow, house, d, ids = allowances(prob), house_slots(prob), prob.drv, _intervals(prob)
@@ -220,6 +241,28 @@ def rule_caps(prob: DpProblem, p_other: np.ndarray) -> np.ndarray:
         if h.ceiling_kw is not None and math.isfinite(h.ceiling_kw):
             room = min(room, float(h.ceiling_kw) - pump - float((house[sel] * hs).sum() / hs.sum()))
         out[sel] = snap_cap(room, h) if room < h.nominal_kw else h.nominal_kw
+    return out
+
+
+def _fixed_caps(prob: DpProblem, kinds: np.ndarray, p_other: np.ndarray, out: np.ndarray) -> np.ndarray:
+    """v0.4.6: `out` with the fixed daytime cap in the RULE_FIXED slots; with the "Effekttak" ceiling set, the
+    lower of the cap and what keeps the interval's mean at the ceiling (snapped down)."""
+    h = prob.inp.heater
+    assert h is not None
+    cap = fixed_cap(h)
+    assert cap is not None
+    out = out.copy()
+    out[kinds == RULE_FIXED] = cap
+    if h.ceiling_kw is None or not math.isfinite(h.ceiling_kw):
+        return out
+    house, d, ids = house_slots(prob), prob.drv, _intervals(prob)
+    p_other = np.asarray(p_other, dtype=float)
+    for iv in np.unique(ids[kinds == RULE_FIXED]):
+        sel = (ids == iv) & (kinds == RULE_FIXED)
+        hs = d.h[sel]
+        room = float(h.ceiling_kw) - float(((p_other[sel] + house[sel]) * hs).sum() / hs.sum())
+        if room < cap:
+            out[sel] = snap_cap(room, h)
     return out
 
 
@@ -245,7 +288,7 @@ def slot_thresholds(prob: DpProblem) -> np.ndarray:
     kinds = rule_kinds(prob)
     out[kinds == RULE_NIGHT] = math.inf
     ceiling = h.ceiling_kw if h.ceiling_kw is not None and math.isfinite(h.ceiling_kw) else math.inf
-    out[kinds == RULE_DAY] = ceiling
+    out[(kinds == RULE_DAY) | (kinds == RULE_FIXED)] = ceiling
     return np.where(np.isfinite(out), out, math.inf)
 
 
@@ -271,7 +314,9 @@ def threshold_caps(prob: DpProblem, p_other: np.ndarray, base_kw: np.ndarray, th
 def rooms(prob: DpProblem, p_other: np.ndarray, base_kw: np.ndarray) -> np.ndarray:
     """v0.4.4: (n,) the heater power (kW, not snapped) that keeps each slot's tariff interval at its threshold
     with the heat pump's other draw `p_other`: the unsnapped `rule_caps` in the day rule, the unsnapped
-    `threshold_caps` elsewhere; inf without a threshold (night group uncapped, no peak data)."""
+    `threshold_caps` elsewhere; inf without a threshold (night group uncapped, no peak data). v0.4.6: under the
+    fixed daytime cap the room under the "Effekttak" ceiling only (inf without one): the fixed value itself is not
+    a threshold, the guard holds it on its own."""
     h = prob.inp.heater
     assert h is not None
     kinds, thr, d, ids = rule_kinds(prob), slot_thresholds(prob), prob.drv, _intervals(prob)
@@ -284,6 +329,10 @@ def rooms(prob: DpProblem, p_other: np.ndarray, base_kw: np.ndarray) -> np.ndarr
         pump = float((p_other[sel] * hs).sum() / hs.sum())
         kind = int(kinds[sel][0])
         if kind == RULE_NIGHT:
+            continue
+        if kind == RULE_FIXED:
+            if h.ceiling_kw is not None and math.isfinite(h.ceiling_kw):
+                out[sel] = float(h.ceiling_kw) - pump - float((house[sel] * hs).sum() / hs.sum())
             continue
         if kind == RULE_DAY:
             room = float(allow[sel][0]) - pump

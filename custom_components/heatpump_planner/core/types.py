@@ -98,6 +98,7 @@ class Reason(StrEnum):
     HEATER_CAP_RELEASE = "heater_cap_release"  # heater power back at its nominal value (no limit needed)
     HEATER_CAP_EMERGENCY = "heater_cap_emergency"  # below the minimum temperature: heater released to nominal
     HEATER_CAP_REACTIVE = "heater_cap_reactive"  # the running interval would exceed the threshold: cut now
+    HEATER_CAP_FIXED = "heater_cap_fixed"  # v0.4.6: the fixed daytime heater cap (day tariff group)
     # v0.4.5: the plan wobbled between two adjacent values; the value in force is kept (cost within a margin)
     SETTLED = "settled"
 
@@ -495,6 +496,8 @@ class HeaterInputs:
     groups: tuple[str | None, ...] = ()  # per slot: the tariff group ("day" / "night"; None = none)
     group_peaks: tuple[float, ...] = ()  # per slot: this month's peak (free level, kW) of the slot's group
     house_kw: tuple[float, ...] = ()  # per slot: property power minus the heat pump's own power (kW)
+    # v0.4.6: a fixed heater cap (kW) in the day tariff group, replacing the day allowance (None = off)
+    day_fixed_kw: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -615,6 +618,7 @@ class HeaterPlan:
     day_peak_kw: float | None = None  # the day group's peak this month (kW)
     allowances: tuple[tuple[int, int, float], ...] = ()  # (start, end, allowance kW) per tariff interval
     uncapped: bool = False  # the current slot is in the night group with the night cap off
+    fixed_kw: float | None = None  # v0.4.6: the fixed daytime cap (snapped; None = off)
     # v0.4.4: per slot of the next BIND_HORIZON_H (start, end, room kW, need kW): `room` is the heater power that
     # keeps the slot's tariff interval at its threshold (inf: no threshold), `need` what the heater draws there
     # with no cap; the guard writes a cap only where need would exceed room (see core.heater_cap)

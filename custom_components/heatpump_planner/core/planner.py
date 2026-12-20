@@ -512,6 +512,8 @@ def _heater_plan(prob: DpProblem, sol: DpSolution, caps: np.ndarray | None, info
         cap_now = float(cur[0])
         if caps is None:
             cap_reason = None
+        elif heater.rule_kinds(prob)[0] == heater.RULE_FIXED and cap_now < h_in.nominal_kw - 1e-6:
+            cap_reason = Reason.HEATER_CAP_FIXED  # v0.4.6: the fixed daytime cap
         elif cap_now < h_in.nominal_kw - 1e-6:
             cap_reason = Reason.HEATER_CAP_PEAK
         else:
@@ -534,8 +536,8 @@ def _heater_plan(prob: DpProblem, sol: DpSolution, caps: np.ndarray | None, info
 
 def _threshold_now(prob: DpProblem) -> float | None:
     """The property power threshold in force for the current slot (v0.4.3: no longer the horizon's minimum; in
-    the day rule the allowance plus the house load); None when there is none (no tariff data, or the night
-    group uncapped)."""
+    the day rule the allowance plus the house load); None when there is none (no tariff data, the night group
+    uncapped, or v0.4.6's fixed daytime cap without an "Effekttak" ceiling)."""
     kinds = heater.rule_kinds(prob)
     if kinds[0] == heater.RULE_DAY:  # the property may reach the allowance plus the house load
         h = prob.inp.heater
@@ -560,6 +562,7 @@ def _rule_report(prob: DpProblem) -> dict:
     allow = heater.allowances(prob)
     house = heater.house_slots(prob)
     out["uncapped"] = bool(kinds[0] == heater.RULE_NIGHT)
+    out["fixed_kw"] = heater.fixed_cap(h)  # v0.4.6
     out["house_kw"] = float(house[0])
     day = [i for i, g in enumerate(h.groups[: prob.n]) if g == heater.DAY_GROUP and i < len(h.group_peaks)]
     peak = float(h.group_peaks[day[0]]) if day else math.nan
