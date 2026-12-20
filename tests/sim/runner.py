@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -133,7 +134,34 @@ def run(sc: Scenario, policy: str) -> tuple[Metrics, list[TickRecord]]:
         sc.peak_rate,
         sc.peak_top_n,
     )
+    _by_group(m, sc)
+    m.cap_emergencies = getattr(pol, "cap_emergencies", 0)
     return m, pol.records
+
+
+def _by_group(m: Metrics, sc: Scenario) -> None:
+    """v0.4.6: per tariff group the highest hourly property mean and the heater energy; with a night rate of its
+    own (`peak_rate_night`) the tariff cost is charged per group: rate × (group's top hour − its peak so far)⁺."""
+    if sc.tariff_day_hours is None or not m.hours:
+        return
+    zone = ZoneInfo(TZ)
+    peaks = {"day": -math.inf, "night": -math.inf}
+    for ts, prop, _house, heater_kwh in m.hours:
+        hour = datetime.fromtimestamp(ts, zone).hour
+        g = "day" if sc.tariff_day_hours[0] <= hour < sc.tariff_day_hours[1] else "night"
+        peaks[g] = max(peaks[g], prop)
+        if g == "day":
+            m.heater_day_kwh += heater_kwh
+        else:
+            m.heater_night_kwh += heater_kwh
+    m.day_peak_kw, m.night_peak_kw = peaks["day"], peaks["night"]
+    if sc.peak_rate_night is None or sc.peak_free_kw is None:
+        return
+    night_free = sc.peak_night_kw if sc.peak_night_kw is not None else sc.peak_free_kw
+    cost = (sc.peak_rate * max(0.0, peaks["day"] - sc.peak_free_kw)
+            + sc.peak_rate_night * max(0.0, peaks["night"] - night_free)) / sc.peak_top_n  # fmt: skip
+    delta = cost - m.tariff_cost
+    m.tariff_cost, m.total, m.total_adj = cost, m.total + delta, m.total_adj + delta
 
 
 def _named(pol: Planner, name: str) -> Planner:

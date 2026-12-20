@@ -175,6 +175,20 @@ SCENARIOS: dict[str, Scenario] = {
 SCENARIOS["S34v"] = replace(
     SCENARIOS["S34"], name="S34v_heater_v042", heater_allowance_min_kw=None, heater_night_uncapped=False
 )
+# v0.4.6: the fixed daytime heater cap. The S34 house for a week, the day group 06–23 charged 45 per kW and the
+# night 12 per kW (this month's peaks 4.5 / 3.5 kW so far). S35a: the v0.4.5 rule (F_min 4, night uncapped);
+# S35b: a fixed 2 kW day cap; S35c: fixed 0 kW (heater only at night). S36a–c: the same in a mild winter week.
+SCENARIOS["S35a"] = replace(
+    SCENARIOS["S34"], name="S35a_cold_week_allowance", days=7, weather=gen.COLD_WEEK, peak_rate=45.0,
+    peak_rate_night=12.0, start_dm=-200.0,
+)  # fmt: skip
+SCENARIOS["S35b"] = replace(SCENARIOS["S35a"], name="S35b_cold_week_fixed_2", heater_day_fixed_kw=2.0)
+SCENARIOS["S35c"] = replace(SCENARIOS["S35a"], name="S35c_cold_week_fixed_0", heater_day_fixed_kw=0.0)
+SCENARIOS["S36a"] = replace(
+    SCENARIOS["S35a"], name="S36a_mild_week_allowance", weather=gen.MILD_WEEK, start_dm=0.0
+)
+SCENARIOS["S36b"] = replace(SCENARIOS["S36a"], name="S36b_mild_week_fixed_2", heater_day_fixed_kw=2.0)
+SCENARIOS["S36c"] = replace(SCENARIOS["S36a"], name="S36c_mild_week_fixed_0", heater_day_fixed_kw=0.0)
 
 
 def get(name: str, days: float | None = None, **changes: object) -> Scenario:

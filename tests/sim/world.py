@@ -68,6 +68,8 @@ class Scenario:
     peak_night_kw: float | None = None
     heater_allowance_min_kw: float | None = None
     heater_night_uncapped: bool = False
+    heater_day_fixed_kw: float | None = None  # v0.4.6: the fixed daytime heater cap (None = off)
+    peak_rate_night: float | None = None  # v0.4.6: the night group's rate per kW (None = peak_rate)
     start_t_in: float | None = None  # indoor at the start (None = target)
     start_dm: float = 0.0
 

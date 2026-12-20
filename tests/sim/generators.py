@@ -103,6 +103,9 @@ FIELD_COLD = WeatherStyle(mean=-4.5, diurnal=1.5, synoptic_sigma=0.5, wind_mean=
 # v0.4.3: the field case's calm, cloudy spell at −25 °C (the heater runs day and night)
 SPELL_25 = WeatherStyle(mean=-25.0, diurnal=1.5, synoptic_sigma=0.5, wind_mean=2.0, clear_prob=0.0)
 SNAP = WeatherStyle(mean=-20.0, diurnal=2.0, synoptic_sigma=1.5, wind_mean=2.0, clear_prob=0.6)
+# v0.4.6: a cold week (about −10 … −20 °C) and a mild winter week (about −5 … +3 °C), calm and mostly cloudy
+COLD_WEEK = WeatherStyle(mean=-15.0, diurnal=2.5, synoptic_sigma=2.0, wind_mean=2.5, clear_prob=0.2)
+MILD_WEEK = WeatherStyle(mean=-1.0, diurnal=2.5, synoptic_sigma=2.0, wind_mean=3.0, clear_prob=0.2)
 
 
 @dataclass(frozen=True)

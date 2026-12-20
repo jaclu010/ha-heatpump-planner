@@ -155,6 +155,7 @@ class Planner:
         self.heater_cap_kw: float | None = None  # v0.4.2 heater max power in force (None: not controlled)
         self.cap_writes: list[int] = []
         self.cap_raise_since: int | None = None  # v0.4.4 policy guard's increase timer
+        self.cap_emergencies = 0  # v0.4.6: minimum-temperature releases written
         self.sp_writes: list[tuple[int, float]] = []
         self.slab: float | None = None
         self.slab_ts: int | None = None
@@ -244,6 +245,10 @@ class Planner:
             return sc.peak_night_kw
         return sc.peak_free_kw
 
+    def _rate(self, group: str) -> float:
+        sc = self.world.sc
+        return sc.peak_rate_night if group == "night" and sc.peak_rate_night is not None else sc.peak_rate
+
     def _tariff(self, slot0: int, n: int) -> TariffContext | None:
         """Power tariff on one hourly group with this month's peak so far as its free level (v0.4.3: or a day and a
         night group with their own peaks)."""
@@ -255,7 +260,7 @@ class Planner:
         names = sorted(set(groups))
         return TariffContext(
             group_of_slot=groups, base_kw=tuple(w.base_at(t) for t in starts),
-            free_cap={g: self._peak(g) for g in names}, rate={g: sc.peak_rate for g in names},
+            free_cap={g: self._peak(g) for g in names}, rate={g: self._rate(g) for g in names},
             top_n={g: sc.peak_top_n for g in names}, weight={g: 1.0 for g in names}, interval_s=3600,
         )  # fmt: skip
 
@@ -263,7 +268,11 @@ class Planner:
         """v0.4.3: the heater-cap policy fields as the coordinator builds them (house: the last hour's mean for the
         running and the next hour, the base-load profile after that)."""
         sc, w = self.world.sc, self.world
-        if sc.heater_allowance_min_kw is None and not sc.heater_night_uncapped:
+        if (
+            sc.heater_allowance_min_kw is None
+            and not sc.heater_night_uncapped
+            and sc.heater_day_fixed_kw is None
+        ):
             return {}
         slot0, n = now - now % SLOT_S, 36 * 4 + 8
         starts = [slot0 + i * SLOT_S for i in range(n)]
@@ -273,6 +282,7 @@ class Planner:
         return {
             "allowance_min_kw": sc.heater_allowance_min_kw, "night_uncapped": sc.heater_night_uncapped,
             "ceiling_kw": sc.heater_cap_threshold_kw, "groups": groups,
+            **({"day_fixed_kw": sc.heater_day_fixed_kw} if sc.heater_day_fixed_kw is not None else {}),
             "group_peaks": tuple(self._peak(g) or math.nan for g in groups),
             "house_kw": tuple(last if t < live_until else w.base_at(t) for t in starts),
         }  # fmt: skip
@@ -312,18 +322,21 @@ class Planner:
             if sc.heater_cap_threshold_kw is not None
             else self._peak(self._group(s.now))
         )
-        if live_threshold is not None and (
-            sc.heater_allowance_min_kw is not None or sc.heater_night_uncapped
-        ):
-            thr = live_threshold(self._group(s.now), thr, allowance_min_kw=sc.heater_allowance_min_kw,
+        fixed = sc.heater_day_fixed_kw  # v0.4.6 (as the coordinator: the fixed cap replaces F_min)
+        f_min = sc.heater_allowance_min_kw if fixed is None else None
+        rule = sc.heater_allowance_min_kw is not None or sc.heater_night_uncapped or fixed is not None
+        if live_threshold is not None and rule:
+            thr = live_threshold(self._group(s.now), thr, allowance_min_kw=f_min,
                                  night_uncapped=sc.heater_night_uncapped, day_peak_kw=self._peak("day"),
-                                 house_kw=self.world.base_at(s.now), ceiling_kw=sc.heater_cap_threshold_kw)  # fmt: skip
+                                 house_kw=self.world.base_at(s.now), ceiling_kw=sc.heater_cap_threshold_kw,
+                                 **({"day_fixed": True} if fixed is not None else {}))  # fmt: skip
         policy = None
-        if CapPolicy is not None and (sc.heater_allowance_min_kw is not None or sc.heater_night_uncapped):
+        if CapPolicy is not None and rule:
             policy = CapPolicy(  # v0.4.4: as the coordinator builds it
                 near=tuple(getattr(hp, "bind", ()) or ()) if hp is not None else (),
                 uncapped_now=self._group(s.now) == "night" and sc.heater_night_uncapped,
                 raise_since=self.cap_raise_since,
+                **({"fixed_kw": fixed if self._group(s.now) == "day" else None} if fixed is not None else {}),
             )
         extra = {"policy": policy} if policy is not None else {}
         g = CapGuardInputs(
@@ -340,6 +353,7 @@ class Planner:
         if dec.write and dec.value is not None:
             self.heater_cap_kw = dec.value
             self.cap_writes.append(s.now)
+            self.cap_emergencies += int(bool(getattr(dec, "emergency", False)))
 
     def _lower_inputs(self, s: Snapshot, t_up: float) -> tuple[LowerZoneInputs | None, float | None]:
         """As the coordinator builds them: the reported downstairs value, the slab tracker, the setpoint."""

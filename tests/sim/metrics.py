@@ -119,6 +119,13 @@ class Metrics:
     trace: list = field(default_factory=list, repr=False)
     # v0.4.3: (hour start, property mean kW, house mean kW, heater kWh) per simulated hour
     hours: list = field(default_factory=list, repr=False)
+    # v0.4.6: per tariff group (day/night scenarios): the highest hourly property mean and the heater energy, and
+    # the minimum-temperature releases the heater-cap guard wrote
+    day_peak_kw: float = math.nan
+    night_peak_kw: float = math.nan
+    heater_day_kwh: float = 0.0
+    heater_night_kwh: float = 0.0
+    cap_emergencies: int = 0
 
     def row(self) -> dict:
         return {
@@ -186,6 +193,20 @@ def table_two_zone(rows: list[Metrics]) -> str:
 HEATER_COLS = ["policy", "total_adj", "total", "tariff_cost", "kwh", "heater_kwh", "heater_cheap_kwh", "heater_mid_kwh",
                "heater_dear_kwh", "heater_cost", "min_t", "kh_below_lower", "kh_below_floor", "max_day_peak_kw",
                "writes_per_day", "heater_cap_writes", "p95_solve_ms"]  # fmt: skip
+
+
+FIXED_COLS = ["policy", "total", "energy_cost", "tariff_cost", "day_peak_kw", "night_peak_kw", "heater_kwh",
+              "heater_day_kwh", "heater_night_kwh", "kh_below_lower", "kh_below_floor", "min_t", "cap_emergencies",
+              "cap_writes_per_day", "writes_per_day"]  # fmt: skip
+
+
+def table_fixed(rows: list[Metrics]) -> str:
+    """v0.4.6: the fixed daytime cap comparison."""
+    lines = ["| " + " | ".join(FIXED_COLS) + " |", "|" + "---|" * len(FIXED_COLS)]
+    for m in rows:
+        r = {**m.row(), "cap_writes_per_day": round(m.heater_cap_writes / m.days, 2)}
+        lines.append("| " + " | ".join(str(r[c]) for c in FIXED_COLS) + " |")
+    return "\n".join(lines)
 
 
 def table_heater(rows: list[Metrics]) -> str:
