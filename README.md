@@ -24,6 +24,9 @@ money, and when it has no information it never lowers the offset.
 - **Heater-cap policy (v0.4.3, optional):** give the heat pump a total power allowance in the day tariff group
   (at least a minimum you set, otherwise what this month's day peak leaves after the rest of the property) and
   let the heater run free in the night group; the plan knows both and stores heat at night before a capped day.
+- **Fixed daytime heater cap (v0.4.6, optional):** a simpler, predictable alternative to the allowance: one
+  heater max power for the whole day tariff group (e.g. 2 kW 06–23, 0 = heater only at night), nominal at night.
+  Two writes a day; the plan knows the cap and stores heat before the day where the house has headroom.
 
 Requires Home Assistant **2026.10** or newer.
 
@@ -458,6 +461,48 @@ its 12 writes a day for nothing and then kept whatever low value came last.) Now
 
 Without either policy option the heater output behaves exactly as in v0.4.3.
 
+**Fixed daytime cap (v0.4.6, optional).** The option **Fixed daytime heater cap** (*Fast elpatrontak dagtid*,
+kW) under **Configure → Electric heater** gives the heater one max power for the whole day tariff group, whatever
+the forecast house and compressor load or the degree minutes. Example: 2 kW from 06 to 23 and the nominal 6.5 kW
+from 23 to 06 (with **Do not cap the heater in the night group** on). 0 means *heater only at night*. Empty = off
+(v0.4.5's behaviour).
+
+- **It replaces the day allowance.** While it is set, *Heat pump day allowance, minimum* is ignored. The value is
+  rounded down to the power step (within the entity's min and the nominal power); at or above the nominal power it
+  changes nothing.
+- **The plan knows it.** The exact simulation and the heater pricing see the heater at the fixed cap in every
+  day slot, so where the compressor has headroom the plan stores heat before 06:00 and uses cheap day hours
+  instead of letting the house sag into the evening. The plan's price comparison never lifts it. A house whose
+  compressor is at its capacity day and night (the heater already running on its degree minutes) has nothing
+  left to store with: there a low cap means a colder day and minimum-temperature releases (see the 0.4.6
+  simulation in the changelog). Start in shadow and compare.
+- **Writes.** The guard writes the fixed value when the day group starts and nominal when it ends (night
+  uncapped): two writes a day. No binding check, no hysteresis, no raise for degree minutes or a heater drawing
+  the full cap, no reactive cut. Shadow logs the same two `would_write` values.
+- **Only the minimum temperature lifts it.** Below the *Minimum temperature* (indoor minus its uncertainty) the
+  heater goes back to nominal at once, as before (`heater_cap_emergency`). The fixed value comes back once indoor
+  is 0.2 °C above the minimum (at most one write per *Minimum time between writes*); the same applies to the
+  06:00 step down after a cold night.
+- **With the Effekttak.** Above 0 the *Effekttak* (*Power-peak threshold*) number still limits on top: the lower
+  of the fixed cap and what keeps the interval at the Effekttak wins, and the meter-driven cut can lower the cap
+  within the running interval. Those are the only other writes; the fixed value comes back 30 minutes after the
+  need is gone.
+- **The night group.** With *Do not cap the heater in the night group* on, the night is uncapped. With it off,
+  the night keeps the v0.4.2 / v0.4.4 behaviour (the heater kept under this month's night peak, written only
+  where that binds), so a fixed day cap with the night option off can still write at night.
+- **Needs the power tariff.** The day group is the power tariff's day group (its hours, weekdays and months;
+  DST follows the local clock). With the tariff off there is no day group: the fixed cap is not applied, a repair
+  issue says so, and the heater output follows the other options. With the *single* preset (one group all day)
+  the fixed cap applies around the clock.
+- **Option changes** reload the entry; the next tick (after the usual start-up checks) writes the new value once.
+  After a Home Assistant restart in the day the cap written is the day value, not nominal.
+
+The sensors: *Heater: max-power reason* shows `heater_cap_fixed`; *Heater: planned max power* adds `fixed_kw`
+(the rounded value in use), `fixed_inactive` (`no_tariff` when set but not applied) and `explanation`, e.g.
+*Heater max 2.0 kW (fixed daytime cap).* / *Elpatron max 2.0 kW (fast tak dagtid).* `guard_detail` reads
+`fixed` (holding), `fixed_day` (writing the fixed value) or `emergency_hold` (waiting to return after the
+minimum-temperature release). The diagnostics carry the option (`day_fixed_option_kw`) in the heater report.
+
 **Planned heater energy.** `heater_kwh_planned_24h`, `heater_cost_planned_24h` and
 `heater_kwh_planned_cheap` / `_mid` / `_dear` are the heater energy (and its cost) the *plan* expects over the
 next 24 hours, by price third; they are not measured values (the measured heater energy is in the *Heater energy
@@ -613,8 +658,8 @@ All entities belong to one device per planner. "(diag)" marks diagnostic entitie
 | Next hot-water boost | time (only with hot water) | `blocks`, `last_boost`, `skipped_reason` |
 | Last write (diag), Heartbeat (diag) | times | `value`, `reason`, `writes_24h` |
 | Floor heating: desired setpoint (only with a lower zone) | the planned lower-zone setpoint now | `reason` (`charge_slab_cheap`, `coast_slab_expensive`, `low_shift`, `hold_low_target`, `low_floor_protect`, `low_adjacent`), `explanation`, `mode`, `effective_mode`, `guard_reason`, `would_write`, `current`, `target`, `last_write`, `hold_until`, `writes_24h`, `joint`, `identified`, `trust`, `heat_kwh_24h`, `plan` |
-| Heater: planned max power (only with the heater output) | the planned heater max power now, kW | `reason`, `mode`, `effective_mode`, `guard_reason`, `would_write`, `current`, `nominal`, `threshold`, `projected_kw` (the running interval's projection), `last_write`, `writes_24h`, `would_writes_24h`, `shadow_cap`, `guard_detail`, `peak_kw` / `peak_uncapped_kw` / `peak_avoided_kw` (forecast peak with / without the caps), `heater_kwh_planned_24h`, `heater_cost_planned_24h`, `heater_kwh_planned_cheap` / `_mid` / `_dear` (planned, not measured; the old names `heater_kwh_24h`, `heater_cost_24h`, `heater_kwh_cheap` / `_mid` / `_dear` are deprecated, removed in v0.4.5), `planned_now`, `plan`; with the policy also `group`, `allowance_kw`, `house_kw`, `day_peak_kw`, `uncapped`, `allowance_plan`, `live_allowance_kw`, `live_house_kw`, `thresholds_by_group` |
-| Heater: max-power reason (only with the heater output) | `heater_cap_peak`, `heater_cap_release`, `heater_cap_emergency`, `heater_cap_reactive` | `guard_reason` |
+| Heater: planned max power (only with the heater output) | the planned heater max power now, kW | `reason`, `mode`, `effective_mode`, `guard_reason`, `would_write`, `current`, `nominal`, `threshold`, `projected_kw` (the running interval's projection), `last_write`, `writes_24h`, `would_writes_24h`, `shadow_cap`, `guard_detail`, `peak_kw` / `peak_uncapped_kw` / `peak_avoided_kw` (forecast peak with / without the caps), `heater_kwh_planned_24h`, `heater_cost_planned_24h`, `heater_kwh_planned_cheap` / `_mid` / `_dear` (planned, not measured; the old names `heater_kwh_24h`, `heater_cost_24h`, `heater_kwh_cheap` / `_mid` / `_dear` are deprecated, removed in v0.4.5), `planned_now`, `plan`; with the policy also `group`, `allowance_kw`, `house_kw`, `day_peak_kw`, `uncapped`, `allowance_plan`, `live_allowance_kw`, `live_house_kw`, `thresholds_by_group`; with the fixed daytime cap (v0.4.6) `fixed_kw`, `fixed_inactive`, `explanation` |
+| Heater: max-power reason (only with the heater output) | `heater_cap_peak`, `heater_cap_release`, `heater_cap_emergency`, `heater_cap_reactive`, `heater_cap_fixed` | `guard_reason` |
 | Estimated temperature downstairs (only with a lower zone) | lower-zone room °C | `sigma`, `slab`, `loop_opening`, `sensors`, `trajectory` |
 
 Large attributes (`plan`, `trajectory`, `prices`, `health`, `last_records`, `blocks`, `events`, `history`, `peaks`,

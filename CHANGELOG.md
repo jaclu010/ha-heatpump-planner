@@ -4,6 +4,67 @@ Each version's section is also its GitHub release text: the release workflow
 (`.github/workflows/release.yaml`) copies the section whose heading starts
 with `## <version>` when the tag `v<version>` is pushed.
 
+## 0.4.6 – 2026-12-20
+
+A fixed daytime heater cap: one predictable heater max power for the day
+tariff group, nominal at night, two writes a day.
+
+- **Fixed daytime heater cap.** New option *Fixed daytime heater cap*
+  (*Fast elpatrontak dagtid*, kW) under *Electric heater*. In the power
+  tariff's day group the heater's max power is that value, rounded down to
+  the power step, whatever the forecast house and compressor load or the
+  degree minutes; with *Do not cap the heater in the night group* on the
+  night is nominal. Example: 2 kW 06–23, 6.5 kW 23–06; 0 = heater only at
+  night. Empty = off (v0.4.5). It replaces the day allowance (*Heat pump
+  day allowance, minimum* is ignored while it is set); the *Effekttak*,
+  when above 0, still limits on top. With the night option off the night
+  keeps the v0.4.4 threshold logic. At or above the nominal power it
+  changes nothing.
+- **In the plan.** The per-slot caps go into the exact simulation, the
+  heater pricing and the tariff peak risk, as for the allowance; the price
+  comparison never lifts them.
+- **Two writes a day.** In the day group the guard holds the fixed value:
+  no binding check, hysteresis or reactive cut (without an *Effekttak*), no
+  raise for degree minutes or a heater drawing the full cap. It writes the
+  fixed value when the day group starts and nominal when it ends. The only
+  other writes: the minimum-temperature release (*Lägsta temperatur*,
+  `heater_cap_emergency`, as before) and its return, once indoor (minus its
+  σ) is 0.2 °C above the minimum, never within the last hour of the day
+  group (the night releases it anyway); an *Effekttak* cut and its return
+  30 minutes later. The day-start write and the return keep the daily
+  budget, not the release reserve. Shadow logs the same `would_write`
+  values. DST follows the local clock.
+- **Reason and explanation.** New reason `heater_cap_fixed` on *Heater:
+  max-power reason*; *Heater: planned max power* adds `fixed_kw`,
+  `fixed_inactive` and `explanation`, e.g. *Elpatron max 2.0 kW (fast tak
+  dagtid).* `guard_detail`: `fixed`, `fixed_day`, `emergency_hold`,
+  `release_soon`. The diagnostics' heater report carries the option.
+- **Without a power tariff** there is no day group: the fixed cap is not
+  applied (`fixed_inactive: no_tariff`) and a repair issue says so.
+- **Simulation.** New S35 (the S34 house for a week at about −10 … −20 °C,
+  day 45 / night 12 per kW, peaks so far 4.5 / 3.5 kW) and S36 (the same in
+  a mild winter week, about −5 … +3 °C), each with (a) the v0.4.5 rule
+  (F_min 4, night uncapped), (b) a fixed 2 kW and (c) a fixed 0 kW day cap:
+
+  | | cost | day / night peak kW | heater day / night kWh | K·h below band / min | min °C | releases | cap writes/day |
+  |---|---|---|---|---|---|---|---|
+  | S35a | 705.2 | 3.69 / 3.62 | 156.0 / 86.0 | 85.4 / 0.01 | 18.69 | 0 | 0 |
+  | S35b | 692.5 | 3.69 / 3.62 | 151.5 / 84.4 | 91.8 / 0.01 | 18.69 | 1 | 2.29 |
+  | S35c | 630.3 | 3.89 / 3.94 | 127.0 / 86.3 | 181.3 / 2.66 | 18.29 | 18 | 5.14 |
+  | S36a–c | 229.7 | 2.13 / 1.61 | 0.0 / 0.2 | 1.68 / 0 | 19.83 | 0 | 0 / 2.0 / 2.0 |
+
+  In S35 this house's compressor is at its capacity day and night and the
+  heater follows the pump's degree minutes (≤ 2 kW in the day): a 2 kW cap
+  binds once in the week (one release and return) and the plan is the same
+  as with the allowance; the writes are 06:00 and 23:00. With 0 kW the
+  house sags in the day (18 releases, 2.66 K·h below the minimum): the
+  plan has no lever to store more at night (the compressor is saturated
+  and the heater already runs), so 0 kW suits milder weather or a house
+  with headroom. The cost is lower only because the house is colder. In
+  the mild week (S36) the heater is not in play: the same plan with any
+  day cap, only the two writes a day. The sim no longer counts the policy taking over the nominal
+  power as a heater-cap write (one too many in every heater scenario).
+
 ## 0.4.5 – 2026-12-19
 
 Fewer back-and-forth offset writes, no false "compressor at capacity" while
