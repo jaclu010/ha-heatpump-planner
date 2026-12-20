@@ -31,6 +31,14 @@ continuous setpoint. A week in shadow showed the v0.4.3 rule re-targeting the al
 * budget: RESERVE_WRITES of the daily writes are kept for releases; leaving the day group (night uncapped) and
   the floor emergency are never refused for the budget. The last normal write never lowers the cap (with the
   budget spent while capped, the higher value stays: towards comfort).
+
+v0.4.6 (`CapPolicy.fixed_kw`, the fixed daytime cap): in the day group the cap is that value, written once when
+the group starts (and again only after something moved it: the minimum-temperature release, an "Effekttak" cut,
+an outside change); leaving the day group releases to nominal as above. No binding check against the day peak, no
+reactive cut (the live threshold there is only the "Effekttak" ceiling, when set), no raise above the value for
+degree minutes or a pinned heater. After the minimum-temperature release the cap returns to the fixed value once
+indoor (minus its σ) is EMERGENCY_RETURN_K above the minimum, so a house hovering at the minimum does not flip
+it every interval. The day-start write and the return keep only the daily budget (not the reserve).
 """
 
 from __future__ import annotations
@@ -53,6 +61,7 @@ CAP_HEADROOM_KW = (
 RAISE_MIN_KW = 1.0  # an increase is written only when at least this much higher ...
 RAISE_HOLD_S = 1800  # ... and wanted for this long
 RESERVE_WRITES = 2  # of the daily budget, kept for releases (leaving the day group, emergency)
+EMERGENCY_RETURN_K = 0.2  # v0.4.6: back to the fixed cap only this far above the minimum temperature
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +73,8 @@ class CapPolicy:
     ] = ()  # (start, end, room kW, heater need kW) from the plan
     uncapped_now: bool = False  # the current slot is in the night group with the night cap off
     raise_since: int | None = None  # since when an increase of ≥ RAISE_MIN_KW has been wanted
+    # v0.4.6: the fixed daytime cap (kW, snapped) when the current slot is in the day group with it set, else None
+    fixed_kw: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,14 +120,21 @@ class CapDecision:
 
 def live_threshold(group: str | None, fallback: float | None, *, allowance_min_kw: float | None = None,
                    night_uncapped: bool = False, day_peak_kw: float | None = None, house_kw: float | None = None,
-                   ceiling_kw: float | None = None) -> float | None:  # fmt: skip
+                   ceiling_kw: float | None = None, day_fixed: bool = False) -> float | None:  # fmt: skip
     """v0.4.3: the property power threshold for the running interval under the heater-cap policy.
 
     `fallback` is v0.4.2's threshold (the "Effekttak", else the group's peak; None = none). Night with the night
     cap off: None. Day with F_min: max(day peak, F_min + house) (the floor alone without a peak), the
-    "Effekttak" ceiling on top when set. Without a live house load the day rule falls back to v0.4.2."""
+    "Effekttak" ceiling on top when set. Without a live house load the day rule falls back to v0.4.2.
+    v0.4.6: day with the fixed daytime cap: the "Effekttak" ceiling when set, else None (no reactive cut)."""
     if group == "night" and night_uncapped:
         return None
+    if group == "day" and day_fixed:
+        return (
+            float(ceiling_kw)
+            if ceiling_kw is not None and math.isfinite(ceiling_kw) and ceiling_kw > 0
+            else None
+        )
     if group == "day" and allowance_min_kw is not None and house_kw is not None and math.isfinite(house_kw):
         floor = float(allowance_min_kw) + max(0.0, float(house_kw))
         peak = day_peak_kw if day_peak_kw is not None and math.isfinite(day_peak_kw) else -math.inf
@@ -284,6 +302,8 @@ def _decide_policy(g: CapGuardInputs, p: CapPolicy, limit: float | None, proj: f
         if cur >= nominal - EPS:
             return out(False, None, nominal, Reason.DEADBAND, "uncapped")
         return go(nominal, Reason.HEATER_CAP_RELEASE, "leave_day", release=True, urgent=False)
+    if p.fixed_kw is not None:
+        return _decide_fixed(g, p, p.fixed_kw, limit, out, go)
     near = _near(g, p)
     # a cap is started when the property would come within the margin of the threshold; a cap in force is only
     # lowered when it would let the property exceed the threshold itself (safety)
@@ -316,3 +336,45 @@ def _decide_policy(g: CapGuardInputs, p: CapPolicy, limit: float | None, proj: f
     reason = Reason.HEATER_CAP_RELEASE if want >= nominal - EPS else Reason.HEATER_CAP_PEAK
     dec = go(want, reason, "raise", release=False, urgent=False)
     return dec if dec.write or dec.reason == Reason.SHADOW else replace(dec, raise_since=since)
+
+
+def _decide_fixed(
+    g: CapGuardInputs, p: CapPolicy, fixed_kw: float, limit: float | None, out, go
+) -> CapDecision:
+    """v0.4.6: the fixed daytime cap. Hold the fixed value; write it when the value in force differs (the day
+    group starts, after the minimum-temperature release once indoor is back above the minimum + margin, after an
+    outside change). With the "Effekttak" ceiling set, a near slot that would exceed it lowers the cap (as v0.4.4)
+    and the fixed value comes back after RAISE_HOLD_S without that need. Degree minutes and the heater's draw never
+    raise it."""
+    cur = float(g.current)  # type: ignore[arg-type]  # checked by decide_cap
+    step = g.step_kw if g.step_kw > 0 else 0.5
+    target = min(snap_down(fixed_kw, g), snap_down(g.nominal_kw, g))
+    near = _near(g, p)
+    if near and violates(min(cur, target), near, 0.0 if cur < target - EPS else BIND_MARGIN_KW):
+        target = min(target, needed_cap(g, near))  # the "Effekttak" ceiling on top
+    if abs(target - cur) < step / 2 - EPS:
+        return out(False, None, target, Reason.DEADBAND, "fixed")
+    reason = Reason.HEATER_CAP_FIXED if target >= snap_down(fixed_kw, g) - EPS else Reason.HEATER_CAP_PEAK
+    if target < cur:
+        sigma = min(max(g.t_in_sigma, 0.0), 0.3) if math.isfinite(g.t_in_sigma) else 0.3
+        cold = g.t_in is not None and math.isfinite(g.t_in) and g.t_in - sigma < g.floor + EMERGENCY_RETURN_K
+        if cold and reason == Reason.HEATER_CAP_FIXED:  # just out of the minimum-temperature release: wait
+            return out(False, None, target, Reason.DEADBAND, "emergency_hold")
+        urgent = reason == Reason.HEATER_CAP_PEAK  # the ceiling: at once
+        return _fixed_go(g, go, target, reason, "fixed_day" if not urgent else "binding", urgent)
+    # an increase (after a ceiling cut or an outside change): only within the running interval's room, and only
+    # after it has been wanted for RAISE_HOLD_S
+    if limit is not None and limit < target - EPS:
+        return out(False, None, target, Reason.DEADBAND, "binding_hold")
+    since = p.raise_since if p.raise_since is not None and p.raise_since <= g.now else g.now
+    if g.now - since < RAISE_HOLD_S:
+        return out(False, None, target, Reason.DEADBAND, "raise_pending", since)
+    dec = _fixed_go(g, go, target, reason, "fixed_day", False)
+    return dec if dec.write or dec.reason == Reason.SHADOW else replace(dec, raise_since=since)
+
+
+def _fixed_go(g: CapGuardInputs, go, target: float, reason: Reason, detail: str, urgent: bool) -> CapDecision:
+    """A fixed-cap write: the daily budget applies, not the reserve kept for releases (one write a day)."""
+    if g.writes_24h >= g.max_writes_day:
+        return CapDecision(False, None, target, Reason.WRITE_BUDGET, False, False, None, detail)
+    return go(target, reason, detail, release=True, urgent=urgent)
