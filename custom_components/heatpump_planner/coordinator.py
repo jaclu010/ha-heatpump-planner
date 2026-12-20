@@ -1572,11 +1572,19 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             plan = result if result is not None else self.last_plan  # between ticks: the last plan's
             hp = plan.heater if plan is not None and plan.tier == ControlTier.MPC else None
             day_fixed = fixed is not None and groups[0] == "day"
+            day_ends = None
+            if (
+                day_fixed
+            ):  # v0.4.6: the day group's end within the next hour (no step back down just before it)
+                soon = [align_down(now) + k * SLOT_S for k in range(1, 5)]
+                ahead, _ = self._slot_groups(None, soon)
+                day_ends = next((t for t, grp in zip(soon, ahead, strict=True) if grp != "day"), None)
             policy = CapPolicy(  # v0.4.4: write only where the cap binds, with hysteresis
                 near=hp.bind if hp is not None else (),
                 uncapped_now=groups[0] == "night" and night,
                 raise_since=hw.raise_since,
                 fixed_kw=fixed if day_fixed else None,  # v0.4.6: the fixed daytime cap
+                day_ends_at=day_ends,
             )
             if fixed is not None:
                 f_min = None  # v0.4.6: the fixed cap replaces the day allowance

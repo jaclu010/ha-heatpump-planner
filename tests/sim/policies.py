@@ -245,6 +245,14 @@ class Planner:
             return sc.peak_night_kw
         return sc.peak_free_kw
 
+    def _fixed_fields(self, now: int) -> dict:
+        """v0.4.6: the fixed daytime cap for the guard, as the coordinator builds it."""
+        if self._group(now) != "day":
+            return {"fixed_kw": None}
+        soon = [now - now % SLOT_S + k * SLOT_S for k in range(1, 5)]
+        return {"fixed_kw": self.world.sc.heater_day_fixed_kw,
+                "day_ends_at": next((t for t in soon if self._group(t) != "day"), None)}  # fmt: skip
+
     def _rate(self, group: str) -> float:
         sc = self.world.sc
         return sc.peak_rate_night if group == "night" and sc.peak_rate_night is not None else sc.peak_rate
@@ -336,7 +344,7 @@ class Planner:
                 near=tuple(getattr(hp, "bind", ()) or ()) if hp is not None else (),
                 uncapped_now=self._group(s.now) == "night" and sc.heater_night_uncapped,
                 raise_since=self.cap_raise_since,
-                **({"fixed_kw": fixed if self._group(s.now) == "day" else None} if fixed is not None else {}),
+                **(self._fixed_fields(s.now) if fixed is not None else {}),
             )
         extra = {"policy": policy} if policy is not None else {}
         g = CapGuardInputs(

@@ -34,7 +34,8 @@ continuous setpoint. A week in shadow showed the v0.4.3 rule re-targeting the al
 
 v0.4.6 (`CapPolicy.fixed_kw`, the fixed daytime cap): in the day group the cap is that value, written once when
 the group starts (and again only after something moved it: the minimum-temperature release, an "Effekttak" cut,
-an outside change); leaving the day group releases to nominal as above. No binding check against the day peak, no
+an outside change; not within FIXED_RELEASE_SOON_S of the day group's end); leaving the day group releases to
+nominal as above. No binding check against the day peak, no
 reactive cut (the live threshold there is only the "Effekttak" ceiling, when set), no raise above the value for
 degree minutes or a pinned heater. After the minimum-temperature release the cap returns to the fixed value once
 indoor (minus its σ) is EMERGENCY_RETURN_K above the minimum, so a house hovering at the minimum does not flip
@@ -62,6 +63,7 @@ RAISE_MIN_KW = 1.0  # an increase is written only when at least this much higher
 RAISE_HOLD_S = 1800  # ... and wanted for this long
 RESERVE_WRITES = 2  # of the daily budget, kept for releases (leaving the day group, emergency)
 EMERGENCY_RETURN_K = 0.2  # v0.4.6: back to the fixed cap only this far above the minimum temperature
+FIXED_RELEASE_SOON_S = 3600  # v0.4.6: no step back down to the fixed cap this close to the day group's end
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +77,9 @@ class CapPolicy:
     raise_since: int | None = None  # since when an increase of ≥ RAISE_MIN_KW has been wanted
     # v0.4.6: the fixed daytime cap (kW, snapped) when the current slot is in the day group with it set, else None
     fixed_kw: float | None = None
+    day_ends_at: int | None = (
+        None  # v0.4.6: when the day group ends, if within the next hour or so (else None)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,6 +365,9 @@ def _decide_fixed(
         cold = g.t_in is not None and math.isfinite(g.t_in) and g.t_in - sigma < g.floor + EMERGENCY_RETURN_K
         if cold and reason == Reason.HEATER_CAP_FIXED:  # just out of the minimum-temperature release: wait
             return out(False, None, target, Reason.DEADBAND, "emergency_hold")
+        ends = p.day_ends_at
+        if reason == Reason.HEATER_CAP_FIXED and ends is not None and ends - g.now <= FIXED_RELEASE_SOON_S:
+            return out(False, None, target, Reason.DEADBAND, "release_soon")  # the night releases it anyway
         urgent = reason == Reason.HEATER_CAP_PEAK  # the ceiling: at once
         return _fixed_go(g, go, target, reason, "fixed_day" if not urgent else "binding", urgent)
     # an increase (after a ceiling cut or an outside change): only within the running interval's room, and only

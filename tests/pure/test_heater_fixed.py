@@ -251,9 +251,10 @@ def _walk(day: tuple[int, int, int], mode: Mode, *, cold: tuple[int, int] | None
         hour = datetime.fromtimestamp(now, TZ).hour
         day_group = 6 <= hour < 23
         t_in = 18.0 if cold and cold[0] <= hour < cold[1] else 20.5
-        pol = CapPolicy(
-            uncapped_now=not day_group, fixed_kw=2.0 if day_group else None, raise_since=raise_since
-        )
+        soon = [now + k * 900 for k in range(1, 5)]
+        ends = next((t for t in soon if not 6 <= datetime.fromtimestamp(t, TZ).hour < 23), None)
+        pol = CapPolicy(uncapped_now=not day_group, fixed_kw=2.0 if day_group else None, raise_since=raise_since,
+                        day_ends_at=ends if day_group else None)  # fmt: skip
         dec = decide_cap(replace(BASE, now=now, mode=mode, current=cur, policy=pol, t_in=t_in, heater_kw=cur,
                                  ready_since=t0 - 3600, last_write_ts=writes[-1][0] if writes else None,
                                  writes_24h=sum(1 for w, _ in writes if w > now - 86400)))  # fmt: skip
@@ -299,3 +300,14 @@ def test_emergency_in_the_afternoon_adds_two_writes() -> None:
         ("23:00", 6.5),
     ]
     assert emergencies[:4] == [False, True, False, False]
+
+
+def test_no_return_just_before_the_night_release() -> None:
+    """Released at 21:00 for the minimum temperature, warm again from 22:00: the cap stays at nominal until the
+    night (no write pair 22:15 → 2 kW, 23:00 → 6.5 kW)."""
+    writes, emergencies = _walk((2026, 12, 15), Mode.LIVE, cold=(21, 22))
+    assert [(_local(t), v) for t, v in writes][:3] == [("06:00", 2.0), ("21:00", 6.5), ("06:00", 2.0)]
+    assert emergencies[:3] == [False, True, False]
+    dec = decide_cap(g(current=6.5, policy=CapPolicy(fixed_kw=2.0, day_ends_at=NOW + 3000)))
+    assert not dec.write and dec.detail == "release_soon"
+    assert decide_cap(g(current=6.5, policy=CapPolicy(fixed_kw=2.0, day_ends_at=NOW + 4000))).write
