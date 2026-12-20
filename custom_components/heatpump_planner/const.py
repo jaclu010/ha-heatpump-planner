@@ -222,6 +222,8 @@ CONF_HEATER_DM_PER_STEP: Final = "heater_dm_per_step"  # DM between heater steps
 # cap in the night group
 CONF_HEATER_ALLOWANCE_MIN_KW: Final = "heater_allowance_min_kw"
 CONF_HEATER_NIGHT_UNCAPPED: Final = "heater_night_uncapped"
+# v0.4.6: a fixed heater cap (kW) in the day tariff group, replacing the day allowance (None = off)
+CONF_HEATER_DAY_FIXED_KW: Final = "heater_day_fixed_kw"
 
 # --- Options: learning --------------------------------------------------------------------------------------
 CONF_TRAINING_SINCE: Final = "training_since"
@@ -410,6 +412,7 @@ OPTION_DEFAULTS: Final[dict[str, Any]] = {
     CONF_HEATER_DM_PER_STEP: d.HEATER_DM_PER_STEP,
     CONF_HEATER_ALLOWANCE_MIN_KW: None,
     CONF_HEATER_NIGHT_UNCAPPED: False,
+    CONF_HEATER_DAY_FIXED_KW: None,
     CONF_FIT_HOUR: _hms(d.FIT_TIME_MIN),
     CONF_PRIOR_TAU_H: d.PRIOR_TAU_H,
     CONF_LEASE_ENABLED: False,

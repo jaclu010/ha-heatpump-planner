@@ -1026,7 +1026,8 @@
           "heater_min_interval_min": "Minimum time between writes",
           "heater_max_writes_day": "Writes per day",
           "heater_allowance_min_kw": "Heat pump day allowance, minimum",
-          "heater_night_uncapped": "Do not cap the heater in the night group"
+          "heater_night_uncapped": "Do not cap the heater in the night group",
+          "heater_day_fixed_kw": "Fixed daytime heater cap"
         },
         "data_description": {
           "heater_dm_per_step": "How many degree minutes below the heater start the pump adds the next heater step (on NIBE pumps the setting for the DM difference between additional steps; 100 by default).",
@@ -1035,8 +1036,9 @@
           "heater_step_kw": "The setting's resolution; a write needs at least one step of change.",
           "heater_min_interval_min": "Except the reactive peak guard and the minimum-temperature release.",
           "heater_max_writes_day": "At most this many writes in 24 hours (the reactive guard counts too).",
-          "heater_allowance_min_kw": "Optional. In the day tariff group the heat pump in total (compressor, hot water and heater) may draw max(this value, this month's day peak − the rest of the property's load); the heater's max power is what is left of it after the compressor and hot water, rounded down to the power step. The minimum can raise the month's day peak a little. Empty = as before (the heater kept under the month's peak).",
-          "heater_night_uncapped": "The heater may use its nominal power in the night tariff group, so the plan can store heat there before the capped day. The power-peak threshold does not apply in the night group either. Off = as before."
+          "heater_allowance_min_kw": "Optional. In the day tariff group the heat pump in total (compressor, hot water and heater) may draw max(this value, this month's day peak − the rest of the property's load); the heater's max power is what is left of it after the compressor and hot water, rounded down to the power step. The minimum can raise the month's day peak a little. Empty = as before (the heater kept under the month's peak). Ignored while the fixed daytime heater cap is set.",
+          "heater_night_uncapped": "The heater may use its nominal power in the night tariff group, so the plan can store heat there before the capped day. The power-peak threshold does not apply in the night group either. Off = as before.",
+          "heater_day_fixed_kw": "Optional. In the day tariff group the heater's max power is this value (rounded down to the power step), whatever the forecast load or the degree minutes; it is written when the day group starts and the heater goes back to its nominal power when it ends (with \"Do not cap the heater in the night group\" on). 0 = heater only at night. Replaces the day allowance: \"Heat pump day allowance, minimum\" is ignored while this is set. Only the minimum-temperature release lifts it; the power-peak threshold (\"Effekttak\", when above 0) still limits on top. With the night option off the night group keeps the heater under the night peak as before. Needs the power tariff (its day group); at or above the nominal power it changes nothing. Empty = off."
         }
       }
     },
@@ -1131,7 +1133,8 @@
           "heater_cap_peak": "Heater power limited (peak)",
           "heater_cap_release": "Heater power at nominal",
           "heater_cap_emergency": "Heater released (minimum temperature)",
-          "heater_cap_reactive": "Heater cut (interval peak)"
+          "heater_cap_reactive": "Heater cut (interval peak)",
+          "heater_cap_fixed": "Heater power at the fixed daytime cap"
         }
       },
       "requested_offset": {
@@ -1215,7 +1218,8 @@
           "heater_cap_peak": "Limited for the power peak",
           "heater_cap_release": "Nominal power",
           "heater_cap_emergency": "Released (minimum temperature)",
-          "heater_cap_reactive": "Cut (interval peak)"
+          "heater_cap_reactive": "Cut (interval peak)",
+          "heater_cap_fixed": "Fixed daytime cap"
         }
       }
     },
@@ -1409,6 +1413,10 @@
     "config_entity_missing": {
       "title": "Configured entity missing",
       "description": "{entity_id} does not exist 10 minutes after start. Fix the planner's options or restore the entity."
+    },
+    "heater_fixed_no_tariff": {
+      "title": "Fixed daytime heater cap not applied",
+      "description": "The fixed daytime heater cap is set, but the power tariff is off, so there is no day group to apply it in. The heater's max power follows the other heater options. Turn the power tariff on (with its day hours), or clear the fixed cap."
     }
   },
   "selector": {

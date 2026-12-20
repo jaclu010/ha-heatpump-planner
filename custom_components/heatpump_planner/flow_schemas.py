@@ -93,6 +93,7 @@ from .const import (
     CONF_GRID_WINTER_MONTHS,
     CONF_HEATER_ALLOWANCE_MIN_KW,
     CONF_HEATER_CAP_ENTITY,
+    CONF_HEATER_DAY_FIXED_KW,
     CONF_HEATER_DM_PER_STEP,
     CONF_HEATER_MAX_WRITES_DAY,
     CONF_HEATER_MIN_INTERVAL_MIN,
@@ -1009,6 +1010,7 @@ def heater_schema() -> vol.Schema:
         _opt(CONF_HEATER_MAX_WRITES_DAY): _number(1, 48, 1),
         vol.Optional(CONF_HEATER_ALLOWANCE_MIN_KW): _number(0.5, 30, 0.5, "kW"),
         _opt(CONF_HEATER_NIGHT_UNCAPPED): BooleanSelector(),
+        vol.Optional(CONF_HEATER_DAY_FIXED_KW): _number(0, 30, 0.5, "kW"),  # v0.4.6
     })  # fmt: skip
 
 

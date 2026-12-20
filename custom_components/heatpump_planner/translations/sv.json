@@ -1026,7 +1026,8 @@
           "heater_min_interval_min": "Minsta tid mellan skrivningar",
           "heater_max_writes_day": "Skrivningar per dygn",
           "heater_allowance_min_kw": "Värmepumpens dagtilldelning, minimum",
-          "heater_night_uncapped": "Begränsa inte elpatronen i nattgruppen"
+          "heater_night_uncapped": "Begränsa inte elpatronen i nattgruppen",
+          "heater_day_fixed_kw": "Fast elpatrontak dagtid"
         },
         "data_description": {
           "heater_dm_per_step": "Hur många gradminuter under elpatronens start pumpen lägger till nästa steg (på NIBE-pumpar inställningen för DM-skillnad mellan tillsatssteg; 100 som standard).",
@@ -1035,8 +1036,9 @@
           "heater_step_kw": "Inställningens upplösning; en skrivning kräver minst ett stegs ändring.",
           "heater_min_interval_min": "Utom det reaktiva effektskyddet och frisläppningen vid lägsta temperatur.",
           "heater_max_writes_day": "Högst så många skrivningar på 24 timmar (det reaktiva skyddet räknas också).",
-          "heater_allowance_min_kw": "Valfritt. I dagens tariffgrupp får värmepumpen totalt (kompressor, varmvatten och elpatron) ta max(detta värde, månadens dagtopp − fastighetens övriga last); elpatronens maxeffekt är det som blir kvar efter kompressor och varmvatten, avrundat nedåt till effektsteget. Minimum kan höja månadens dagtopp något. Tomt = som tidigare (elpatronen hålls under månadens topp).",
-          "heater_night_uncapped": "Elpatronen får använda sin nominella effekt i nattens tariffgrupp, så att planen kan lagra värme där före den begränsade dagen. Effekttaket gäller inte heller i nattgruppen. Av = som tidigare."
+          "heater_allowance_min_kw": "Valfritt. I dagens tariffgrupp får värmepumpen totalt (kompressor, varmvatten och elpatron) ta max(detta värde, månadens dagtopp − fastighetens övriga last); elpatronens maxeffekt är det som blir kvar efter kompressor och varmvatten, avrundat nedåt till effektsteget. Minimum kan höja månadens dagtopp något. Tomt = som tidigare (elpatronen hålls under månadens topp). Ignoreras när det fasta elpatrontaket dagtid är satt.",
+          "heater_night_uncapped": "Elpatronen får använda sin nominella effekt i nattens tariffgrupp, så att planen kan lagra värme där före den begränsade dagen. Effekttaket gäller inte heller i nattgruppen. Av = som tidigare.",
+          "heater_day_fixed_kw": "Valfritt. I dagens tariffgrupp är elpatronens maxeffekt detta värde (avrundat nedåt till effektsteget), oavsett prognostiserad last eller gradminuter; det skrivs när daggruppen börjar och elpatronen går tillbaka till nominell effekt när den slutar (med \"Begränsa inte elpatronen i nattgruppen\" på). 0 = elpatron bara på natten. Ersätter dagtilldelningen: \"Värmepumpens dagtilldelning, minimum\" ignoreras när detta är satt. Bara utlösningen vid lägsta temperatur häver det; effekttaket (\"Effekttak\", när över 0) begränsar fortfarande ovanpå. Med nattalternativet av hålls elpatronen under nattens topp som tidigare. Kräver effekttariffen (dess daggrupp); vid eller över nominell effekt ändrar det inget. Tomt = av."
         }
       }
     },
@@ -1131,7 +1133,8 @@
           "heater_cap_peak": "Elpatroneffekt begränsad (effekttopp)",
           "heater_cap_release": "Elpatroneffekt nominell",
           "heater_cap_emergency": "Elpatron frisläppt (lägsta temperatur)",
-          "heater_cap_reactive": "Elpatron sänkt (intervalltopp)"
+          "heater_cap_reactive": "Elpatron sänkt (intervalltopp)",
+          "heater_cap_fixed": "Elpatroneffekt på fast tak dagtid"
         }
       },
       "requested_offset": {
@@ -1215,7 +1218,8 @@
           "heater_cap_peak": "Begränsad för effekttoppen",
           "heater_cap_release": "Nominell effekt",
           "heater_cap_emergency": "Frisläppt (lägsta temperatur)",
-          "heater_cap_reactive": "Sänkt (intervalltopp)"
+          "heater_cap_reactive": "Sänkt (intervalltopp)",
+          "heater_cap_fixed": "Fast tak dagtid"
         }
       }
     },
@@ -1409,6 +1413,10 @@
     "config_entity_missing": {
       "title": "Inställd entitet saknas",
       "description": "{entity_id} finns inte 10 minuter efter start. Rätta planerarens inställningar eller återställ entiteten."
+    },
+    "heater_fixed_no_tariff": {
+      "title": "Fast elpatrontak dagtid används inte",
+      "description": "Det fasta elpatrontaket dagtid är satt, men effekttariffen är av, så det finns ingen daggrupp att tillämpa det i. Elpatronens maxeffekt följer de andra elpatroninställningarna. Slå på effekttariffen (med dess dagtimmar) eller töm det fasta taket."
     }
   },
   "selector": {

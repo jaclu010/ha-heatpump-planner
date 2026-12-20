@@ -49,6 +49,7 @@ from .const import (
     CONF_FINE_ZONE_H,
     CONF_GRID_FEE_ENTITY_INCLUDES_TAX,
     CONF_HEATER_ALLOWANCE_MIN_KW,
+    CONF_HEATER_DAY_FIXED_KW,
     CONF_HEATER_DM_PER_STEP,
     CONF_HEATER_MAX_WRITES_DAY,
     CONF_HEATER_MIN_INTERVAL_MIN,
@@ -177,6 +178,7 @@ from .core.types import (
     WriteLimits,
 )
 from .core.weather_parse import extend_persistence
+from .heater_text import explanation as heater_explanation
 from .hotwater_ha import hw_plan_report
 from .inputs import InputSnapshot, indoor_adjust_for
 from .lower_ha import SlabTracker, build_inputs, effective_mode, floor_mean, loop_g, lower_room, open_share
@@ -1457,12 +1459,15 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         step = float(self.options.get(CONF_HEATER_STEP_KW) or step_attr or d.HEATER_CAP_STEP_KW)
         thr, per = self._heater_threshold(tariff, slot_starts)
         mode = effective_mode(self.heater_mode, self.mode)
-        f_min, night = self._heater_policy()
+        f_min, night, fixed = self._heater_policy()
         rule: dict[str, Any] = {}
-        if (f_min is not None or night) and self.rt.tariff.spec is not None:  # v0.4.3 heater-cap policy
+        if (
+            f_min is not None or night or fixed is not None
+        ) and self.rt.tariff.spec is not None:  # v0.4.3 policy
             groups, peaks = self._slot_groups(tariff, slot_starts)
             rule = {
                 "allowance_min_kw": f_min, "night_uncapped": night, "ceiling_kw": self._heater_ceiling(),
+                "day_fixed_kw": fixed,  # v0.4.6: replaces the allowance in the day group
                 "groups": groups, "group_peaks": peaks,
                 "house_kw": self.rt.tariff.house_slots(slot_starts, now),
             }  # fmt: skip
@@ -1471,11 +1476,20 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             threshold_kw=thr, plan_caps=mode == Mode.LIVE, thresholds=per, **rule,
         )  # fmt: skip
 
-    def _heater_policy(self) -> tuple[float | None, bool]:
-        """v0.4.3: (F_min kW or None, no cap in the night group)."""
+    def _heater_policy(self) -> tuple[float | None, bool, float | None]:
+        """v0.4.3: (F_min kW or None, no cap in the night group); v0.4.6: the fixed daytime cap (kW or None)."""
         raw = self.options.get(CONF_HEATER_ALLOWANCE_MIN_KW)
         f_min = float(raw) if raw not in (None, "") else None
-        return f_min, bool(self.options.get(CONF_HEATER_NIGHT_UNCAPPED))
+        raw = self.options.get(CONF_HEATER_DAY_FIXED_KW)
+        fixed = max(0.0, float(raw)) if raw not in (None, "") else None
+        return f_min, bool(self.options.get(CONF_HEATER_NIGHT_UNCAPPED)), fixed
+
+    def heater_fixed_inactive(self) -> str | None:
+        """v0.4.6: why the fixed daytime cap is set but not applied ("no_tariff": no power tariff to take the day
+        group from), else None."""
+        if self.rt.heater_writer is None or self._heater_policy()[2] is None:
+            return None
+        return "no_tariff" if self.rt.tariff.spec is None else None
 
     def _heater_ceiling(self) -> float | None:
         """The "Effekttak" number when > 0 (a hard property ceiling), else None."""
@@ -1549,17 +1563,23 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         meter = snap.meter.value if snap.meter.health == Health.OK else None
         aux = snap.aux.value if snap.aux.health == Health.OK else None
         self._heater_live = {}
-        f_min, night = self._heater_policy()
+        f_min, night, fixed = self._heater_policy()
         policy: CapPolicy | None = None
-        if (f_min is not None or night) and self.rt.tariff.spec is not None:  # v0.4.3 heater-cap policy
+        if (
+            f_min is not None or night or fixed is not None
+        ) and self.rt.tariff.spec is not None:  # v0.4.3 policy
             groups, _ = self._slot_groups(tariff, [align_down(now)])
             plan = result if result is not None else self.last_plan  # between ticks: the last plan's
             hp = plan.heater if plan is not None and plan.tier == ControlTier.MPC else None
+            day_fixed = fixed is not None and groups[0] == "day"
             policy = CapPolicy(  # v0.4.4: write only where the cap binds, with hysteresis
                 near=hp.bind if hp is not None else (),
                 uncapped_now=groups[0] == "night" and night,
                 raise_since=hw.raise_since,
+                fixed_kw=fixed if day_fixed else None,  # v0.4.6: the fixed daytime cap
             )
+            if fixed is not None:
+                f_min = None  # v0.4.6: the fixed cap replaces the day allowance
             day_peak = self._day_peak(tariff)
             pump = snap.power.value if snap.power.health == Health.OK else None
             house = None
@@ -1567,13 +1587,15 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 house = max(0.0, meter - (pump or 0.0))
             fallback = thr if math.isfinite(thr) else None
             live = live_threshold(groups[0], fallback, allowance_min_kw=f_min, night_uncapped=night,
-                                  day_peak_kw=day_peak, house_kw=house, ceiling_kw=self._heater_ceiling())  # fmt: skip
+                                  day_peak_kw=day_peak, house_kw=house, ceiling_kw=self._heater_ceiling(),
+                                  day_fixed=fixed is not None)  # fmt: skip
             thr = live if live is not None else math.inf
             self._heater_live = {
                 "group": groups[0], "house_kw": house, "day_peak_kw": day_peak,
                 "allowance_kw": thr - house if groups[0] == "day" and f_min is not None and house is not None
                 and math.isfinite(thr) else None,
                 "threshold": thr if math.isfinite(thr) else None,
+                "fixed_kw": fixed if day_fixed else None,
             }  # fmt: skip
         iv = self.rt.tariff.interval_energy(now, meter) if math.isfinite(thr) else None
         shadow = mode == Mode.SHADOW  # v0.4.4: shadow runs the live logic on what live would have written
@@ -1661,6 +1683,10 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "house_kw": hp.house_kw if hp is not None else None,
             "day_peak_kw": hp.day_peak_kw if hp is not None else None,
             "uncapped": hp.uncapped if hp is not None else False,
+            # v0.4.6: the fixed daytime cap (option and the snapped value the plan uses), and why it is not applied
+            "day_fixed_option_kw": self._heater_policy()[2],
+            "fixed_kw": hp.fixed_kw if hp is not None else None,
+            "fixed_inactive": self.heater_fixed_inactive(),
             "allowance_plan": [[a, b, c] for a, b, c in hp.allowances] if hp is not None else [],
             "live": dict(self._heater_live) if self._heater_live else None,
             "plan": [[a, b, c] for a, b, c in hp.caps] if hp is not None else [],
@@ -1671,6 +1697,14 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "heater_kwh_by_band": list(hp.kwh_by_band) if hp is not None else None,
             "planned_now": hp.planned_now if hp is not None else False,
         }  # fmt: skip
+        rep = self.heater_report
+        shown = (
+            dec.value
+            if dec is not None and (dec.emergency or dec.reactive) and dec.value is not None
+            else planned
+        )
+        rep["explanation"] = heater_explanation(self.hass.config.language, rep.get("reason"), shown,
+                                                bool(rep.get("uncapped")))  # fmt: skip
 
     def _thresholds_by_group(self, result: PlanResult | None) -> dict[str, float] | None:
         """The "Effekttak" for every group when set, else this month's peak of each group (kW)."""
@@ -2016,6 +2050,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         missing = snap.missing and now - self._created > CONFIG_MISSING_S
         toggle(bool(missing), lambda: issues.create_config_entity_missing(hass, eid, snap.missing[0]),
                issues.delete_config_entity_missing)  # fmt: skip
+        toggle(self.heater_fixed_inactive() == "no_tariff",  # v0.4.6
+               lambda: issues.create_heater_fixed_no_tariff(hass, eid), issues.delete_heater_fixed_no_tariff)  # fmt: skip
 
     def _price_source_check(self, now: int) -> None:
         """price_source_error from the persisted PriceCheck: a role failing with its last success more than 6 h

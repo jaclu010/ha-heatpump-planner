@@ -586,6 +586,10 @@ def _heater_cap_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
         # v0.4.3 heater-cap policy: the tariff group now, the day allowance and what it is made of
         "group": h.get("group"),
         "uncapped": h.get("uncapped"),
+        # v0.4.6: the fixed daytime cap (the snapped value; None = off) and why it is not applied, if so
+        "fixed_kw": _num(h.get("fixed_kw"), 2),
+        "fixed_inactive": h.get("fixed_inactive"),
+        "explanation": h.get("explanation"),
         "allowance_kw": _num(h.get("allowance_kw"), 2),
         "house_kw": _num(h.get("house_kw"), 2),
         "day_peak_kw": _num(h.get("day_peak_kw"), 2),
@@ -622,7 +626,13 @@ def _heater_cap_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
     }
 
 
-CAP_REASONS = ["heater_cap_peak", "heater_cap_release", "heater_cap_emergency", "heater_cap_reactive"]
+CAP_REASONS = [
+    "heater_cap_peak",
+    "heater_cap_release",
+    "heater_cap_emergency",
+    "heater_cap_reactive",
+    "heater_cap_fixed",
+]
 HEATER_SENSORS: tuple[PlannerSensorDescription, ...] = (
     PlannerSensorDescription(
         key="heater_cap",

@@ -31,6 +31,7 @@ KEYS = (
     "hot_water_temp_stale",
     "planner_stalled",
     "config_entity_missing",
+    "heater_fixed_no_tariff",
 )
 
 
@@ -285,3 +286,14 @@ def create_config_entity_missing(hass: HomeAssistant, entry_id: str, entity_id: 
 @callback
 def delete_config_entity_missing(hass: HomeAssistant, entry_id: str) -> None:
     _delete(hass, entry_id, "config_entity_missing")
+
+
+@callback
+def create_heater_fixed_no_tariff(hass: HomeAssistant, entry_id: str) -> None:
+    """v0.4.6: the fixed daytime heater cap is set, but without a power tariff there is no day group to apply it."""
+    _create(hass, entry_id, "heater_fixed_no_tariff", WARNING)
+
+
+@callback
+def delete_heater_fixed_no_tariff(hass: HomeAssistant, entry_id: str) -> None:
+    _delete(hass, entry_id, "heater_fixed_no_tariff")
