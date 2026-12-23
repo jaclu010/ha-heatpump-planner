@@ -155,12 +155,37 @@ def test_run_fit_with_and_without_lower_zone(run10) -> None:
     assert fit1.lower is not None and fit1.lower.identified, rep1["lower"]
     assert heat_kw_per_k(fit1.elec) == pytest.approx(TRUTH.k_em, rel=0.15)
     assert fit0.curve == fit1.curve
+    # v0.4.7: stored with the fit, and the joint electric model has the prior's COP shape (the single-zone
+    # fit's p0 and curvature absorb the floor's heat)
+    assert fit1.lower.kappa == pytest.approx(heat_kw_per_k(fit1.elec)) and fit1.lower.fitted_at == now
+    assert rep1["lower"]["fit"] == "fresh" and rep1["lower"]["fitted_at"] == now
+    assert (fit1.elec.p0, fit1.elec.gamma, fit1.elec.eta) == (ELEC_T.p0, ELEC_T.gamma, ELEC_T.eta)
     # a failing night keeps the identified fit; without one the prior (not identified) comes back
     empty = TrainingBuffer()
     kept, _ = run_fit(empty, fit1, pri, [], None, "UTC", now, lower_prior=PRIOR)
     assert kept.lower is not None
     fresh, _ = run_fit(_buffer(make(2)), prev, pri, [], None, "UTC", now, lower_prior=PRIOR)
     assert fresh.lower is not None and not fresh.lower.identified
+
+
+def test_kept_lower_fit_keeps_kappa_in_the_electric_model(run10) -> None:
+    """v0.4.7: a night whose lower fit fails keeps the identified one and its κ (re-estimated alone from the
+    heat balance), so the planner does not count the floor's heat twice; also for a fit stored before κ."""
+    pri = replace(default_priors("exhaust_air", 5.0, 40.0, True), elec=ELEC_T)
+    now = int(run10.bins.t[-1]) + 900
+    fit1, _ = run_fit(
+        _buffer(run10), model(), pri, [], None, "UTC", now, lower_prior=PRIOR, lower_sp=TRUTH.sp
+    )
+    short = make(2)  # too few days for a fresh lower fit
+    for stored in (fit1, replace(fit1, lower=replace(fit1.lower, kappa=math.nan, fitted_at=0))):
+        kept, rep = run_fit(
+            _buffer(short), stored, pri, [], None, "UTC", now, lower_prior=PRIOR, lower_sp=TRUTH.sp
+        )
+        lower = rep["lower"]
+        assert "lower_few_rows" in lower["reasons"] and lower["fit"] == "kept", lower
+        assert kept.lower.identified and kept.lower.fitted_at == stored.lower.fitted_at
+        assert lower["kappa_kept"] == pytest.approx(TRUTH.k_em, rel=0.2)
+        assert heat_kw_per_k(kept.elec) == pytest.approx(kept.lower.kappa)
 
 
 # --- two-zone simulation -------------------------------------------------------------------------------------

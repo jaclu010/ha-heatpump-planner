@@ -136,7 +136,7 @@ def fit_lower(
     ok &= np.isfinite(heat)
     holdout = bins.t >= bins.t[ok][-1] - LOWER_HOLDOUT_DAYS * 86400
     train = ok & ~holdout if (ok & ~holdout).sum() * 0.25 / 24 >= LOWER_MIN_DAYS - LOWER_HOLDOUT_DAYS else ok
-    split = _heat_split(bins, d, heat, train, prior)
+    split = _heat_split(bins, d, heat, train, prior, report)
     if split is None:
         reasons.append("lower_heat_split")
         return replace(prior, identified=False, trust=TrustLevel.NONE), report
@@ -186,9 +186,10 @@ def _windows(bins: TrainingBins, rows: np.ndarray) -> list[np.ndarray]:
     return out
 
 
-def _heat_split(bins: TrainingBins, d: dict[str, np.ndarray], heat: np.ndarray, rows: np.ndarray,
-                p: LowerZoneParams) -> tuple[float, float, float] | None:  # fmt: skip
-    """(κ, ua, gain) from the windowed heat balance; None when too few windows or implausible."""
+def _balance_rows(bins: TrainingBins, d: dict[str, np.ndarray], heat: np.ndarray, rows: np.ndarray,
+                  p: LowerZoneParams) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+    """The windowed heat balance: per 1-h window [∫u_up, ∫(T_low − To), −∫1] and the pump's heat with the
+    known k_c and c_room terms moved over (see `fit_lower`)."""
     xs, ys = [], []
     for w in _windows(bins, rows):
         body = w[:HEAT_WINDOW_ROWS]
@@ -198,14 +199,48 @@ def _heat_split(bins: TrainingBins, d: dict[str, np.ndarray], heat: np.ndarray, 
         xs.append([(u_up * h).sum(), ((d["t_low"][body] - d["t_out"][body]) * h).sum(), -h.sum()])
         ys.append((heat[body] * h).sum() + p.k_c * ((d["t_up"][body] - d["t_low"][body]) * h).sum()
                   - p.c_room * d_low)  # fmt: skip
-    if len(xs) < 8:
+    return np.array(xs).reshape(-1, 3), np.array(ys)
+
+
+def _heat_split(bins: TrainingBins, d: dict[str, np.ndarray], heat: np.ndarray, rows: np.ndarray,
+                p: LowerZoneParams, report: dict | None = None) -> tuple[float, float, float] | None:  # fmt: skip
+    """(κ, ua, gain) from the windowed heat balance; None when too few windows or implausible.
+
+    v0.4.7: `report["split"]` says why: the number of windows and the raw (κ, ua). The usual failure is ua ≤
+    0.005 or κ ≤ 0: the radiators' lift (Ts − T_up) and the lower room's loss (T_low − To) both follow the
+    outdoor temperature through the heating curve, and without offset steps that move the supply alone the
+    balance cannot tell the radiators' heat from the slab's.
+    """
+    x, y = _balance_rows(bins, d, heat, rows, p)
+    diag: dict = {"windows": len(y), "kappa": None, "ua": None}
+    if report is not None:
+        report["split"] = diag
+    if len(y) < 8:
         return None
-    x, y = np.array(xs), np.array(ys)
     theta = _nonneg_lstsq(x, y)
     kappa, ua, gain = (float(v) for v in theta)
+    diag.update({"kappa": round(kappa, 4), "ua": round(ua, 4)})
     if kappa <= 0 or ua <= 0.005:
         return None
     return kappa, ua, gain
+
+
+def kappa_balance(bins: TrainingBins, t_up: np.ndarray, ts: np.ndarray, p: LowerZoneParams, sp_default: float | None,
+                  elec: ElecParams, mask: np.ndarray | None = None) -> float | None:  # fmt: skip
+    """v0.4.7: the radiators' heat per K (κ) alone from the windowed heat balance, with the lower zone's loss
+    (ua), gains and coupling taken from `p` (a kept identified fit): one parameter, identifiable on nights
+    whose full split is not. None with fewer than 8 windows or a κ ≤ 0."""
+    if not len(bins.t):
+        return None
+    heat = pump_heat(bins, elec)
+    ok = usable_rows(bins, t_up, ts, mask) & np.isfinite(heat)
+    d = _data(bins, ok, t_up, ts, sp_default, p)
+    x, y = _balance_rows(bins, d, heat, ok, p)
+    if len(y) < 8 or not (x[:, 0] ** 2).sum() > 0:
+        return None
+    rhs = y - p.ua * x[:, 1] - p.gain * x[:, 2]
+    kappa = float((x[:, 0] * rhs).sum() / (x[:, 0] ** 2).sum())
+    return kappa if kappa > 0 else None
 
 
 def _heat_error(bins: TrainingBins, d: dict[str, np.ndarray], heat: np.ndarray, rows: np.ndarray,

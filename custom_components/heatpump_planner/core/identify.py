@@ -104,7 +104,7 @@ from .defaults import (
     VALID_RMSE_MAX,
     VALID_SKILL_MIN,
 )
-from .identify_lower import fit_lower
+from .identify_lower import fit_lower, kappa_balance
 from .nowcast import sun_bias
 from .timegrid import local_parts
 from .types import (
@@ -1399,10 +1399,12 @@ def run_fit(
     cov = np.empty((0, 0))
     house = house_prior
     if len(bins.t):
-        elec = fit_capacity(bins, masks, cal.elec, tz)
-        elec = fit_elec(bins, masks, cal.house, elec, reasons, info)
+        cap = fit_capacity(bins, masks, cal.elec, tz)
+        elec = fit_elec(bins, masks, cal.house, cap, reasons, info)
         dm = fit_dm(bins, masks, elec, cal.dm, reasons)
-        lower, elec, lower_report = _fit_lower(bins, masks, curve, elec, prev, lower_prior, lower_sp)
+        lower, elec, lower_report = _fit_lower(
+            bins, masks, curve, elec, cap, prev, lower_prior, lower_sp, now
+        )
         if lower_prior is not None and "t_low" in bins.cols:  # the lower zone is the upper zone's neighbour
             t_adj = np.where(np.isfinite(_col(bins, "t_adj")), _col(bins, "t_adj"), _col(bins, "t_low"))
             bins = TrainingBins(bins.t, bins.dt_h, {**bins.cols, "t_adj": t_adj})
@@ -1487,26 +1489,49 @@ def run_fit(
 
 
 def _fit_lower(bins: TrainingBins, masks: dict[str, np.ndarray], curve: CurveParams, elec: ElecParams,
-               prev: ModelFit, prior: LowerZoneParams | None, sp: float | None
+               shape: ElecParams, prev: ModelFit, prior: LowerZoneParams | None, sp: float | None, now: int
                ) -> tuple[LowerZoneParams | None, ElecParams, dict]:  # fmt: skip
     """v0.4 lower zone (core.identify_lower). Identified: the electric model's heat per K becomes the fitted
     radiator heat κ (k_e = κ / cop_ref, within the box), so the slab's heat is no longer folded into the
-    radiators. Rejected: the previous identified fit is kept, else the prior (adjacent-zone planning)."""
+    radiators. Rejected: the previous identified fit is kept, else the prior (adjacent-zone planning).
+
+    v0.4.7: the pump's power becomes heat with the prior COP shape (`shape`: p0, γ, γ_out, η of the prior,
+    with the fitted capacity): the single-zone electricity fit regresses the power on the radiators' lift
+    alone, so in a two-zone house its p0 and curvature absorb the floor's heat (synthetic two-zone house: p0
+    0.33 kW, curvature ×3, κ −40 %). While the zone is planned jointly the electric model is that shape with
+    k_e = κ / cop_ref, also on the nights that keep an older fit: κ is stored with the fit and re-estimated
+    alone from the heat balance (`kappa_balance`). v0.4.6 kept the single-zone k_e on those nights, which
+    already holds the floor's electricity, and the planner added the slab's heat on top. The report says
+    which fit is in use (`fit`: fresh / kept / prior), since when (`fitted_at`) and with which κ."""
     if prior is None:
         return None, elec, {}
+    heat_elec = replace(shape, p_hw=elec.p_hw)
+    fresh = False
     if "t_in" not in bins.cols or not np.isfinite(_col(bins, "t_low")).any():
-        return _keep_lower(prev, prior), elec, {"reasons": ["lower_no_data"]}
-    own: list[str] = []
-    mask = usable(masks, "house") if masks else None
-    lower, rep = fit_lower(bins, _col(bins, "t_in"), _supply(bins, curve), prior, sp, elec, mask, own)
-    rep["reasons"] = own  # reported under "lower", not among the house's rejection reasons
-    if not lower.identified:
-        return _keep_lower(prev, prior), elec, rep
-    kappa = rep.get("kappa")
-    if kappa is not None and elec.cop_ref > 0:
+        lower, rep = _keep_lower(prev, prior), {"reasons": ["lower_no_data"]}
+    else:
+        own: list[str] = []
+        mask = usable(masks, "house") if masks else None
+        t_up, ts = _col(bins, "t_in"), _supply(bins, curve)
+        lower, rep = fit_lower(bins, t_up, ts, prior, sp, heat_elec, mask, own)
+        rep["reasons"] = own  # reported under "lower", not among the house's rejection reasons
+        fresh = lower.identified
+        if fresh:
+            lower = replace(lower, kappa=float(rep["kappa"]), fitted_at=now)
+        else:
+            lower = _keep_lower(prev, prior)
+            if lower.identified:
+                kappa = kappa_balance(bins, t_up, ts, lower, sp, heat_elec, mask)
+                rep["kappa_kept"] = round(kappa, 4) if kappa is not None else None
+                if kappa is not None:
+                    lower = replace(lower, kappa=kappa)
+    rep["fit"] = "fresh" if fresh else ("kept" if lower.identified else "prior")
+    rep["fitted_at"] = lower.fitted_at or None
+    rep["kappa_used"] = round(lower.kappa, 4) if lower.identified and math.isfinite(lower.kappa) else None
+    if rep["kappa_used"] is not None and shape.cop_ref > 0:
         lo, hi = ELEC_KE_RANGE
-        k_e = min(hi * elec.k_e, max(lo * elec.k_e, kappa / elec.cop_ref))
-        elec = replace(elec, k_e=k_e)
+        k_e = min(hi * elec.k_e, max(lo * elec.k_e, lower.kappa / shape.cop_ref))
+        elec = replace(heat_elec, k_e=k_e)
     return lower, elec, rep
 
 

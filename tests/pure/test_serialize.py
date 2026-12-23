@@ -87,7 +87,7 @@ PLAN = t.PlanResult(
 )  # fmt: skip
 LOWER_P = t.LowerZoneParams(
     k_w=0.5, k_f=1.0, c_slab=4.5, c_room=1.5, ua=0.08, k_c=0.15, gain=0.3, g_min=0.125, band=0.5,
-    identified=True, trust=t.TrustLevel.LOW, rmse=0.2, skill=0.3,
+    identified=True, trust=t.TrustLevel.LOW, rmse=0.2, skill=0.3, kappa=0.16, fitted_at=1_790_000_000,
 )  # fmt: skip
 LOWER_IN = t.LowerZoneInputs(
     t_low=20.8, t_low_sigma=0.1, t_slab=None, g_now=0.4, setpoint_now=20.0, target=20.0, band_below=0.8,
@@ -341,3 +341,8 @@ def test_v04_model_and_plan_round_trip() -> None:
     plan = dataclasses.replace(PLAN, lower=LOWER_PLAN)
     back = load(t.PlanResult, json.loads(json.dumps(dump(plan))))
     assert back.lower == LOWER_PLAN
+    # v0.4.7: a lower fit stored by v0.4.6 has no κ and no fit time
+    old = json.loads(json.dumps(dump(fit)))
+    del old["lower"]["kappa"], old["lower"]["fitted_at"]
+    lower = load(t.ModelFit, old).lower
+    assert math.isnan(lower.kappa) and lower.fitted_at == 0 and lower.identified

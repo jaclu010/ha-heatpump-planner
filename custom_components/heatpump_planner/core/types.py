@@ -262,6 +262,11 @@ class LowerZoneParams:
     trust: TrustLevel = TrustLevel.NONE
     rmse: float = math.nan  # free-run validation RMSE of T_low (K)
     skill: float = math.nan  # vs holding the last value
+    # v0.4.7: the radiators' heat per K of (Ts − T_up) from the heat split (kW/K): the electric model's scale
+    # while this zone is planned, also on the nights that keep it; and when it was identified (epoch s, 0 =
+    # unknown: a fit stored before v0.4.7)
+    kappa: float = math.nan
+    fitted_at: int = 0
 
 
 @dataclass(frozen=True, slots=True)
