@@ -37,6 +37,7 @@ from .core.timegrid import zone
 from .core.trust import authority
 from .core.types import HOUR_S, SLOT_S, Mode, Reason, TariffGroup
 from .entity import PlannerEntity
+from .inputs import input_hints
 from .runtime import HeatpumpPlannerConfigEntry
 
 ATTRIBUTION = "Weather data by Open-Meteo.com"
@@ -53,7 +54,9 @@ STATUS_STATES = [
     "stalled",
 ]
 LAST_RECORDS = 8
-LOWER_STATUS_KEYS = ("health", "identified", "trust", "joint", "effective_mode", "reason", "guard_reason")
+LOWER_STATUS_KEYS = (
+    "health", "identified", "trust", "fit", "fitted_at", "fit_reasons", "joint", "effective_mode", "reason", "guard_reason",
+)  # fmt: skip
 
 type Getter = Callable[[PlannerState, PlannerCoordinator], Any]
 
@@ -88,6 +91,8 @@ def _status_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
         "guard_reason": str(s.decision.reason) if s.decision else None,
         "would_write": s.would_write,
         "health": {k: str(v) for k, v in s.health.items()},
+        # v0.4.7: the optional inputs not set, each with the options step that sets it
+        "hints": input_hints(s.health),
         "last_records": [
             {
                 "ts": _iso(r.ts),
@@ -344,6 +349,19 @@ def _econ_attrs(scope: str, history: bool = False) -> Getter:
     return attrs
 
 
+def _elec_fit(c: PlannerCoordinator) -> str | None:
+    """v0.4.7: where the electric model comes from: `split` / `merged` (last night's fit, γ and η apart or one
+    curvature), `joint` (the lower zone's radiator heat per K on the prior COP shape) or `prior`."""
+    reports = c.rt.learner.reports
+    if not reports:
+        return None
+    last = reports[-1]
+    if (last.get("lower") or {}).get("kappa_used") is not None:
+        return "joint"
+    cand = last.get("elec_candidate") or {}
+    return str(cand["model"]) if cand.get("model") and cand.get("rejected") is None else "prior"
+
+
 def _model_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
     m = s.model
     h, cu, el = m.house, m.curve, m.elec
@@ -366,6 +384,9 @@ def _model_attrs(s: PlannerState, c: PlannerCoordinator) -> dict[str, Any]:
             "u_cap_ref": _num(el.u_cap_ref, 2),
             "cap_factor": [_num(f, 2) for f in el.cap_factor],
             "eta": _num(el.eta),
+            "p0": _num(el.p0),
+            "gamma": _num(el.gamma, 4),
+            "fit": _elec_fit(c),
         },
         "dm": {
             "enabled": m.dm.enabled,
@@ -711,6 +732,7 @@ class PlannerSensor(PlannerEntity, SensorEntity):
     _unrecorded_attributes = frozenset(
         {
             "health",
+            "hints",
             "last_records",
             "plan",
             "trajectory",

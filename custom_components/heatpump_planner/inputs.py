@@ -53,6 +53,7 @@ from .const import (
     CONF_POWER_ENTITY,
     CONF_SUMMER_IDLE_TEMP,
     CONF_SUPPLY_ENTITY,
+    CONF_SUPPLY_KIND,
     CONF_SUPPLY_MEASURED_ENTITY,
     CONF_VENTILATION_ENTITY,
     CONF_VENTILATION_OK_MAX,
@@ -122,14 +123,20 @@ class InputSnapshot:
     lower: tuple[Reading, ...] = ()
     floor: tuple[Reading, ...] = ()
     loops: tuple[float | None, ...] = ()
+    supply_is_measured: bool = False  # v0.4.7: the main supply entity is the measured supply
 
     def health(self) -> dict[str, Health]:
-        """Health per input name (indoor as the best of its sensors)."""
+        """Health per input name (indoor as the best of its sensors). v0.4.7: also the optional inputs the fits
+        use (OPTIONAL_INPUTS): the measured supply (the main supply when that one is measured), the compressor
+        frequency and, with a lower zone, its loop states."""
         out = {
             name: getattr(self, name).health
             for name in ("outdoor", "supply", "output", "power", "compressor", "aux", "dm", "max_freq",
-                         "hw_temp", "meter", "adjacent")
+                         "hw_temp", "meter", "adjacent", "freq")
         }  # fmt: skip
+        out["supply_measured"] = (
+            self.supply.health if self.supply_is_measured else self.supply_measured.health
+        )
         if self.indoor:
             out["indoor"] = (
                 Health.OK if any(r.health == Health.OK for r in self.indoor) else self.indoor[0].health
@@ -140,7 +147,27 @@ class InputSnapshot:
             out["lower"] = (
                 Health.OK if any(r.health == Health.OK for r in self.lower) else self.lower[0].health
             )
+            if not self.loops:
+                out["loops"] = Health.NOT_CONFIGURED
+            else:
+                out["loops"] = Health.OK if any(v is not None for v in self.loops) else Health.MISSING
         return out
+
+
+# v0.4.7: optional inputs that sharpen the nightly fits -> the options step that sets them. Measured supply: the
+# capacity fit (ts_meas; the calculated supply does not show where the pump stops reaching it); compressor
+# frequency: the capacity fit and the live headroom; loop states: the lower zone's measured opening (g_low; else
+# the thermostat model with the always-open share).
+OPTIONAL_INPUTS: dict[str, str] = {"supply_measured": "heat_pump", "freq": "heat_pump", "loops": "lower_zone"}
+
+
+def input_hints(health: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The optional inputs that are not configured, each with the options step that sets it."""
+    return [
+        {"input": key, "step": step}
+        for key, step in OPTIONAL_INPUTS.items()
+        if str(health.get(key, "")) == str(Health.NOT_CONFIGURED)
+    ]
 
 
 def _float(value: Any) -> float | None:
@@ -256,6 +283,7 @@ class InputReader:
             ),
             floor=tuple(self._indoor(eid, now) for eid in self.options.get(CONF_FLOOR_ENTITIES) or []),
             loops=tuple(self._loop(eid) for eid in self.options.get(CONF_LOOP_ENTITIES) or []),
+            supply_is_measured=self.options.get(CONF_SUPPLY_KIND, "calculated") == "measured",
         )
 
     # --- helpers --------------------------------------------------------------------------------------------

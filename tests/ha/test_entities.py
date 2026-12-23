@@ -104,6 +104,12 @@ async def test_states_and_attributes(hass: HomeAssistant, started: Any) -> None:
     assert {"tier", "trust", "authority", "guard_reason", "would_write", "health", "last_records",
             "warnings"} <= set(status.attributes)  # fmt: skip
     assert status.attributes["options"][0] == "off"
+    # v0.4.7: the optional fit inputs in the health, and a hint with the options step for each one not set
+    health = status.attributes["health"]
+    assert health["supply_measured"] == "not_configured" and health["freq"] == "not_configured"
+    assert {"input": "supply_measured", "step": "heat_pump"} in status.attributes["hints"]
+    assert {"input": "freq", "step": "heat_pump"} in status.attributes["hints"]
+    assert "loops" not in health  # no lower zone configured
     offset = _state(hass, started, "sensor", "requested_offset")
     assert offset.state not in ("unknown", "unavailable")
     assert offset.attributes["plan"] and {"start", "offset", "reason"} <= set(offset.attributes["plan"][0])

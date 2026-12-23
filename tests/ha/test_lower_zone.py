@@ -21,6 +21,7 @@ from custom_components.heatpump_planner.const import (
 )
 from custom_components.heatpump_planner.core.types import Mode, Reason
 from custom_components.heatpump_planner.diagnostics import async_get_config_entry_diagnostics
+from custom_components.heatpump_planner.inputs import input_hints
 from custom_components.heatpump_planner.storage import PlannerStore
 
 from .runtime_helpers import OUTPUT, OUTPUT_ATTRS, advance, prepare, runtime_env, setup_entry  # noqa: F401
@@ -99,6 +100,11 @@ async def test_shadow_by_default_even_with_the_planner_live(
     assert lo["setpoint"] == 20.0 and lo["would_write"] == 20.0 and lo["guard_reason"] == str(Reason.SHADOW)
     assert lo["t_low"] == pytest.approx(20.6) and lo["explanation"]
     assert c.data.health["lower"] == "ok"
+    # v0.4.7: honest about the fit in use (none yet: the prior) and the loop states as an optional input
+    assert lo["fit"] == "prior" and lo["fitted_at"] is None and lo["kappa"] is None
+    assert lo["fit_reasons"] == ["lower_few_rows"]  # the start-up fit: too little data yet
+    assert c.data.health["loops"] == "not_configured"  # no loop states configured
+    assert {"input": "loops", "step": "lower_zone"} in input_hints(c.data.health)
     assert c._lower_inp is not None and c._lower_inp.t_low == pytest.approx(20.6)
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert diag["lower"]["mode"] == "shadow" and diag["lower"]["report"]["setpoint"] == 20.0
@@ -124,6 +130,7 @@ async def test_loop_states_floor_sensors_and_sensor_offsets(
     entry = await _start(hass, freezer, aioclient_mock, opts=opts)
     lo = entry.runtime_data.coordinator.data.lower
     assert lo["g"] == pytest.approx(0.25 + 0.75 * 0.5)  # (1 + 0.5 + 0) / 3 of the thermostat loops
+    assert entry.runtime_data.coordinator.data.health["loops"] == "ok"  # v0.4.7
     assert lo["t_slab"] == pytest.approx(24.0)
     assert lo["t_low"] == pytest.approx((21.0 * 1 + 21.0 * 3) / 4)  # 20.6 + 0.4 and 21.0
 

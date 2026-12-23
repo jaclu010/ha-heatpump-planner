@@ -162,6 +162,7 @@ from .core.types import (
     Health,
     HeaterInputs,
     HwBlock,
+    LowerZoneParams,
     Mode,
     ModelFit,
     PeakState,
@@ -1404,10 +1405,29 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "target": self._lower_target(), "joint": bool(plan_.joint) if plan_ is not None else False,
             "identified": bool(model.identified) if model is not None else False,
             "trust": model.trust.name.lower() if model is not None else "none",
+            **self._lower_fit_status(model),
             "plan": [[s, e, sp] for s, e, sp in plan_.blocks] if plan_ is not None else [],
             "trajectory": list(plan_.trajectory) if plan_ is not None else [],
             "kwh_heat_24h": plan_.kwh_heat_24h if plan_ is not None else None,
             "health": str(self._snap.health().get("lower")) if self._snap is not None else None,
+        }  # fmt: skip
+
+    def _lower_fit_status(self, model: LowerZoneParams | None) -> dict[str, Any]:
+        """v0.4.7: which lower-zone fit is in use, honestly: `fit` fresh (identified last night), kept (an
+        older identified fit: last night's failed, `fit_reasons` says why) or prior; `fitted_at` when the fit
+        in use was identified (None for one stored before v0.4.7) and its radiator heat per K `kappa`."""
+        reports = self.rt.learner.reports
+        last = (reports[-1].get("lower") or {}) if reports else {}
+        identified = model is not None and model.identified
+        fit = last.get("fit") or ("identified" if identified else "prior")
+        if fit != "prior" and not identified:
+            fit = "prior"  # the trust hysteresis or a reset dropped it
+        at = model.fitted_at if model is not None and model.fitted_at else None
+        kappa = model.kappa if identified and model is not None and math.isfinite(model.kappa) else None
+        return {
+            "fit": fit, "fitted_at": dt_util.utc_from_timestamp(at).isoformat() if at else None,
+            "kappa": round(kappa, 4) if kappa is not None else None,
+            "fit_reasons": list(last.get("reasons") or []),
         }  # fmt: skip
 
     # --- v0.4.2: the heater max-power output ---------------------------------------------------------------
