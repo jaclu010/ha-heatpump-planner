@@ -27,7 +27,7 @@ TEMPLATES: dict[str, str] = {
     Reason.HEATER_CHEAP: "the compressor is at its capacity and electricity is cheap ({price:.2f} {currency}/kWh), so the electric heater runs on purpose now: {heater_kwh_24h:.1f} kWh for {heater_cost_24h:.2f} {currency} in 24 h, {heater_dear_kwh:.1f} kWh of it in dear hours.",
     Reason.SATURATED: "the compressor is at its capacity; a higher offset would only drain the degree minutes into the electric heater. Heater planned: {heater_kwh_24h:.1f} kWh, {heater_cost_24h:.2f} {currency} in 24 h.",
     Reason.SETTLED: "holding {offset:+d}; switching to {settle_alt:+d} would gain only {settle_gain:.2f} {currency} in the next {settle_h:.0f} h.",
-    Reason.HW_BOOST: "hot water is being boosted now.",
+    Reason.HW_BOOST: "the pump is making hot water now (its own cycle or a planned boost).",
     Reason.TARIFF_CAP: "keeping power under the {cap:.1f} kW peak level.",
     Reason.PREHEAT_CHEAP: "price {price:.2f} {currency}/kWh is in the cheapest {rank_pct:.0f} % of the next {horizon_h:.0f} h; storing heat.",
     Reason.COAST_EXPENSIVE: "price {price:.2f} {currency}/kWh is in the top {rank_top_pct:.0f} % of the next {horizon_h:.0f} h; cheaper hours {cheap_from}–{cheap_to} will recover.",

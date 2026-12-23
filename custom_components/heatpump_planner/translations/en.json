@@ -1096,7 +1096,7 @@
           "quiet_night": "Quiet night",
           "morning_ramp": "Morning ramp",
           "tariff_cap": "Avoiding a power peak",
-          "hw_boost": "Hot-water boost",
+          "hw_boost": "Making hot water",
           "dm_guard": "Degree-minute guard",
           "hw_guard": "Hot water running – no increase",
           "base_clamped_low": "Held at the lowest offset",
