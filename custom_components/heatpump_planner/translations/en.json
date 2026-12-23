@@ -723,6 +723,8 @@
           "summer_idle_temp": "Summer idle above"
         },
         "data_description": {
+          "band_below": "How far below the target the house may go when prices make it worth it. The plan aims at the target on average; Flexibility sets how much of this room it uses.",
+          "band_above": "How far above the target the house may be pre-heated before dear hours.",
           "morning_ramp_h": "Time to climb back to the target after the night.",
           "early_start_entity": "When on (after the time below), the night starts now (night settings and quiet night).",
           "workday_entity": "Holidays then count as weekends, e.g. from the Workday integration.",

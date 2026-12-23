@@ -57,8 +57,9 @@ Every 15 minutes the planner:
 2. builds the price curve for the next 36 hours (known prices, then an estimate) and the weather forecast;
 3. estimates the indoor temperature (it handles sparse sensors that only report on change). With several sensors
    it uses a weighted mean; each sensor can have an offset that puts it on the comfort scale (see FAQ);
-4. solves for the cheapest sequence of offsets that keeps the house inside your comfort band. Decisions are
-   30-minute blocks for the first 6 hours, then hourly;
+4. solves for the cheapest sequence of offsets that holds your comfort target on average, using the comfort band
+   around it to move heat to cheaper hours (see *Comfort target and band* below). Decisions
+   are 30-minute blocks for the first 6 hours, then hourly;
 5. passes the first block through a **write guard** that holds every safety limit: offset range, at most +1 / −2
    steps per write, at least 30 minutes between writes, 24 writes per day, a 5-minute startup grace, and a
    degree-minute guard that stops increases near the immersion-heater threshold, while the pump makes hot water,
@@ -86,6 +87,18 @@ through its degree minutes. The planner therefore does not raise its base in the
 it never raises the offset into a cycle: during hot water the degree minutes fall by about (calculated supply −
 22 °C) per minute, so a higher offset only drains them faster and starts the immersion heater as the cycle ends.
 A 25-minute cycle at 30 °C costs about 200 degree minutes. The planner plans with that drain and learns its rate.
+
+**Comfort target and band (v0.4.7).** The planner aims at the comfort target; the band below and above it is the
+room it may use when prices make it worth it: pre-heat before dear hours, coast through them. Since v0.4.7 every
+kelvin below the target costs, in the plan, the heat-pump energy it saves at the mean price of the coming hours, so
+a colder house is no saving in itself and the house stays at the target on average. Before, the target was only a
+weak pull inside the band and the plan settled 0.1–0.3 K under it with a perfect model (more with a cold or
+capacity-limited house). Above the target heat still costs what it costs: a house that is too warm is let to cool.
+
+**Flexibility** sets how far the plan moves for price: at 0 it keeps the house close to the target, at 50 it moves
+inside the band and holds the target on average, at 100 it also lets the house run cooler for money. In a simulated
+mild winter week (perfect model, target 20 °C, band 0.8/0.8 °C) the daily mean was +0.07, +0.01 and −0.23 K from
+the target at 0, 50 and 100, against −0.10 K at 50 before v0.4.7.
 
 **Below the comfort band** the planner may go up to 2 steps above the base even while trust allows only 1
 (never during hot water or near the heater threshold). Moves down for price stay within the trusted authority.
@@ -691,7 +704,7 @@ temperature per quarter hour. Both work with apexcharts-card, or use the `get_pl
 | Mode (select) | off / shadow / live |
 | Comfort target | 15–25 °C |
 | Minimum temperature | 10–24 °C |
-| Flexibility | 0–100 % (50 = balanced; lower = comfort first, higher = money first) |
+| Flexibility | 0–100 % (50 = balanced: the target on average, the band for price; lower = comfort first, higher = money first, see [How it works](#how-it-works)) |
 | Max authority (config) | 0–5 offset steps from the plain curve once the model is trusted |
 | Night settings (switch); Quiet night (switch); No boosting at night (switch, config) | see below |
 | Night setback, Night floor | −2–4 °C (negative: a warmer night), 10–24 °C |

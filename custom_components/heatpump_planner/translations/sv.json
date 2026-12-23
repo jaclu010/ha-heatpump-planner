@@ -723,6 +723,8 @@
           "summer_idle_temp": "Sommarvila över"
         },
         "data_description": {
+          "band_below": "Hur långt under målet huset får gå när priserna gör det lönsamt. Planen siktar på målet i medel; Flexibilitet styr hur mycket av utrymmet den använder.",
+          "band_above": "Hur långt över målet huset får förvärmas inför dyra timmar.",
           "morning_ramp_h": "Tid att nå målet igen efter natten.",
           "early_start_entity": "När den är på (efter tiden nedan) börjar natten direkt (nattkonfiguration och tyst natt).",
           "workday_entity": "Helgdagar räknas då som helg, t.ex. från integrationen Workday.",
