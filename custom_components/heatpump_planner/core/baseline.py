@@ -80,6 +80,8 @@ class SimCost:
     terminal_low: float = 0.0  # v0.4: value of the heat stored in the lower zone at the end (in `total`)
     sp: np.ndarray | None = None  # v0.4: the lower setpoint per slot this cost was simulated with
     dm_term: float = 0.0  # v0.4.2: heater cost of the DM deficit left at the horizon end (in `total`)
+    # v0.4.7: −Σ warm·h·min(T − target, 0), the value of warmth given back (in `total`, not in `comfort`)
+    warm: float = 0.0
 
     @property
     def money(self) -> float:
@@ -133,6 +135,10 @@ def simulate_batch(
     comfort = comfort_cost(
         tr.T, prob.target, prob.lower_eff, prob.upper, prob.floor, prob.flex, prob.p_ref, h
     )
+    warm = np.zeros(m)
+    if prob.warm is not None:
+        x = tr.T - prob.target
+        warm = -(prob.warm * h * (np.minimum(x, 0.0) if prob.warm_below_only else x)).sum(axis=-1)
     idx = plans - prob.actions[0]
     prev = np.concatenate([np.full((m, 1), prob.A), idx[:, :-1]], axis=1)
     switch = prob.switch_costs(prev, idx, hold).sum(axis=1)
@@ -144,7 +150,7 @@ def simulate_batch(
     out = []
     for i in range(m):
         parts = (energy[i].sum(), heater[i].sum(), comfort[i].sum(), switch[i], block[i], walls[i], term[i],
-                 c_low[i], t_low[i], dm_t[i])  # fmt: skip
+                 c_low[i], t_low[i], dm_t[i], warm[i])  # fmt: skip
         out.append(
             SimCost(
                 offsets=plans[i],
@@ -165,6 +171,7 @@ def simulate_batch(
                 terminal_low=float(t_low[i]),
                 sp=None if sp_used is None else sp_used[i],
                 dm_term=float(dm_t[i]),
+                warm=float(warm[i]),
             )
         )
     return out

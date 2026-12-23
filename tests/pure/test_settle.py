@@ -98,7 +98,9 @@ def test_comfort_beats_settling(monkeypatch) -> None:
 
 def test_a_hold_that_only_delays_the_step_is_no_settle() -> None:
     writes = ((NOW - 2 * HOUR_S, 0.0), (NOW - HOUR_S, 1.0))
-    prob = _prob(1.0, writes)  # flat prices: the plan steps 1 → 0 and stays there
+    # flat prices, the house 0.2 K above the target: the plan steps 1 → 0 and stays there (v0.4.7: at the target
+    # it now holds 1, the base; v0.4.6 stepped down even there, the house settling under the target)
+    prob = _prob(1.0, writes, t_in=20.2)
     sol = _resolve(prob)
     assert int(sol.offsets[0]) == 0 and st.detect(prob, sol) == "history"
     out, info = st.settle(prob, sol, _resolve)
@@ -125,7 +127,7 @@ def test_plan_reports_the_settle_and_explains_it() -> None:
     r = plan(inputs(), ControlTier.MPC)
     info = SettleInfo(kind="history", current=-1, alternative=0, held=-1, gain=0.034, window_h=3.0)
     b0 = replace(r.blocks[0], offset=-1, base_offset=-2, reason=Reason.SETTLED)
-    settled = replace(r, blocks=(b0, *r.blocks[1:]), settle=info)
+    settled = replace(r, blocks=(b0, *r.blocks[1:]), settle=info, requested_offset=-1)
     reason, text, variables = explain(settled, inputs())
     assert reason == Reason.SETTLED
     assert text.startswith(

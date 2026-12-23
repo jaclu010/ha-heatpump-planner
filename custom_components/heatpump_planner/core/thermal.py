@@ -10,9 +10,9 @@ import numpy as np
 from . import zones
 from .curve import bias_now, lowpass, supply
 from .defaults import PESSIMISTIC, UCAP_HEADROOM
-from .heatpump import dm_step, heat_kw_per_k, heater_kw, heater_risk, hp_kw, u_cap_at
+from .heatpump import dm_step, elec_kw, heat_kw_per_k, heater_kw, heater_risk, hp_kw, u_cap_at
 from .timegrid import align_down, interp_linear, local_parts
-from .types import HOUR_S, SLOT_S, HouseParams, LowerZoneParams, PlanInputs
+from .types import HOUR_S, SLOT_S, ElecParams, HouseParams, LowerZoneParams, PlanInputs
 
 HEATER_ON_KW = 0.05  # a measured heater power above this counts as on
 
@@ -216,6 +216,26 @@ def neutral_u(
     e = p.e if math.isfinite(t_adj) else 0.0
     gains = (p.a + p.w * wind) * (t_out - target) + (e * (t_adj - target) if e else 0.0) + p.c * ghi + p.d
     return max(0.0, -gains / p.b)
+
+
+WARM_STEP_K = 0.5  # the central difference of warm_kw_per_k
+
+
+def warm_kw_per_k(target: np.ndarray, d: SlotDrivers, house: HouseParams, elec: ElecParams) -> np.ndarray:
+    """v0.4.7: per slot, the heat-pump electricity (kW) of holding the house 1 K warmer around `target` in
+    steady state: the extra loss through the house model (supply excess `neutral_u`), delivered through the
+    electric model at its supply (Ts = T + u). 0 where the house needs no heat or the pump is at capacity."""
+    out = np.zeros(len(d.t_out))
+    for j, tgt in enumerate(np.asarray(target, dtype=float).tolist()):
+        p = []
+        for t in (tgt - WARM_STEP_K / 2, tgt + WARM_STEP_K / 2):
+            cap = float(d.u_cap_load[j])
+            u = min(
+                neutral_u(t, float(d.t_out[j]), float(d.ghi[j]), float(d.wind[j]), d.t_adj, 0.0, house), cap
+            )
+            p.append(float(elec_kw(np.array(u), np.array(t + u), float(d.t_out[j]), cap, elec)))
+        out[j] = max(0.0, (p[1] - p[0]) / WARM_STEP_K)
+    return out
 
 
 def drivers(inp: PlanInputs, n_slots: int, t_out_shift: float = 0.0) -> SlotDrivers:

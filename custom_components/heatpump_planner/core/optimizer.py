@@ -86,6 +86,10 @@ class DpProblem:
     # deficit will cost later, at the price of the heater run it feeds (None = 0, the v0.4.1 DP)
     heater_cap: np.ndarray | None = None
     dm_lambda: np.ndarray | None = None
+    # v0.4.7: (n,) the value per K·h of the house below the target (currency; W_WARM): the steady-state
+    # saving of a colder house given back, so the plan aims at the target (None = 0, v0.4.6)
+    warm: np.ndarray | None = None
+    warm_below_only: bool = True  # the value only below the target (WARM_BELOW_ONLY)
 
     @property
     def n(self) -> int:
@@ -180,6 +184,9 @@ def _block_stage(prob: DpProblem, k: int, T: np.ndarray, caps: Mapping[str, floa
         stage += comfort_cost(
             T1, prob.target[j], prob.lower_eff[j], prob.upper[j], prob.floor[j], prob.flex, prob.p_ref, d.h[j]
         )
+        if prob.warm is not None:
+            x = T1 - prob.target[j]
+            stage -= prob.warm[j] * d.h[j] * (np.minimum(x, 0.0) if prob.warm_below_only else x)
         if walled:
             acc_p = acc_p + (p_hp + prob.rho[j] * heat) * d.h[j]
             acc_h += d.h[j]

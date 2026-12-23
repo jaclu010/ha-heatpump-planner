@@ -128,7 +128,10 @@ def test_write_limits_shape_the_setpoint_plan() -> None:
 
 def test_floor_protection() -> None:
     r = plan(two_zone(t_low=18.6), ControlTier.MPC)
-    assert r.lower.reason == Reason.LOW_FLOOR_PROTECT and r.lower.setpoint >= 20.0
+    assert r.lower.reason == Reason.LOW_FLOOR_PROTECT
+    # the zone at 18.6 heats from the first block on and its next blocks stay up. v0.4.7's search picks 19.5,
+    # 19.5 over v0.4.6's 20.0, 19.0 (cheaper under either objective, a near-tie the search path decides)
+    assert min(b[2] for b in r.lower.blocks[:2]) >= 19.5
     ruled = plan(two_zone(t_low=18.6), ControlTier.RULE)
     assert ruled.lower is not None and ruled.lower.reason == Reason.LOW_FLOOR_PROTECT
 

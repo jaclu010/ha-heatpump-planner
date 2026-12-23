@@ -26,7 +26,9 @@ from .defaults import (
     SIGMA_MARGIN_MAX,
     TARIFF_BIND_MARGIN,
     W_QUIET,
+    W_WARM,
     W_WINDOW,
+    WARM_BELOW_ONLY,
 )
 from .explain import CHEAP_PCT, DEAR_PCT, block_reason, clamp_reason, explain, explain_vars, render
 from .heatpump import heater_risk
@@ -35,7 +37,7 @@ from .lower_plan import hold_plan, lower_plan, solve_two_zone
 from .optimizer import DpProblem, DpSolution, TariffArrays, solve
 from .rule_policy import prices_known_h, rule_offset
 from .settle import settle
-from .thermal import SlotDrivers, drivers, neutral_u, simulate, two_zone
+from .thermal import SlotDrivers, drivers, neutral_u, simulate, two_zone, warm_kw_per_k
 from .thermal import heater_cap_now as thermal_cap_now
 from .timegrid import align_down
 from .types import (
@@ -345,6 +347,10 @@ def build_problem(inp: PlanInputs) -> DpProblem:
 
     known = price[~price_est]
     p_term = float(np.percentile(known if len(known) else price, P_TERM_Q))
+    warm = None
+    if W_WARM > 0:  # v0.4.7: aim at the target; the steady-state saving per K at the horizon's mean price
+        p_mean = max(0.0, float(np.average(price, weights=d.h)))
+        warm = W_WARM * p_mean * warm_kw_per_k(c["target"], d, model.house, model.elec)
     dm_ref = _dm_ref(inp, d, hw, base_slots)
     rho = _rho(inp, dm_ref, n)
     sw = _switch_matrix(actions, start, inp)
@@ -355,7 +361,8 @@ def build_problem(inp: PlanInputs) -> DpProblem:
         quiet=c["quiet"].astype(bool), ramp=c["ramp"].astype(bool), block_cost=block_cost, quiet_lifted=lifted,
         sw=sw, p_ref=inp.p_ref, flex=s.flex_scale, p_term=p_term,
         e_k=model.elec.k_e / model.house.b, tariff=_tariff_arrays(inp, d, n, rho),
-        no_raise=no_raise_blocks(inp, hw, dm_ref, bounds), sw_hold=_sw_hold(sw, actions, start),
+        no_raise=no_raise_blocks(inp, hw, dm_ref, bounds), sw_hold=_sw_hold(sw, actions, start), warm=warm,
+        warm_below_only=WARM_BELOW_ONLY,
     )  # fmt: skip
     if inp.heater is not None:
         prob = replace(prob, heater_cap=_initial_caps(prob, base_slots))

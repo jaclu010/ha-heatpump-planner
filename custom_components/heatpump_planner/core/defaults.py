@@ -36,6 +36,14 @@ W_TRACK_ABOVE = 0.075
 W_BAND_SQ = 7.0
 W_BAND_LIN = 2.0
 W_FLOOR = 130.0
+# v0.4.7: the comfort cost gives back what a colder house saves in steady state: per K below the target the
+# heat-pump electricity of its smaller loss at the horizon's mean price, × this share. The plan then aims at
+# the target on average and the band is the room for price shifting. With 0 (v0.4.6) the target was only the
+# weak W_TRACK_BELOW pull inside the band and the plan settled 0.1–0.3 K under it with a perfect model.
+W_WARM = 1.0
+# only below the target: heat above it still costs what it costs. Given back on both sides too, a house
+# above the target was worth keeping warm and Flexibilitet 0 ran it ~0.1 K over (the sims of v0.4.7).
+WARM_BELOW_ONLY = True
 W_ABOVE = 1.5
 W_WINDOW = 50.0
 W_QUIET = 50.0

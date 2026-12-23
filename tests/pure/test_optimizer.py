@@ -135,10 +135,13 @@ def test_floor_never_breached_when_feasible() -> None:
 
 
 def test_terminal_value_prevents_end_dump() -> None:
-    prob = build_problem(inputs(price_values=[1.0] * 120 + [3.0] * 40))
+    warm = build_problem(inputs(price_values=[1.0] * 120 + [3.0] * 40))
+    prob = replace(warm, warm=None)  # the terminal value alone (v0.4.6)
     with_term = solve_dp(prob, None)
     without = solve_dp(replace(prob, p_term=0.0), None)
     assert with_term.sim.trace.T[-1] > without.sim.trace.T[-1] + 0.05
+    # v0.4.7: the value of warmth also keeps the end up without the terminal value
+    assert solve_dp(replace(warm, p_term=0.0), None).sim.trace.T[-1] > without.sim.trace.T[-1] + 0.02
     flat = build_problem(inputs())
     assert solve_dp(flat, None).sim.trace.T[-1] >= flat.lower[-1]
 
