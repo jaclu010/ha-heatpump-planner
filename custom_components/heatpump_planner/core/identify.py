@@ -109,6 +109,7 @@ from .defaults import (
     VALID_RMSE_MAX,
     VALID_SKILL_MIN,
 )
+from .heatpump import elec_kw
 from .identify_lower import fit_lower, kappa_balance
 from .nowcast import sun_bias
 from .timegrid import local_parts
@@ -389,7 +390,11 @@ def calibrate(bins: TrainingBins, events: IndoorEvents, pri: Priors, now: int) -
     use = sel & (np.nan_to_num(_col(bins, "hw")) < ELEC_HW_MAX) & np.isfinite(power)
     ts_rows = np.where(np.isfinite(ts_c), ts_c, _col(bins, "ts_meas"))[use]
     u_eff = np.minimum(np.maximum(ts_rows - t, 0.0), elec.u_cap_ref)
-    denom = float(np.mean(u_eff * (1.0 + elec.gamma * (ts_rows - 35.0)))) if use.any() else 0.0
+    # v0.4.7: the whole power model per unit k_e (v0.4.6 left out the load term η·u/ucap and γ_out, which set
+    # k_e ~15-25 % high: the prior's energy over the fit hours +26 % in the field)
+    unit = replace(elec, p0=0.0, k_e=1.0)
+    t_out_rows = np.nan_to_num(_col(bins, "t_out")[use], nan=7.0)
+    denom = float(np.mean(elec_kw(u_eff, ts_rows, t_out_rows, elec.u_cap_ref, unit))) if use.any() else 0.0
     if denom > 0.5:
         k_e = (float(np.mean(power[use])) - elec.p0) / denom
         lo, hi = ELEC_KE_RANGE

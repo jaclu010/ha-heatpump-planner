@@ -11,6 +11,7 @@ import pytest
 
 from custom_components.heatpump_planner.core.bins import COLUMNS, IndoorEvents, TrainingBins, TrainingBuffer
 from custom_components.heatpump_planner.core.curve import neutral_offset
+from custom_components.heatpump_planner.core.heatpump import elec_kw
 from custom_components.heatpump_planner.core.identify import (
     build_masks,
     calibrate,
@@ -210,6 +211,25 @@ def test_calibrate_elec_and_dm_enable() -> None:
     assert cal.dm.enabled
     exhaust = calibrate(bins, events, default_priors("exhaust_air", 5.0, 40.0, False), now)
     assert exhaust.elec.u_cap_ref == pytest.approx(1.3 * 14.0)
+
+
+def test_calibrate_elec_uses_the_whole_power_model() -> None:
+    """v0.4.7: the level k_e reproduces the measured power with the load term η·u/ucap and γ_out (v0.4.6 left
+    them out: an exhaust-air prior came out ~20 % high on the same power)."""
+    pri = default_priors("exhaust_air", 5.0, 40.0, False)
+    bins = steady_bins(days=4)
+    bins.cols["hw"][:] = 0.0
+    now = int(bins.t[-1]) + 900
+    events = IndoorEvents(np.array(["s"]), np.array([now - 3600]), np.array([19.0]), np.zeros(1))
+    ucap = calibrate(bins, events, pri, now).elec.u_cap_ref
+    truth = replace(pri.elec, k_e=0.08, u_cap_ref=ucap)
+    u = np.full(len(bins.t), 33.0 - 19.0)
+    bins.cols["comp_kw"][:] = elec_kw(u, bins.cols["ts_calc"], bins.cols["t_out"], ucap, truth)
+    cal = calibrate(bins, events, pri, now)
+    assert pri.elec.eta > 0 and math.isfinite(ucap)
+    assert cal.elec.k_e == pytest.approx(0.08, rel=0.01)
+    power = elec_kw(u, bins.cols["ts_calc"], bins.cols["t_out"], ucap, cal.elec)
+    assert float(np.mean(power)) == pytest.approx(float(np.mean(bins.cols["comp_kw"])), rel=0.01)
 
 
 def test_calibrate_capacity_from_frequency_headroom() -> None:
