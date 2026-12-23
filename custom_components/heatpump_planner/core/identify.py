@@ -44,10 +44,15 @@ from .defaults import (
     DM_PRIOR,
     DM_PRIOR_EVENTS,
     ELEC,
+    ELEC_CURV_NEG,
+    ELEC_ENERGY_TOL,
+    ELEC_ETA_RANGE,
+    ELEC_GAMMA_RANGE,
     ELEC_HW_MAX,
     ELEC_KE_RANGE,
     ELEC_MIN_ROWS,
     ELEC_PSEUDO_ROWS,
+    ELEC_SPLIT_CORR,
     EST_Q_MIN,
     EST_Q_MIN_EVENTS,
     EST_Q_PRIOR,
@@ -952,13 +957,24 @@ def fit_elec(
     reasons: list[str] | None = None,
     info: dict | None = None,
 ) -> ElecParams:
-    """Hourly ridge of P_comp on [1, u_eff·(1−γ_out(To−7)), u_eff·(Ts−35), u_eff²/ucap], pulled
-    toward the prior by 48 pseudo-rows that the prior model predicts at the observed inputs.
+    """Hourly regression of P_comp on [1, u_eff·(1−γ_out(To−7)), u_eff·(Ts−35), u_eff²/ucap], pulled toward
+    the prior by ELEC_PSEUDO_ROWS pseudo-rows that the prior model predicts at the observed inputs (a g-prior).
 
-    The indoor temperature comes from `bins.cols["t_in"]` (20 °C without it); `house` is not needed by
-    the v1 regression and is kept for the contract. v0.4.5: `info["elec_candidate"]` gets the fitted values
-    before the range check and the share of the fitted hours whose u_eff the capacity clips (a capacity set too
-    low makes u_eff and u_eff²/ucap collinear, and the split between k_e and eta arbitrary).
+    v0.4.7, an identifiable form. With Ts = T_in + u, a near-constant indoor temperature and capacity, the γ
+    and η features are both a u² term (field: feature correlation 0.86, condition number ~370; γ +0.028 took
+    the curvature and η went to −0.24): the data fix p0, k_e and one curvature, not its split. So γ and η are
+    fitted apart only when the data separate them (|corr| of their estimates < ELEC_SPLIT_CORR, `split`), else
+    one curvature scale s on the prior's shape, γ = s·γ_prior and η = s·η_prior (`merged`). p0 is clamped into
+    [0, 1] and a slightly negative curvature (≥ −ELEC_CURV_NEG) to 0, each with the rest refitted. The
+    pseudo-rows come from the prior rescaled to the measured energy: they pull the shape, not the level.
+    Accepted with k_e within ELEC_KE_RANGE × the prior, the curvature within the γ/η box and the predicted
+    energy over the fit hours within ELEC_ENERGY_TOL of the measured; else the prior (`elec_out_of_range`,
+    `elec_energy`). `info["elec_candidate"]` explains it: the candidate before the checks, the collinearity
+    (`corr`, `cond`, `split_corr`), the free 4-parameter fit (`free`), both models' energy error, and (v0.4.5)
+    the share of fitted hours whose u_eff the capacity clips.
+
+    The indoor temperature comes from `bins.cols["t_in"]` (20 °C without it); `house` is not needed and is
+    kept for the contract.
     """
     del house
     reasons = reasons if reasons is not None else []
@@ -992,47 +1008,159 @@ def fit_elec(
     p_new = replace(prior, p_hw=p_hw)
     if good.sum() < ELEC_MIN_ROWS:
         reasons.append("elec_few_rows")
+        if info is not None:
+            info["elec_candidate"] = {"hours": int(good.sum())}
         return p_new
-    w = ok.astype(float)
     x = (
         np.column_stack(
-            [
-                np.bincount(inv, weights=np.where(ok, feats[:, j], 0.0) * w, minlength=len(hours))
-                for j in range(4)
-            ]
+            [np.bincount(inv, weights=np.where(ok, feats[:, j], 0.0), minlength=len(hours)) for j in range(4)]
         )[good]
         / n_ok[good, None]
     )
     y = np.bincount(inv, weights=np.where(ok, power, 0.0), minlength=len(hours))[good] / n_ok[good]
-    theta0 = np.array([prior.p0, prior.k_e, prior.k_e * prior.gamma, prior.k_e * prior.eta])
-    act = np.array([True, True, True, limited])
-    xa = x[:, act]
-    y_res = y - x[:, ~act] @ theta0[~act]
-    gram = xa.T @ xa
-    lam = ELEC_PSEUDO_ROWS / len(y)  # 48 pseudo-rows from the prior at the observed inputs (a g-prior)
-    theta = theta0.copy()
-    theta[act] = np.linalg.solve(
-        (1.0 + lam) * gram + 1e-9 * np.diag(np.diag(gram)), xa.T @ y_res + lam * gram @ theta0[act]
-    )
-    p0, k_e = float(theta[0]), float(theta[1])
+    fit = _ElecFit(x, y, n_ok[good] * _Q_H, prior, limited)
     if info is not None:
         clipped = ok & np.isfinite(ucap) & (np.maximum(ts - _indoor(bins), 0.0) >= ucap)
         info["elec_candidate"] = {
-            "p0": round(p0, 4), "k_e": round(k_e, 4),
-            "gamma": round(float(theta[2]) / k_e, 4) if k_e else None,
-            "eta": round(float(theta[3]) / k_e, 4) if k_e and limited else None,
-            "hours": int(good.sum()), "clipped_share": round(float(clipped.sum() / max(1, ok.sum())), 3),
+            **fit.report, "hours": int(good.sum()),
+            "clipped_share": round(float(clipped.sum() / max(1, ok.sum())), 3),
         }  # fmt: skip
+    if fit.rejected is not None:
+        reasons.append("elec_energy" if fit.rejected == "energy" else "elec_out_of_range")
+        return p_new
+    return replace(p_new, p0=fit.p0, k_e=fit.k_e, gamma=fit.gamma, eta=fit.eta)
+
+
+def _gprior(x: np.ndarray, y: np.ndarray, theta0: np.ndarray, act: np.ndarray) -> np.ndarray:
+    """θ over the active columns, pulled toward θ0 by ELEC_PSEUDO_ROWS rows of the θ0 model at the observed
+    inputs (a g-prior); the inactive columns stay at θ0."""
+    theta = theta0.copy()
+    xa = x[:, act]
+    y_res = y - x[:, ~act] @ theta0[~act]
+    gram = xa.T @ xa
+    lam = ELEC_PSEUDO_ROWS / len(y)
+    theta[act] = np.linalg.solve(
+        (1.0 + lam) * gram + 1e-9 * np.diag(np.diag(gram)), xa.T @ y_res + lam * gram @ theta0[act]
+    )
+    return theta
+
+
+def _clamped(x: np.ndarray, y: np.ndarray, theta0: np.ndarray, act: np.ndarray, curv: int | None,
+             clamps: list[str]) -> np.ndarray:  # fmt: skip
+    """`_gprior` with p0 (column 0) clamped into [0, 1] and, with `curv`, that column's coefficient ≥ 0 when
+    it is only slightly negative (≥ −ELEC_CURV_NEG × k_e): each fixed at the bound with the rest refitted."""
+    theta0, act = theta0.copy(), act.copy()
+    theta = _gprior(x, y, theta0, act)
+    for _ in range(2):
+        if act[0] and not 0.0 <= theta[0] <= 1.0:
+            theta0[0], act[0] = min(1.0, max(0.0, float(theta[0]))), False
+            clamps.append("p0")
+            theta = _gprior(x, y, theta0, act)
+        if curv is not None and act[curv] and theta[1] > 0 and -ELEC_CURV_NEG * theta[1] <= theta[curv] < 0:
+            theta0[curv], act[curv] = 0.0, False
+            clamps.append("curvature")
+            theta = _gprior(x, y, theta0, act)
+    return theta
+
+
+class _ElecFit:
+    """The v0.4.7 electricity regression on hourly rows `x` (4 features), `y` (kW), `wh` (hours of data per
+    row): the split or merged model, its clamps, checks and report (see `fit_elec`)."""
+
+    def __init__(
+        self, x: np.ndarray, y: np.ndarray, wh: np.ndarray, prior: ElecParams, limited: bool
+    ) -> None:
+        self.prior, self.rejected = prior, None
+        cols = 4 if limited else 3
+        e_meas = float((wh * y).sum())
+        th_prior = np.array([prior.p0, prior.k_e, prior.k_e * prior.gamma, prior.k_e * prior.eta])[:cols]
+        x = x[:, :cols]
+        e_prior = float((wh * (x @ th_prior)).sum())
+        # the pseudo-rows' model: the prior's shape at the measured level (p0 kept)
+        base = prior.p0 * float(wh.sum())
+        scale = (e_meas - base) / (e_prior - base) if e_prior - base > 1e-9 and e_meas > base else 1.0
+        scale = min(ELEC_KE_RANGE[1], max(ELEC_KE_RANGE[0], scale))
+        th0 = np.concatenate([[prior.p0], scale * th_prior[1:]])
+        diag = _collinearity(x, limited)
+        free_clamps: list[str] = []
+        free = _clamped(x, y, th0, np.ones(cols, dtype=bool), None, free_clamps)
+        self.report: dict = {"model": "merged", **diag, "free": _elec_values(free, limited, prior)}
+        clamps: list[str] = []
+        if limited and diag["split_corr"] is not None and abs(diag["split_corr"]) < ELEC_SPLIT_CORR and (
+            _in_box(free, prior, limited)
+        ):  # fmt: skip
+            self.report["model"] = "split"
+            theta, xm, clamps = free, x, free_clamps
+            self.p0, self.k_e = float(theta[0]), float(theta[1])
+            self.gamma, self.eta = float(theta[2] / theta[1]), float(theta[3] / theta[1])
+            self.curvature = None
+        else:
+            shape = prior.gamma * x[:, 2] + (prior.eta * x[:, 3] if limited else 0.0)
+            xm = np.column_stack([x[:, 0], x[:, 1], shape])
+            act = np.array([True, True, bool(np.ptp(shape) > 1e-9)])
+            theta = _clamped(xm, y, th0[[0, 1, 1]], act, 2 if act[2] else None, clamps)
+            self.p0, self.k_e = float(theta[0]), float(theta[1])
+            s = float(theta[2] / theta[1]) if theta[1] != 0 and act[2] else 1.0
+            self.curvature = s
+            self.gamma = s * prior.gamma
+            self.eta = s * prior.eta if limited else prior.eta
+        pred = float((wh * (xm @ theta)).sum())
+        energy_err = pred / e_meas - 1.0 if e_meas > 0 else math.inf
+        self.report.update({
+            "p0": round(self.p0, 4), "k_e": round(self.k_e, 4), "gamma": round(self.gamma, 4),
+            "eta": round(self.eta, 4) if limited else None,
+            "curvature": round(self.curvature, 3) if self.curvature is not None else None,
+            "clamped": sorted(set(clamps)), "kwh": round(e_meas, 1), "energy_err": round(energy_err, 4),
+            "prior_energy_err": round(e_prior / e_meas - 1.0, 4) if e_meas > 0 else None,
+        })  # fmt: skip
+        lo, hi = ELEC_KE_RANGE
+        if not lo * prior.k_e <= self.k_e <= hi * prior.k_e:
+            self.rejected = "k_e"
+        elif not (
+            ELEC_GAMMA_RANGE[0] <= self.gamma <= ELEC_GAMMA_RANGE[1]
+            and (not limited or ELEC_ETA_RANGE[0] <= self.eta <= ELEC_ETA_RANGE[1])
+        ):
+            self.rejected = "curvature"
+        elif not abs(energy_err) <= ELEC_ENERGY_TOL:
+            self.rejected = "energy"
+        self.report["rejected"] = self.rejected
+
+
+def _in_box(theta: np.ndarray, prior: ElecParams, limited: bool) -> bool:
+    """The free fit's k_e within its range and γ, η within the box."""
     lo, hi = ELEC_KE_RANGE
-    if not (lo * prior.k_e <= k_e <= hi * prior.k_e and 0.0 <= p0 <= 1.0):
-        reasons.append("elec_out_of_range")
-        return p_new
-    gamma = float(theta[2]) / k_e
-    eta = float(theta[3]) / k_e if limited else prior.eta
-    if not (0.0 <= gamma <= 0.1 and 0.0 <= eta <= 1.0):
-        reasons.append("elec_out_of_range")
-        return p_new
-    return replace(p_new, p0=p0, k_e=k_e, gamma=gamma, eta=eta)
+    if not lo * prior.k_e <= theta[1] <= hi * prior.k_e:
+        return False
+    gamma, eta = theta[2] / theta[1], (theta[3] / theta[1] if limited else prior.eta)
+    return bool(
+        ELEC_GAMMA_RANGE[0] <= gamma <= ELEC_GAMMA_RANGE[1] and ELEC_ETA_RANGE[0] <= eta <= ELEC_ETA_RANGE[1]
+    )
+
+
+def _elec_values(theta: np.ndarray, limited: bool, prior: ElecParams) -> dict:
+    k_e = float(theta[1])
+    return {
+        "p0": round(float(theta[0]), 4), "k_e": round(k_e, 4),
+        "gamma": round(float(theta[2]) / k_e, 4) if k_e else None,
+        "eta": round(float(theta[3]) / k_e, 4) if k_e and limited else None,
+    }  # fmt: skip
+
+
+def _collinearity(x: np.ndarray, limited: bool) -> dict:
+    """How well the rows separate the γ and η terms: their features' correlation (`corr`), the condition
+    number of the column-scaled design (`cond`) and the correlation of their estimates (`split_corr`)."""
+    rms = np.sqrt((x**2).mean(axis=0))
+    xs = x / np.where(rms > 0, rms, 1.0)
+    cond = float(np.linalg.cond(xs))
+    out: dict = {"cond": round(cond, 1) if math.isfinite(cond) else None, "corr": None, "split_corr": None}
+    if not limited or x.shape[1] < 4 or np.ptp(x[:, 2]) <= 0 or np.ptp(x[:, 3]) <= 0:
+        return out
+    out["corr"] = round(float(np.corrcoef(x[:, 2], x[:, 3])[0, 1]), 3)
+    cov = np.linalg.pinv(xs.T @ xs)
+    sd = np.sqrt(np.clip(np.diag(cov), 0.0, None))
+    if sd[2] > 0 and sd[3] > 0:
+        out["split_corr"] = round(float(cov[2, 3] / (sd[2] * sd[3])), 3)
+    return out
 
 
 def fit_capacity(bins: TrainingBins, masks: dict[str, np.ndarray], prior: ElecParams, tz: str) -> ElecParams:

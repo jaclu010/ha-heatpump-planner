@@ -299,6 +299,16 @@ ELEC_PSEUDO_ROWS = 48.0
 ELEC_KE_RANGE = (0.2, 5.0)  # × prior
 ELEC_MIN_ROWS = 24
 ELEC_HW_MAX = 0.1
+# v0.4.7: the electricity fit in an identifiable form (core.identify.fit_elec)
+ELEC_GAMMA_RANGE = (0.0, 0.1)  # γ, also the box of the merged curvature (s·γ_prior)
+ELEC_ETA_RANGE = (0.0, 1.0)  # η, also the box of the merged curvature (s·η_prior)
+ELEC_SPLIT_CORR = (
+    0.95  # |correlation| of the γ and η estimates above which the data cannot split the curvature
+)
+ELEC_CURV_NEG = (
+    0.5  # a merged curvature down to −this × the prior's is fixed at 0 (linear power); below: rejected
+)
+ELEC_ENERGY_TOL = 0.05  # the accepted model's energy over the fit hours within this share of the measured
 HEATER_ON_AUX_KW = 0.1
 CAP_FREQ_SHARE = 0.9
 CAP_MIN_H = 10.0  # hours at max frequency before u_cap_ref is fitted (v0.4.1: was 20)
