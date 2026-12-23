@@ -340,6 +340,14 @@ class HwPlan:
     best_rejected: HwCandidate | None
     covered: tuple[float, ...] = ()  # heat per slot (from slot0) the planned boosts cover
     notes: tuple[str, ...] = field(default=())
+    # v0.4.7: what a boost must net to be planned, per kWh of boost (min_spread_rel × p_ref), and per rule the
+    # candidate starts in the next 24 h it ruled out (EXCLUDE_RULES order) on the first pick
+    margin_per_kwh: float = math.nan
+    excluded: tuple[tuple[str, int], ...] = ()
+
+
+# v0.4.7: the rules that rule a candidate start out, in the order they are checked (HwPlan.excluded)
+EXCLUDE_RULES = ("price_unknown", "quiet", "tariff_window", "per_day", "gap", "tank_hot")
 
 
 def _group_at(tariff: TariffContext | None, j: int) -> str | None:
@@ -388,16 +396,22 @@ def plan_precharge(pat: HwPattern, tank: HwTank, prices: PriceSeries, comfort: C
     headroom = (dm_now - dm.heater_start) if dm is not None and dm.enabled and dm_now is not None else None
     ts_hw = (ts_now if ts_now is not None else dm.hw_return_c + 8.0) if dm is not None else 0.0
 
-    def usable(j: int) -> bool:
+    def blocked(j: int) -> str | None:
+        """Why slot j cannot hold a boost: "window" (outside the next 24 h), an EXCLUDE_RULES name, or None."""
         ts = slot0 + j * SLOT_S
-        if not 0 <= j < n or not known[j] or ts < first or ts >= now + LOOKAHEAD_S:
-            return False
+        if not 0 <= j < n or ts < first or ts >= now + LOOKAHEAD_S:
+            return "window"
+        if not known[j]:
+            return "price_unknown"
         if s.respect_quiet:
             k = (ts - comfort.start) // SLOT_S
             if 0 <= k < len(comfort.quiet) and comfort.quiet[k]:
-                return False
+                return "quiet"
         g = _group_at(tariff, j)
-        return not (g is not None and base_group(g) in s.avoid_tariff_groups)
+        return "tariff_window" if g is not None and base_group(g) in s.avoid_tariff_groups else None
+
+    def usable(j: int) -> bool:
+        return blocked(j) is None
 
     def evaluate(j0: int, rem: np.ndarray) -> tuple[HwCandidate, np.ndarray] | None:
         rem_l = rem.tolist()
@@ -459,16 +473,26 @@ def plan_precharge(pat: HwPattern, tank: HwTank, prices: PriceSeries, comfort: C
     chosen: list[HwCandidate] = []
     blocks = list(kept)
     best_rejected: HwCandidate | None = None
+    excluded: dict[str, int] | None = None  # counted on the first pick only
     while True:
         best: tuple[HwCandidate, np.ndarray] | None = None
+        count = excluded is None
+        excluded = excluded if excluded is not None else dict.fromkeys(EXCLUDE_RULES, 0)
         for j0 in range(n):
-            if not all(usable(j) for j in range(j0, j0 + width)):
+            why = next((w for w in map(blocked, range(j0, j0 + width)) if w is not None), None)
+            if why is not None:
+                if count and why != "window" and blocked(j0) != "window":
+                    excluded[why] += 1
                 continue
             ts = slot0 + j0 * SLOT_S
             day = local_parts(ts, tz)[3]
             if per_day.get(day, 0) >= s.max_per_day or any(abs(ts - t) < gap for t in taken):
+                if count:
+                    excluded["per_day" if per_day.get(day, 0) >= s.max_per_day else "gap"] += 1
                 continue
             ev = evaluate(j0, remaining)
+            if ev is None and count:
+                excluded["tank_hot"] += 1
             if ev is not None and (best is None or ev[0].value > best[0].value):
                 best = ev
         if best is None:
@@ -487,7 +511,8 @@ def plan_precharge(pat: HwPattern, tank: HwTank, prices: PriceSeries, comfort: C
                               locked=cand.start - now <= HW_LOCK_S))  # fmt: skip
     return HwPlan(
         blocks=tuple(sorted(blocks, key=lambda b: b.start)), chosen=tuple(chosen), best_rejected=best_rejected,
-        covered=tuple(float(v) for v in covered),
+        covered=tuple(float(v) for v in covered), margin_per_kwh=s.min_spread_rel * p_ref,
+        excluded=tuple((k, v) for k, v in (excluded or {}).items() if v),
     )  # fmt: skip
 
 

@@ -1201,7 +1201,13 @@
         "name": "Elpatron denna månad"
       },
       "hot_water_plan": {
-        "name": "Varmvattenplan"
+        "name": "Varmvattenplan",
+        "state": {
+          "boost": "Förladdning föreslås",
+          "not_worth_it": "Ingen förladdning lönar sig",
+          "no_slot": "Ingen möjlig tid",
+          "learning": "Lär sig tappmönstret"
+        }
       },
       "lower_setpoint": {
         "name": "Golvvärme: önskat börvärde"

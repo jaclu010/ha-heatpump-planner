@@ -1201,7 +1201,13 @@
         "name": "Immersion heater this month"
       },
       "hot_water_plan": {
-        "name": "Hot-water plan"
+        "name": "Hot-water plan",
+        "state": {
+          "boost": "Pre-charge suggested",
+          "not_worth_it": "No pre-charge pays off",
+          "no_slot": "No possible time",
+          "learning": "Learning the draw pattern"
+        }
       },
       "lower_setpoint": {
         "name": "Floor heating: desired setpoint"

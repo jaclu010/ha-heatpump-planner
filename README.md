@@ -627,8 +627,11 @@ cheap slot: the hot-water electricity it avoids later at the prices it would hav
 heater those cycles would likely have started and their power-tariff charge, against the boost electricity (at a
 lower COP for the hotter tank) and the extra standing loss. It plans a boost only when the net gain beats the
 minimum spread. The "Hot-water plan" sensor always shows what it would do, also in shadow mode and with hot water
-off, so you can judge it before enabling it. Until it has five days of data, hot-water boosting (when enabled)
-uses the v0.2 cheapest-window rule.
+off, so you can judge it before enabling it: *Pre-charge suggested* (the time is in `next_boost`), *No pre-charge
+pays off* (the best time and its net against the minimum gain it must beat, `required_gain`), *No possible time*
+(`excluded` counts the times each rule ruled out: unknown prices, quiet hours, the day tariff window, the daily
+limit, the minimum gap, a tank already hot) or *Learning the draw pattern*. Until it has five days of data,
+hot-water boosting (when enabled) uses the v0.2 cheapest-window rule.
 
 If you prefer a Home Assistant-side watchdog, the diagnostic `heartbeat` sensor holds the time of the last
 completed planning round.
@@ -652,7 +655,7 @@ All entities belong to one device per planner. "(diag)" marks diagnostic entitie
 | Cost today / this month | measured pump electricity × slot price (only with a power input) | `kwh`, `flat_cost`, `gain`, `gain_pct`, `heater_kwh`, `heater_cost`, `heater_kwh_cheap` / `heater_kwh_mid` / `heater_kwh_dear` (v0.4.2), `share_cheap_pct` / `share_mid_pct` / `share_dear_pct` (energy in the day's cheapest / middle / dearest third of quarter hours), `missing_h`, `unpriced_kwh`, `planned_kwh` / `realized_kwh` and `planned_cost` / `realized_cost` (same quarter hours); today also `mean_price` and `history` (the last 30 days); the month also `days` and `peaks` (the heat pump's kW and share in each of the month's tariff peaks) |
 | Price-shift gain today / this month | flat cost − cost | as above |
 | Heat pump electricity today / this month, Immersion heater today / this month | kWh | as above |
-| Hot-water plan | time of the next suggested pre-charge (with the hot-water priority input) | `status` (`learning` / `ready`), `enabled`, `would_boost` (start, end, boost kWh and cost, avoided kWh and cost, heater kWh and cost, tariff value, net value), `best_rejected`, `value_24h`, `pattern` (cycles per day, cycle minutes, hot-water power and COP, big-draw days, share and hour, today's / tomorrow's big-draw probability, standing loss), `explanation` |
+| Hot-water plan | the plan's verdict: `boost` (a pre-charge is suggested), `not_worth_it`, `no_slot` or `learning` (v0.4.7; it showed only the next pre-charge's time before, so `unknown` without one) | `status` (`learning` / `ready`), `plan_state`, `next_boost`, `gain`, `required_gain`, `excluded`, `enabled`, `would_boost` (start, end, boost kWh and cost, avoided kWh and cost, heater kWh and cost, tariff value, net value), `best_rejected`, `value_24h`, `pattern` (cycles per day, cycle minutes, hot-water power and COP, big-draw days, share and hour, today's / tomorrow's big-draw probability, standing loss), `explanation` |
 | Model confidence (diag) | % | the learned parameters, fit metrics, regime breaks |
 | Month peak, day / night | the month's peak level per tariff group, kW (only with the power tariff) | `peaks`, `rate`, `planned_peak`, `cap_used`, `rejected` (intervals not counted: `gap` or `limit`) |
 | Next hot-water boost | time (only with hot water) | `blocks`, `last_boost`, `skipped_reason` |

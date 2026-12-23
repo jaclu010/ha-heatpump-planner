@@ -10,6 +10,7 @@ import pytest
 
 from custom_components.heatpump_planner.core.bins import COLUMNS, TrainingBins
 from custom_components.heatpump_planner.core.hwmodel import (
+    EXCLUDE_RULES,
     HwPattern,
     HwPlanSettings,
     HwTank,
@@ -197,6 +198,10 @@ def test_quiet_night_and_tariff_window_respected(pattern: HwPattern) -> None:
     for c in plan.chosen:
         h = local_parts(c.start, TZ)[0] // 60
         assert h >= 23 or h < 6
+    # v0.4.7: the plan says what ruled the other starts out, and what a boost must net
+    excluded = dict(plan.excluded)
+    assert excluded["tariff_window"] >= 13 * 4 and set(excluded) <= set(EXCLUDE_RULES)
+    assert plan.margin_per_kwh == pytest.approx(SETTINGS.min_spread_rel * 2.5)  # × p_ref
     # ... and a quiet night on top leaves nothing (no boost in quiet hours)
     quiet = tuple(not 6 <= local_parts(slot0 + i * 900, TZ)[0] // 60 < 22 for i in range(n))
     cmf = comfort(slot0, n, quiet=quiet)
@@ -204,6 +209,7 @@ def test_quiet_night_and_tariff_window_respected(pattern: HwPattern) -> None:
     for c in plan2.chosen:
         h = local_parts(c.start, TZ)[0] // 60
         assert 22 <= h < 23
+    assert dict(plan2.excluded)["quiet"] > 0
 
 
 def test_max_per_day_gap_and_locked(pattern: HwPattern) -> None:

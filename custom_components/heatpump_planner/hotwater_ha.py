@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
@@ -276,7 +277,10 @@ _TEXT = {
         "learning": "Learning the hot-water pattern (needs {days} days with the hot-water input).",
         "boost": "Pre-charge at {at}: {kwh:.2f} kWh for {cost:.2f}, saves {avoided:.2f} later; net {value:+.2f}.",
         "none": "No pre-charge pays off in the next 24 h (best: {at}, net {value:+.2f}).",
+        "margin": "No pre-charge beats the minimum gain in the next 24 h (best: {at}, net {value:+.2f}, needs "
+        "{required:+.2f}).",
         "nothing": "No pre-charge candidate in the next 24 h.",
+        "excluded": "No possible pre-charge time in the next 24 h: {rules}.",
         "off": "Hot-water planning is off; this is what it would do.",
         "shadow": "Shadow mode: nothing is switched.",
     },
@@ -284,17 +288,42 @@ _TEXT = {
         "learning": "Lär sig varmvattenmönstret (behöver {days} dagar med varmvattengivaren).",
         "boost": "Förladdning {at}: {kwh:.2f} kWh för {cost:.2f}, sparar {avoided:.2f} senare; netto {value:+.2f}.",
         "none": "Ingen förladdning lönar sig de närmaste 24 h (bästa: {at}, netto {value:+.2f}).",
+        "margin": "Ingen förladdning når minsta vinst de närmaste 24 h (bästa: {at}, netto {value:+.2f}, kräver "
+        "{required:+.2f}).",
         "nothing": "Ingen möjlig förladdning de närmaste 24 h.",
+        "excluded": "Ingen möjlig tid för förladdning de närmaste 24 h: {rules}.",
         "off": "Varmvattenplaneringen är avstängd; så här skulle den göra.",
         "shadow": "Skuggläge: inget kopplas om.",
     },
 }
+# v0.4.7: what ruled the candidate starts out (core.hwmodel.EXCLUDE_RULES), for the "no possible time" text
+_RULE_TEXT = {
+    "en": {
+        "price_unknown": "prices not known yet",
+        "quiet": "quiet hours",
+        "tariff_window": "the day tariff window",
+        "per_day": "the daily limit",
+        "gap": "the minimum gap",
+        "tank_hot": "the tank is already hot",
+    },
+    "sv": {
+        "price_unknown": "priserna är inte kända än",
+        "quiet": "tysta timmar",
+        "tariff_window": "dagtariffens fönster",
+        "per_day": "gränsen per dygn",
+        "gap": "minsta mellanrum",
+        "tank_hot": "tanken är redan varm",
+    },
+}
+# v0.4.7: the hot-water plan sensor's state (an enum; the time of the next boost is an attribute)
+HW_PLAN_STATES = ("boost", "not_worth_it", "no_slot", "learning")
 
 
 def hw_plan_report(language: str | None, pattern: Any, plan: Any, enabled: bool, mode: Mode,
                    p_big: tuple[float | None, float | None]) -> dict[str, Any]:  # fmt: skip
     """JSON-safe report of the hot-water pattern and pre-charge plan; text in Swedish or English."""
-    text = _TEXT["sv" if (language or "").lower().startswith("sv") else "en"]
+    lang = "sv" if (language or "").lower().startswith("sv") else "en"
+    text, rule_text = _TEXT[lang], _RULE_TEXT[lang]
 
     def at(ts: int) -> str:
         return dt_util.as_local(dt_util.utc_from_timestamp(ts)).strftime("%d/%m %H:%M")
@@ -311,7 +340,9 @@ def hw_plan_report(language: str | None, pattern: Any, plan: Any, enabled: bool,
     if pattern is None:
         return {
             "status": "learning",
+            "plan_state": "learning",
             "enabled": enabled,
+            "next_boost": None,
             "explanation": text["learning"].format(days=MIN_DAYS),
         }
     lines = []
@@ -324,14 +355,32 @@ def hw_plan_report(language: str | None, pattern: Any, plan: Any, enabled: bool,
         lines.append(text["boost"].format(at=at(c.start), kwh=c.boost_kwh, cost=c.boost_cost,
                                           avoided=c.avoided_cost + c.heater_cost + c.tariff_value, value=c.value))  # fmt: skip
     rejected = plan.best_rejected if plan is not None else None
-    if not chosen:
-        lines.append(
-            text["none"].format(at=at(rejected.start), value=rejected.value) if rejected else text["nothing"]
-        )
+    margin = getattr(plan, "margin_per_kwh", math.nan) if plan is not None else math.nan
+    excluded = dict(getattr(plan, "excluded", ()) or ()) if plan is not None else {}
+    required = margin * rejected.boost_kwh if rejected is not None and math.isfinite(margin) else None
+    if chosen:
+        state = "boost"
+    elif rejected is not None:
+        state = "not_worth_it"
+        if rejected.value > 0 and required is not None:
+            lines.append(
+                text["margin"].format(at=at(rejected.start), value=rejected.value, required=required)
+            )
+        else:
+            lines.append(text["none"].format(at=at(rejected.start), value=rejected.value))
+    else:
+        state = "no_slot"
+        rules = [rule_text[k] for k, v in sorted(excluded.items(), key=lambda kv: -kv[1]) if v]
+        lines.append(text["excluded"].format(rules=", ".join(rules)) if rules else text["nothing"])
     big_hour = max(range(24), key=lambda h: pattern.big_hour[h])
     return {
         "status": "ready",
+        "plan_state": state,
         "enabled": enabled,
+        "next_boost": iso(chosen[0].start) if chosen else None,
+        "gain": round(chosen[0].value, 2) if chosen else None,
+        "required_gain": round(required, 2) if required is not None else None,
+        "excluded": excluded,
         "would_boost": [cand(c) for c in chosen],
         "best_rejected": cand(rejected) if rejected else None,
         "value_24h": round(sum(c.value for c in chosen), 2),

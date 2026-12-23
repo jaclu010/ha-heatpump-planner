@@ -37,6 +37,7 @@ from .core.timegrid import zone
 from .core.trust import authority
 from .core.types import HOUR_S, SLOT_S, Mode, Reason, TariffGroup
 from .entity import PlannerEntity
+from .hotwater_ha import HW_PLAN_STATES
 from .inputs import input_hints
 from .runtime import HeatpumpPlannerConfigEntry
 
@@ -680,15 +681,19 @@ HOT_WATER_SENSOR = PlannerSensorDescription(
 )
 
 
-def _next_precharge(s: PlannerState, c: PlannerCoordinator) -> datetime | None:
-    boosts = s.hw_report.get("would_boost") or []
-    return dt_util.parse_datetime(boosts[0]["start"]) if boosts else None
+def _hw_plan_state(s: PlannerState, c: PlannerCoordinator) -> str | None:
+    """v0.4.7: what the shadow plan says (HW_PLAN_STATES), never unknown once reported: a boost is suggested
+    (its time is `next_boost`), none beats the minimum gain, no time is possible (`excluded` says which rule),
+    or the draw pattern is still being learned. v0.4.6 showed only the next boost's time, so unknown otherwise."""
+    state = s.hw_report.get("plan_state")
+    return str(state) if state in HW_PLAN_STATES else None
 
 
 HOT_WATER_PLAN_SENSOR = PlannerSensorDescription(
     key="hot_water_plan",
-    device_class=SensorDeviceClass.TIMESTAMP,
-    value=_next_precharge,
+    device_class=SensorDeviceClass.ENUM,
+    options=list(HW_PLAN_STATES),
+    value=_hw_plan_state,
     attrs=lambda s, c: dict(s.hw_report),
 )
 

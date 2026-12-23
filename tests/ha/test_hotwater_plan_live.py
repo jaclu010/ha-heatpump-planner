@@ -13,19 +13,23 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 
 from custom_components.heatpump_planner.const import (
     CONF_HW_ACTIVE_ENTITY,
+    CONF_HW_AVOID_TARIFF_DAY,
     CONF_HW_ENABLED,
+    CONF_HW_MAX_PER_DAY,
     CONF_HW_OUTPUT_ENTITY,
     CONF_HW_TEMP_ENTITY,
     CONF_POWER_ENTITY,
     DOMAIN,
 )
 from custom_components.heatpump_planner.core.bins import COLUMNS
+from custom_components.heatpump_planner.hotwater_ha import HW_PLAN_STATES
 
 from ..pure.test_hwmodel import history
 from .runtime_helpers import START, advance, prepare, setup_entry, ts
 
 PRIO, TEMP, POWER, BOOST = "sensor.prio", "sensor.bt7", "sensor.hp_power", "switch.hw_boost"
 BASE = {CONF_HW_ACTIVE_ENTITY: PRIO, CONF_HW_TEMP_ENTITY: TEMP, CONF_POWER_ENTITY: POWER}
+TARIFF = {"tariff_enabled": True, "meter_entity": "sensor.meter", "day_rate": 50.0, "night_rate": 10.0}
 
 
 def _rows_before_start() -> list[dict[str, float]]:
@@ -100,7 +104,8 @@ async def test_learning_status_without_history(
     await advance(hass, freezer, 61)
     assert entry.runtime_data.coordinator.hw_pattern is None
     st = _plan_state(hass, entry)
-    assert st.attributes["status"] == "learning" and st.state == "unknown"
+    assert st.attributes["status"] == "learning" and st.state == "learning"  # v0.4.6: unknown
+    assert st.attributes["next_boost"] is None and "5" in st.attributes["explanation"]
 
 
 async def test_stale_pattern_expires(
@@ -112,3 +117,36 @@ async def test_stale_pattern_expires(
     hass.states.async_set(PRIO, "unavailable")  # the hot-water input breaks ...
     await advance(hass, freezer, 30 * 86400)  # ... and a month later no recent day has hot-water data
     assert coordinator.hw_pattern is None
+
+
+async def test_owner_setup_shows_the_shadow_plan_or_why_not(
+    hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """v0.4.7: hot-water boosts off, the power tariff on with "avoid the day window" (the field setup): the
+    sensor is never unknown. It shows the plan's verdict, the best time and its net against the minimum gain
+    it must beat, the excluded times and the draw pattern it is based on."""
+    entry = await _setup(hass, freezer, aioclient_mock, **{**TARIFF, CONF_HW_AVOID_TARIFF_DAY: True})
+    st = _plan_state(hass, entry)
+    assert st is not None and st.state in HW_PLAN_STATES and st.state != "unknown"
+    attrs = st.attributes
+    assert attrs["enabled"] is False and attrs["status"] == "ready" and attrs["pattern"]["days"] >= 14
+    assert st.state == attrs["plan_state"]
+    if st.state == "boost":
+        assert attrs["next_boost"] == attrs["would_boost"][0]["start"] and attrs["gain"] is not None
+    elif st.state == "not_worth_it":
+        best = attrs["best_rejected"]
+        assert attrs["next_boost"] is None and best is not None and attrs["required_gain"] is not None
+        assert best["value"] < attrs["required_gain"]  # the margin decides, and the text says so
+        key = "minimum gain" if best["value"] > 0 else "pays off"
+        assert key in attrs["explanation"]
+    else:
+        assert attrs["excluded"] and "No possible" in attrs["explanation"]
+
+
+async def test_no_slot_names_the_rules(
+    hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker
+) -> None:
+    entry = await _setup(hass, freezer, aioclient_mock, **{CONF_HW_MAX_PER_DAY: 0})
+    st = _plan_state(hass, entry)
+    assert st.state == "no_slot" and st.attributes["next_boost"] is None
+    assert st.attributes["excluded"]["per_day"] > 0 and "daily limit" in st.attributes["explanation"]
