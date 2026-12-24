@@ -221,5 +221,5 @@ def test_to_epoch_forms() -> None:
     assert to_epoch("2026-11-14 01:00:00.000+01:00", TZ) == ref
     assert to_epoch(ref * 1000, TZ) == ref
     assert to_epoch(float(ref), TZ) == ref
-    assert to_epoch(datetime(2026, 11, 14, 1), TZ) == ref  # noqa: DTZ001 -- a naive time is read as local
+    assert to_epoch(datetime(2026, 11, 14, 1), TZ) == ref
     assert to_epoch(True, TZ) is None
