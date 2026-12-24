@@ -389,6 +389,15 @@ hourly profile instead of their own maximum. The nightly fit now scales each hou
 report shows `capacity` and the electricity-fit candidate (`elec_candidate`, with the share of capacity-clipped
 hours) even when that fit is rejected.
 
+**An electricity model the data can identify (v0.4.7).** The electric model (standby p0, level k_e, the supply-
+temperature term γ and the load term η) is fitted each night from the pump's power. With the supply tied to the
+indoor temperature the γ and η terms look the same in the data, and the free fit split them arbitrarily and was
+rejected every night, keeping a starting model about a quarter too high in energy. Now γ and η are fitted apart
+only when the data separate them, else as one curvature on the starting model's shape, and a fit is accepted only
+when its energy over the fit hours matches the measured. `elec_candidate` shows the form (`split` / `merged`), the
+collinearity (`corr`, `cond`) and both energy errors. A measured supply temperature and the compressor frequency
+sharpen the capacity fit: the status sensor's `hints` and the options overview name the ones not set.
+
 Map the degree minutes, the heater power and (for the live capacity) the compressor frequency and the max
 frequency. Under **Configure →
 Electric heater** set the pump's *degree minutes per heater step* (NIBE: the DM difference between additional
@@ -661,7 +670,7 @@ auto-generated dashboards, cards that name them keep working.
 
 | Entity | State | Notable attributes |
 |---|---|---|
-| Status (diag) | `off`, `shadow_mpc`, `shadow_rule`, `live_mpc`, `live_rule`, `hold`, `idle`, `override`, `lockout`, `stalled` | `tier`, `trust`, `authority`, `guard_reason`, `would_write`, `health`, `last_records`, `warnings`, `lower` (with a lower zone: health, identified, trust, joint, mode, reason), `forecast_error` (outdoor forecast `mae` / `bias` / `n` for `1h`, `6h`, `24h` over 7 days, `source`, `fetched_at`) |
+| Status (diag) | `off`, `shadow_mpc`, `shadow_rule`, `live_mpc`, `live_rule`, `hold`, `idle`, `override`, `lockout`, `stalled` | `tier`, `trust`, `authority`, `guard_reason`, `would_write`, `health` (v0.4.7 also the optional `supply_measured`, `freq` and, with a lower zone, `loops`), `hints` (v0.4.7: each optional input not set, with the options page that sets it), `last_records`, `warnings`, `lower` (with a lower zone: health, identified, trust, joint, mode, reason; v0.4.7 `fit` fresh / kept / prior, `fitted_at`, `fit_reasons`; the diagnostics download also `kappa`), `forecast_error` (outdoor forecast `mae` / `bias` / `n` for `1h`, `6h`, `24h` over 7 days, `source`, `fetched_at`) |
 | Requested offset | the offset the planner wants now | `base_offset`, `neutral`, `observed_offset`, `next_change`, `plan` (per step also `t_out`, `ghi`, `wind`: the weather it was simulated with), `trajectory`, `settle`, `wobbles_24h`, `writes_avoided_24h` (v0.4.5) |
 | Reason | why (e.g. `preheat_cheap`, `coast_expensive`, `quiet_night`, `floor_protect`; `base_clamped_low` / `base_clamped_high` when the plain curve would need an offset outside your offset range, so the planner holds the limit; v0.4.2 `saturated` and `heater_cheap`, see [The electric heater](#the-electric-heater); v0.4.5 `settled`, see [How it works](#how-it-works)) | `explanation` (with the heater's planned kWh and cost when it matters) |
 | Indoor estimate | estimated indoor °C | `sigma`, `d`, `sensors` |
@@ -673,7 +682,7 @@ auto-generated dashboards, cards that name them keep working.
 | Price-shift gain today / this month | flat cost − cost | as above |
 | Heat pump electricity today / this month, Immersion heater today / this month | kWh | as above |
 | Hot-water plan | the plan's verdict: `boost` (a pre-charge is suggested), `not_worth_it`, `no_slot` or `learning` (v0.4.7; it showed only the next pre-charge's time before, so `unknown` without one) | `status` (`learning` / `ready`), `plan_state`, `next_boost`, `gain`, `required_gain`, `excluded`, `enabled`, `would_boost` (start, end, boost kWh and cost, avoided kWh and cost, heater kWh and cost, tariff value, net value), `best_rejected`, `value_24h`, `pattern` (cycles per day, cycle minutes, hot-water power and COP, big-draw days, share and hour, today's / tomorrow's big-draw probability, standing loss), `explanation` |
-| Model confidence (diag) | % | the learned parameters, fit metrics, regime breaks |
+| Model confidence (diag) | % | the learned parameters, fit metrics, regime breaks; v0.4.7 under `elec` the electric model's `fit` (split / merged / joint / prior), `p0` and `gamma` |
 | Month peak, day / night | the month's peak level per tariff group, kW (only with the power tariff) | `peaks`, `rate`, `planned_peak`, `cap_used`, `rejected` (intervals not counted: `gap` or `limit`) |
 | Next hot-water boost | time (only with hot water) | `blocks`, `last_boost`, `skipped_reason` |
 | Last write (diag), Heartbeat (diag) | times | `value`, `reason`, `writes_24h` |
