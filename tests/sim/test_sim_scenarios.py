@@ -122,11 +122,10 @@ def test_s13_mild_flat_short() -> None:
     assert planner.kh_below_floor < 0.01
 
 
-@pytest.mark.xfail(
-    strict=False, reason="known gap: the 2-day run makes ~8 writes/day, above the 4/day target"
-)
 @pytest.mark.slow
 def test_s13_mild_flat_full() -> None:
+    """A mild week at flat prices: about the constant curve's cost in at most 4 writes a day. A known gap until
+    v0.4.6 (4.4 writes a day); v0.4.7, holding the target instead of drifting down the band, 3.6 at +0.03 %."""
     const, planner = m("S13", "constant", 7), m("S13", "planner", 7)
     assert planner.total_adj <= 1.005 * const.total_adj
     assert planner.writes_per_day <= 4
