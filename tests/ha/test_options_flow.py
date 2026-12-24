@@ -13,7 +13,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.heatpump_planner.config_flow import OPTIONS_MENU
+from custom_components.heatpump_planner.config_flow import OPTIONS_GROUPS, OPTIONS_MENU
 from custom_components.heatpump_planner.const import DOMAIN
 
 from .flow_helpers import (
@@ -26,6 +26,7 @@ from .flow_helpers import (
     SUPPLY,
     configure,
     set_inputs,
+    suggested_section,
 )
 from .runtime_helpers import price_attrs
 
@@ -60,8 +61,13 @@ async def entry(hass: HomeAssistant, setup_calls: AsyncMock) -> AsyncIterator[Mo
 
 
 async def open_step(hass: HomeAssistant, entry: MockConfigEntry, step: str) -> Any:
+    """The top menu, then (v0.4.7) the group that holds `step`, then the step."""
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] == FlowResultType.MENU and list(result["menu_options"]) == list(OPTIONS_MENU)
+    group = next((g for g, steps in OPTIONS_GROUPS.items() if step in steps), None)
+    if group is not None:
+        result = await configure(hass, result["flow_id"], {"next_step_id": group}, "options")
+        assert result["type"] == FlowResultType.MENU and step in result["menu_options"]
     return await configure(hass, result["flow_id"], {"next_step_id": step}, "options")
 
 
@@ -72,7 +78,7 @@ async def save(hass: HomeAssistant, result: Any, data: dict[str, Any]) -> Any:
 
 
 STEPS = [
-    ("outputs", {"offset_min": -2, "offset_max": 2.0, "fallback_offset": -1, "daily_write_budget": 12},
+    ("outputs", {"offset_min": -2, "offset_max": 2.0, "fallback_offset": -1, "limits": {"daily_write_budget": 12}},
      {"offset_min": -2, "offset_max": 2, "fallback_offset": -1, "daily_write_budget": 12}),
     ("comfort_advanced", {"band_below": 0.5, "morning_ramp_h": 1.5, "workday_entity": "binary_sensor.workday"},
      {"band_below": 0.5, "morning_ramp_h": 1.5, "workday_entity": "binary_sensor.workday"}),
@@ -152,7 +158,9 @@ async def test_indoor_sensor_offsets_weights_and_stale(
 
 async def test_validation_errors(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     result = await open_step(hass, entry, "outputs")
-    result = await configure(hass, result["flow_id"], {"offset_min": 2, "offset_max": -2}, "options")
+    result = await configure(
+        hass, result["flow_id"], {"offset_min": 2, "offset_max": -2, "limits": {}}, "options"
+    )
     assert result["errors"] == {"base": "offset_range"}
     result = await open_step(hass, entry, "power_tariff")
     tariff = {"tariff_enabled": True, "day": {}, "night": {}}
@@ -161,8 +169,29 @@ async def test_validation_errors(hass: HomeAssistant, entry: MockConfigEntry) ->
     result = await configure(hass, result["flow_id"], {**tariff, "meter_entity": "sensor.meter"}, "options")
     assert result["errors"] == {"base": "rate_required"}
     result = await open_step(hass, entry, "hot_water")
-    result = await configure(hass, result["flow_id"], {"hw_enabled": True}, "options")
+    result = await configure(hass, result["flow_id"], {"hw_enabled": True, "tank": {}}, "options")
     assert result["errors"] == {"hw_output_entity": "hw_output_required"}
+
+
+async def test_folded_fields_keep_their_option_keys(
+    hass: HomeAssistant, entry: MockConfigEntry, setup_calls: AsyncMock
+) -> None:
+    """v0.4.7: write limits, tank details and floor output limits sit in collapsed sections; the options stay
+    flat under their v0.4.6 keys, prefilled from and saved back to them."""
+    stored = {**OPTIONS, "daily_write_budget": 30, "hw_tank_l": 300, "lower_max_writes_day": 6}
+    hass.config_entries.async_update_entry(entry, options=stored)
+    await hass.async_block_till_done()
+    setup_calls.reset_mock()
+    result = await open_step(hass, entry, "outputs")
+    assert suggested_section(result, "limits")["daily_write_budget"] == 30
+    await save(hass, result, {"offset_min": -3, "offset_max": 3, "fallback_offset": 0,
+                              "limits": {"daily_write_budget": 30, "up_per_write": 2}})  # fmt: skip
+    assert "limits" not in entry.options and entry.options["up_per_write"] == 2
+    assert entry.options["daily_write_budget"] == 30 and setup_calls.call_count == 1
+    result = await open_step(hass, entry, "hot_water")
+    assert suggested_section(result, "tank")["hw_tank_l"] == 300
+    result = await open_step(hass, entry, "lower_zone")
+    assert suggested_section(result, "output_limits")["lower_max_writes_day"] == 6
 
 
 async def test_power_tariff_sections(
@@ -183,8 +212,8 @@ async def test_power_tariff_sections(
 async def test_hot_water_select_options(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     hass.states.async_set("select.hw_mode", "Normal", {"options": ["Normal", "Engångshöjning", "3 timmar"]})
     result = await open_step(hass, entry, "hot_water")
-    result = await configure(hass, result["flow_id"], {"hw_enabled": True, "hw_output_entity": "select.hw_mode"},
-                             "options")  # fmt: skip
+    result = await configure(hass, result["flow_id"], {"hw_enabled": True, "hw_output_entity": "select.hw_mode",
+                                                       "tank": {}}, "options")  # fmt: skip
     assert result["step_id"] == "hw_boost_option"
     options = result["data_schema"].schema
     boost = next(v for k, v in options.items() if str(k) == "hw_boost_option")
@@ -254,6 +283,6 @@ async def test_first_spot_source_asks_for_price_model(
 async def test_hot_water_temperature_order(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     result = await open_step(hass, entry, "hot_water")
     result = await configure(
-        hass, result["flow_id"], {"hw_normal_start_c": 50, "hw_normal_stop_c": 45}, "options"
+        hass, result["flow_id"], {"tank": {"hw_normal_start_c": 50, "hw_normal_stop_c": 45}}, "options"
     )
     assert result["errors"] == {"base": "hw_temperature_order"}

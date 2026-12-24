@@ -265,13 +265,15 @@ async def test_options_lower_zone_steps(
         result = await hass.config_entries.options.async_init(e.entry_id)
         result = await configure(hass, result["flow_id"], {"next_step_id": "lower_zone"}, "options")
         assert result["step_id"] == "lower_zone"
-        bad = await configure(hass, result["flow_id"], {CONF_LOWER_SETPOINT_ENTITIES: [INUM]}, "options")
+        bad = await configure(hass, result["flow_id"], {CONF_LOWER_SETPOINT_ENTITIES: [INUM], "output_limits": {}},
+                              "options")  # fmt: skip
         assert bad["errors"] == {CONF_LOWER_ENTITIES: "lower_sensor_required"}
-        bad = await configure(hass, bad["flow_id"], {CONF_LOWER_ENTITIES: [LOWER], "lower_sp_min": 21.0,
-                                                     "lower_sp_max": 21.0}, "options")  # fmt: skip
+        bad = await configure(hass, bad["flow_id"], {CONF_LOWER_ENTITIES: [LOWER], "output_limits": {
+            "lower_sp_min": 21.0, "lower_sp_max": 21.0}}, "options")  # fmt: skip
         assert bad["errors"] == {"base": "lower_sp_range"}
         result = await configure(hass, bad["flow_id"], {CONF_LOWER_ENTITIES: [LOWER], CONF_LOWER_SETPOINT_ENTITIES:
-                                                        [INUM, CLIMATE], "lower_open_share_pct": 12.5}, "options")  # fmt: skip
+                                                        [INUM, CLIMATE], "lower_open_share_pct": 12.5,
+                                                        "output_limits": {}}, "options")  # fmt: skip
         assert result["step_id"] == "lower_sensors"
         assert LOWER in result["description_placeholders"]["sensors"]
         result = await configure(

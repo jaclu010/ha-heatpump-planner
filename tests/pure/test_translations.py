@@ -43,6 +43,8 @@ def _module_constant(name: str, module: str) -> Any:
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == name for t in node.targets):
             return ast.literal_eval(node.value)
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", None) == name and node.value:
+            return ast.literal_eval(node.value)
     raise KeyError(name)
 
 
@@ -85,6 +87,11 @@ def test_selectors_and_services(tr: dict[str, Any]) -> None:
         assert set(tr["services"][name]["fields"]) == set(spec.get("fields") or {}), name
 
 
+V046_STEPS = ("outputs", "sensors", "indoor_sensors", "heat_pump", "price", "price_model", "price_fallback",
+              "weather", "comfort_advanced", "power_tariff", "hot_water", "lower_zone", "heater", "learning", "safety",
+              "advanced")  # fmt: skip
+
+
 def test_config_steps_have_titles_and_menus() -> None:
     for scope in ("config", "options"):
         for step_id, step in EN[scope]["step"].items():
@@ -93,4 +100,16 @@ def test_config_steps_have_titles_and_menus() -> None:
                 assert section["name"] and section["data"]
     assert set(EN["config"]["step"]["price_source"]["menu_options"]) == {
         "price_nordpool", "price_ha_nordpool", "price_entity"}  # fmt: skip
-    assert len(EN["options"]["step"]["init"]["menu_options"]) == 16  # v0.4: lower_zone, v0.4.2: heater
+    # v0.4.7: the options menu in groups; every step keeps its id and is reachable from one group
+    menu = _module_constant("OPTIONS_MENU", "options_overview.py")
+    groups = _module_constant("OPTIONS_GROUPS", "options_overview.py")
+    steps = EN["options"]["step"]
+    assert list(steps["init"]["menu_options"]) == list(menu)
+    for group, members in groups.items():
+        assert group in menu and list(steps[group]["menu_options"]) == [*members, "init"], group
+    reachable = [s for s in menu if s not in groups and s != "overview"] + [
+        s for m in groups.values() for s in m
+    ]
+    assert sorted(reachable) == sorted(V046_STEPS)  # the steps of v0.4.6, each once, ids unchanged
+    assert set(steps["overview"]["menu_options"]) == {
+        *_module_constant("FIX_STEPS", "options_overview.py"), "init"}  # fmt: skip

@@ -46,13 +46,11 @@ from .core import serialize
 from .core.identify import default_priors
 from .core.timegrid import zone
 from .core.types import Mode
+from .options_overview import OPTIONS_GROUPS, OPTIONS_MENU, async_step_labels, facts, overview
 from .storage import PlannerStore
 
 PRICE_STEPS = ("price_nordpool", "price_ha_nordpool", "price_entity")
 WEATHER_STEPS = ("weather_open_meteo", "weather_entity")
-OPTIONS_MENU = ("outputs", "sensors", "indoor_sensors", "heat_pump", "price", "price_model", "price_fallback", "weather",
-                "comfort_advanced", "power_tariff", "hot_water", "lower_zone", "heater", "learning", "safety",
-                "advanced")  # fmt: skip
 
 
 class _SourceSteps:
@@ -421,9 +419,40 @@ class HeatpumpPlannerOptionsFlow(_SourceSteps, OptionsFlowWithReload):
         return self.async_create_entry(data=self._options)
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Option groups."""
+        """v0.4.7: the overview, then the option groups; a one-line status on top."""
         self._options = dict(self.config_entry.options)
-        return self.async_show_menu(step_id="init", menu_options=list(OPTIONS_MENU))
+        _, summary, _ = await self._overview()
+        return self.async_show_menu(step_id="init", menu_options=list(OPTIONS_MENU),
+                                    description_placeholders={"summary": summary})  # fmt: skip
+
+    async def _overview(self) -> tuple[str, str, list[str]]:
+        paths = await async_step_labels(self.hass)
+        return overview(self.hass.config.language, facts(self.config_entry, self._options), paths)
+
+    async def async_step_overview(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """v0.4.7: what is live, what is shadow and what is missing; the menu leads to the steps that fix it."""
+        text, _, steps = await self._overview()
+        return self.async_show_menu(step_id="overview", menu_options=[*steps, "init"],
+                                    description_placeholders={"overview": text})  # fmt: skip
+
+    def _group(self, step_id: str) -> ConfigFlowResult:
+        return self.async_show_menu(step_id=step_id, menu_options=[*OPTIONS_GROUPS[step_id], "init"])
+
+    async def async_step_group_comfort(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Comfort band, morning and night details; the indoor sensors' offsets and weights."""
+        return self._group("group_comfort")
+
+    async def async_step_group_price(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Price source, composition, fallback and the power tariff."""
+        return self._group("group_price")
+
+    async def async_step_group_pump(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The offset output and its limits, the temperatures, the heat-pump signals and the weather."""
+        return self._group("group_pump")
+
+    async def async_step_group_advanced(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Learning, the safety lease and the planner's internals."""
+        return self._group("group_advanced")
 
     async def _simple(self, step_id: str, schema: vol.Schema, user_input: dict[str, Any] | None,
                       check: Callable[[dict[str, Any]], Any] = lambda o: None,

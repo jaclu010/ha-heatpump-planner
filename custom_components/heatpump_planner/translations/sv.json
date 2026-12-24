@@ -370,6 +370,72 @@
   },
   "options": {
     "step": {
+      "init": {
+        "title": "Inställningar för värmepumpsplaneraren",
+        "description": "**Status:** {summary}.\n\nVardagsinställningar (komfortmål, flexibilitet, nattkonfiguration, tyst natt) finns som entiteter på enheten, under Konfiguration.",
+        "menu_options": {
+          "overview": "Översikt: vad som är live, vad som saknas",
+          "group_comfort": "Komfort",
+          "group_price": "Pris och avgifter",
+          "group_pump": "Värmepump, givare och utgångar",
+          "heater": "Elpatron",
+          "lower_zone": "Golvvärme / undre zon",
+          "hot_water": "Varmvatten",
+          "group_advanced": "Avancerat"
+        }
+      },
+      "overview": {
+        "title": "Översikt",
+        "description": "Vad planeraren gör nu och vad inställningen saknar. Valen nedan öppnar sidan som åtgärdar varje sak.\n\n{overview}",
+        "menu_options": {
+          "sensors": "Åtgärda: temperaturer (inne, ute, framledning)",
+          "heat_pump": "Åtgärda: värmepumpens signaler",
+          "power_tariff": "Åtgärda: effektavgift",
+          "lower_zone": "Åtgärda: golvvärme / undre zon",
+          "init": "Tillbaka till huvudmenyn"
+        }
+      },
+      "group_comfort": {
+        "title": "Komfort",
+        "description": "Bandet runt målet, morgonrampen, tidig natt och sommarvila, och hur inomhusgivarna vägs ihop. Själva målet, flexibiliteten och nattinställningarna är entiteter på enheten.",
+        "menu_options": {
+          "comfort_advanced": "Komfortband, morgon och natt",
+          "indoor_sensors": "Inomhusgivare: justering och vikt",
+          "init": "Tillbaka till huvudmenyn"
+        }
+      },
+      "group_price": {
+        "title": "Pris och avgifter",
+        "description": "Var priserna kommer ifrån, vad du betalar per kWh utöver spotpriset, en andra källa för timmar den första saknar, och effektavgiften.",
+        "menu_options": {
+          "price": "Priskälla",
+          "price_model": "Prisberäkning",
+          "price_fallback": "Reservpriser",
+          "power_tariff": "Effektavgift",
+          "init": "Tillbaka till huvudmenyn"
+        }
+      },
+      "group_pump": {
+        "title": "Värmepump, givare och utgångar",
+        "description": "Hur långt och hur ofta planeraren får flytta förskjutningen, temperaturerna den läser, de valfria värmepumpssignaler modellen lär sig av, och väderprognosen.",
+        "menu_options": {
+          "outputs": "Utgång och skrivgränser",
+          "sensors": "Temperaturer",
+          "heat_pump": "Värmepumpens signaler",
+          "weather": "Väderkälla",
+          "init": "Tillbaka till huvudmenyn"
+        }
+      },
+      "group_advanced": {
+        "title": "Avancerat",
+        "description": "Inlärning (träningsstart, nattlig anpassning), säkerhetslånet och planerarens inre inställningar. Standardvärdena passar de flesta hus.",
+        "menu_options": {
+          "learning": "Inlärning",
+          "safety": "Säkerhet",
+          "advanced": "Planerarens inre",
+          "init": "Tillbaka till huvudmenyn"
+        }
+      },
       "price_nordpool": {
         "title": "Nord Pool",
         "description": "Spotpriser för nästa dygn direkt från Nord Pool. Moms, avgifter och skatt läggs till i ett senare steg.",
@@ -694,25 +760,35 @@
           "offset_max": "Högsta förskjutning",
           "fallback_offset": "Reservförskjutning",
           "release_on_leave_live": "Skriv reservvärdet när live lämnas",
-          "restore_on_stop": "Försök med reservvärdet när Home Assistant stoppas",
-          "min_write_interval_min": "Minsta tid mellan skrivningar",
-          "up_per_write": "Max steg upp per skrivning",
-          "down_per_write": "Max steg ned per skrivning",
-          "daily_write_budget": "Skrivningar per dygn",
-          "external_hold_min": "Paus efter en ändring utifrån",
-          "user_hold_min": "Paus efter en manuell ändring",
-          "max_supply_c": "Max framledningstemperatur"
+          "restore_on_stop": "Försök med reservvärdet när Home Assistant stoppas"
         },
         "data_description": {
           "offset_min": "Begränsas till entitetens intervall.",
           "fallback_offset": "Skrivs när planeraren släpper (lämnar live, tas bort, hänger sig).",
-          "restore_on_stop": "Bara ett försök; använd hjärtslagslånet för verkligt skydd.",
-          "user_hold_min": "När någon ändrar förskjutningen i Home Assistant.",
-          "max_supply_c": "40 °C är en vanlig gräns för golvvärme."
+          "restore_on_stop": "Bara ett försök; använd hjärtslagslånet för verkligt skydd."
+        },
+        "sections": {
+          "limits": {
+            "name": "Skrivgränser",
+            "description": "Hur ofta och hur långt varje skrivning får flytta förskjutningen, pauserna efter någon annans ändring, och taket för framledningen.",
+            "data": {
+              "min_write_interval_min": "Minsta tid mellan skrivningar",
+              "up_per_write": "Max steg upp per skrivning",
+              "down_per_write": "Max steg ned per skrivning",
+              "daily_write_budget": "Skrivningar per dygn",
+              "external_hold_min": "Paus efter en ändring utifrån",
+              "user_hold_min": "Paus efter en manuell ändring",
+              "max_supply_c": "Max framledningstemperatur"
+            },
+            "data_description": {
+              "user_hold_min": "När någon ändrar förskjutningen i Home Assistant.",
+              "max_supply_c": "40 °C är en vanlig gräns för golvvärme."
+            }
+          }
         }
       },
       "comfort_advanced": {
-        "title": "Komfort, avancerat",
+        "title": "Komfortband, morgon och natt",
         "data": {
           "band_below": "Komfortband under målet",
           "band_above": "Komfortband över målet",
@@ -819,22 +895,32 @@
           "hw_min_gap_h": "Timmar mellan höjningar",
           "hw_min_spread_pct": "Minsta prisskillnad",
           "hw_respect_quiet": "Inga höjningar under tyst natt",
-          "hw_avoid_tariff_day": "Undvik dagfönstret för effektavgift",
-          "hw_kwh": "Energi per höjning",
-          "hw_tank_l": "Tankvolym",
-          "hw_normal_start_c": "Normal starttemperatur",
-          "hw_normal_stop_c": "Normal stopptemperatur",
-          "hw_lux_stop_c": "Stopptemperatur vid höjning",
-          "hw_big_draw_c": "Stort uttag under"
+          "hw_avoid_tariff_day": "Undvik dagfönstret för effektavgift"
         },
         "data_description": {
           "hw_enabled": "Gör extra varmvatten när det är billigt.",
           "hw_output_entity": "En select (t.ex. engångshöjning) eller en brytare.",
           "hw_start_below_c": "Varmvattentemperatur.",
-          "hw_min_spread_pct": "Minsta nettovinst, i procent av referenspriset per kWh av höjningen.",
-          "hw_kwh": "Används bara tills förbrukningsmönstret är inlärt.",
-          "hw_lux_stop_c": "Temperaturen en engångshöjning värmer till (t.ex. Lux).",
-          "hw_big_draw_c": "Ett stort uttag (bad, flera duschar) när tankgivaren faller under detta."
+          "hw_min_spread_pct": "Minsta nettovinst, i procent av referenspriset per kWh av höjningen."
+        },
+        "sections": {
+          "tank": {
+            "name": "Tanken och pumpens varmvatteninställningar",
+            "description": "Tankens storlek och start- och stopptemperaturerna som är inställda i pumpen; standardvärdena passar en vanlig tank.",
+            "data": {
+              "hw_kwh": "Energi per höjning",
+              "hw_tank_l": "Tankvolym",
+              "hw_normal_start_c": "Normal starttemperatur",
+              "hw_normal_stop_c": "Normal stopptemperatur",
+              "hw_lux_stop_c": "Stopptemperatur vid höjning",
+              "hw_big_draw_c": "Stort uttag under"
+            },
+            "data_description": {
+              "hw_kwh": "Används bara tills förbrukningsmönstret är inlärt.",
+              "hw_lux_stop_c": "Temperaturen en engångshöjning värmer till (t.ex. Lux).",
+              "hw_big_draw_c": "Ett stort uttag (bad, flera duschar) när tankgivaren faller under detta."
+            }
+          }
         }
       },
       "hw_boost_option": {
@@ -878,7 +964,7 @@
         }
       },
       "advanced": {
-        "title": "Avancerat",
+        "title": "Planerarens inre",
         "data": {
           "horizon_h": "Planeringshorisont",
           "fine_zone_h": "Korta block de första",
@@ -912,28 +998,6 @@
           }
         }
       },
-      "init": {
-        "title": "Inställningar för värmepumpsplaneraren",
-        "description": "Vardagsinställningar (komfortmål, flexibilitet, nattkonfiguration, tyst natt) finns som entiteter på enheten.",
-        "menu_options": {
-          "outputs": "Utgång och skrivgränser",
-          "sensors": "Temperaturer",
-          "indoor_sensors": "Inomhusgivare: justering och vikt",
-          "heat_pump": "Värmepumpens signaler",
-          "price": "Priskälla",
-          "price_model": "Prisberäkning",
-          "price_fallback": "Reservpriser",
-          "weather": "Väderkälla",
-          "comfort_advanced": "Komfort, avancerat",
-          "power_tariff": "Effektavgift",
-          "hot_water": "Varmvatten",
-          "learning": "Inlärning",
-          "safety": "Säkerhet",
-          "advanced": "Avancerat",
-          "lower_zone": "Golvvärme / undre zon",
-          "heater": "Elpatron"
-        }
-      },
       "price": {
         "title": "Priskälla",
         "description": "Varifrån ska elpriserna hämtas?",
@@ -960,11 +1024,6 @@
           "loop_entities": "Slingornas status",
           "lower_open_share_pct": "Alltid öppna slingor",
           "lower_setpoint_entities": "Börvärdesutgångar",
-          "lower_sp_min": "Lägsta börvärde",
-          "lower_sp_max": "Högsta börvärde",
-          "lower_sp_step": "Börvärdessteg",
-          "lower_min_interval_min": "Minsta tid mellan börvärdesändringar",
-          "lower_max_writes_day": "Börvärdesändringar per dygn",
           "lower_fallback_sp": "Reservbörvärde",
           "lower_band_below": "Komfortband under målet",
           "lower_band_above": "Komfortband över målet"
@@ -975,14 +1034,29 @@
           "loop_entities": "Valfritt. Per slinga värmestatus (på/av) eller regulatorns PI-utsignal i %. Utan dem modellerar planeraren termostaterna.",
           "lower_open_share_pct": "Andel slingor utan termostat (alltid öppna), t.ex. 12,5 % för 1 av 8 slingor.",
           "lower_setpoint_entities": "number-, input_number- eller climate-entiteter; samma börvärde skrivs till alla (climate via set_temperature). Börja med en platshållare (input_number) medan du granskar planen.",
-          "lower_sp_min": "Planeraren skriver aldrig lägre än så, och aldrig under komfortmålet nere minus 1,5 °C.",
-          "lower_sp_max": "Planeraren skriver aldrig högre än så.",
-          "lower_sp_step": "Börvärden avrundas till detta steg.",
-          "lower_min_interval_min": "Golvvärme reagerar på timmar; detta håller skrivningarna sällsynta.",
-          "lower_max_writes_day": "Högst så många börvärdesskrivningar per 24 timmar.",
           "lower_fallback_sp": "Skrivs när golvvärmestyrningen lämnar live och när Home Assistant stängs av (inte vid omstart), om börvärdet fortfarande är planerarens. Tomt = komfortmålet nere.",
           "lower_band_below": "Hur långt under komfortmålet nere zonen får gå innan det kostar komfort.",
           "lower_band_above": "Hur långt över komfortmålet nere zonen får gå medan plattan laddas."
+        },
+        "sections": {
+          "output_limits": {
+            "name": "Börvärdesintervall och skrivgränser",
+            "description": "Intervallet börvärdena får ha, deras steg och hur ofta de får skrivas.",
+            "data": {
+              "lower_sp_min": "Lägsta börvärde",
+              "lower_sp_max": "Högsta börvärde",
+              "lower_sp_step": "Börvärdessteg",
+              "lower_min_interval_min": "Minsta tid mellan börvärdesändringar",
+              "lower_max_writes_day": "Börvärdesändringar per dygn"
+            },
+            "data_description": {
+              "lower_sp_min": "Planeraren skriver aldrig lägre än så, och aldrig under komfortmålet nere minus 1,5 °C.",
+              "lower_sp_max": "Planeraren skriver aldrig högre än så.",
+              "lower_sp_step": "Börvärden avrundas till detta steg.",
+              "lower_min_interval_min": "Golvvärme reagerar på timmar; detta håller skrivningarna sällsynta.",
+              "lower_max_writes_day": "Högst så många börvärdesskrivningar per 24 timmar."
+            }
+          }
         }
       },
       "lower_sensors": {

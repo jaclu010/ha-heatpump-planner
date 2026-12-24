@@ -860,13 +860,15 @@ def outputs_schema() -> vol.Schema:
         _opt(CONF_FALLBACK_OFFSET): offset,
         _opt(CONF_RELEASE_ON_LEAVE_LIVE): BooleanSelector(),
         _opt(CONF_RESTORE_ON_STOP): BooleanSelector(),
-        _opt(CONF_MIN_WRITE_INTERVAL_MIN): _number(*d.MIN_WRITE_INTERVAL_RANGE_MIN, 5, "min"),
-        _opt(CONF_UP_PER_WRITE): _number(1, 5, 1),
-        _opt(CONF_DOWN_PER_WRITE): _number(1, 5, 1),
-        _opt(CONF_DAILY_WRITE_BUDGET): _number(1, 200, 1),
-        _opt(CONF_EXTERNAL_HOLD_MIN): minutes,
-        _opt(CONF_USER_HOLD_MIN): minutes,
-        _opt(CONF_MAX_SUPPLY_C): _number(25, 75, 1, "°C"),
+        vol.Required("limits"): _collapsed({  # v0.4.7: how often and how far per write, folded
+            _opt(CONF_MIN_WRITE_INTERVAL_MIN): _number(*d.MIN_WRITE_INTERVAL_RANGE_MIN, 5, "min"),
+            _opt(CONF_UP_PER_WRITE): _number(1, 5, 1),
+            _opt(CONF_DOWN_PER_WRITE): _number(1, 5, 1),
+            _opt(CONF_DAILY_WRITE_BUDGET): _number(1, 200, 1),
+            _opt(CONF_EXTERNAL_HOLD_MIN): minutes,
+            _opt(CONF_USER_HOLD_MIN): minutes,
+            _opt(CONF_MAX_SUPPLY_C): _number(25, 75, 1, "°C"),
+        }),
     })  # fmt: skip
 
 
@@ -951,12 +953,14 @@ def hot_water_schema() -> vol.Schema:
         _opt(CONF_HW_MIN_SPREAD_PCT): _number(0, 200, 5, "%"),
         _opt(CONF_HW_RESPECT_QUIET): BooleanSelector(),
         _opt(CONF_HW_AVOID_TARIFF_DAY): BooleanSelector(),
-        _opt(CONF_HW_KWH): _number(0.1, 10, 0.1, "kWh"),
-        _opt(CONF_HW_TANK_L): _number(50, 1000, 10, "L"),
-        _opt(CONF_HW_NORMAL_START_C): _number(20, 70, 1, "°C"),
-        _opt(CONF_HW_NORMAL_STOP_C): _number(20, 75, 1, "°C"),
-        _opt(CONF_HW_LUX_STOP_C): _number(20, 80, 1, "°C"),
-        _opt(CONF_HW_BIG_DRAW_C): _number(5, 45, 1, "°C"),
+        vol.Required("tank"): _collapsed({  # v0.4.7: the tank and the pump's own hot-water settings, folded
+            _opt(CONF_HW_KWH): _number(0.1, 10, 0.1, "kWh"),
+            _opt(CONF_HW_TANK_L): _number(50, 1000, 10, "L"),
+            _opt(CONF_HW_NORMAL_START_C): _number(20, 70, 1, "°C"),
+            _opt(CONF_HW_NORMAL_STOP_C): _number(20, 75, 1, "°C"),
+            _opt(CONF_HW_LUX_STOP_C): _number(20, 80, 1, "°C"),
+            _opt(CONF_HW_BIG_DRAW_C): _number(5, 45, 1, "°C"),
+        }),
     })  # fmt: skip
 
 
@@ -968,11 +972,13 @@ def lower_zone_schema() -> vol.Schema:
         vol.Optional(CONF_LOOP_ENTITIES): _entity(["binary_sensor", "sensor", "switch"], multiple=True),
         _opt(CONF_LOWER_OPEN_SHARE_PCT): _number(0, 100, 1, "%"),
         vol.Optional(CONF_LOWER_SETPOINT_ENTITIES): _entity(["number", "input_number", "climate"], multiple=True),
-        _opt(CONF_LOWER_SP_MIN): _number(10, 30, 0.5, "°C"),
-        _opt(CONF_LOWER_SP_MAX): _number(10, 30, 0.5, "°C"),
-        _opt(CONF_LOWER_SP_STEP): _number(0.1, 1.0, 0.1, "°C"),
-        _opt(CONF_LOWER_MIN_INTERVAL_MIN): _number(15, 720, 5, "min"),
-        _opt(CONF_LOWER_MAX_WRITES_DAY): _number(1, 48, 1),
+        vol.Required("output_limits"): _collapsed({  # v0.4.7: the setpoint range and write limits, folded
+            _opt(CONF_LOWER_SP_MIN): _number(10, 30, 0.5, "°C"),
+            _opt(CONF_LOWER_SP_MAX): _number(10, 30, 0.5, "°C"),
+            _opt(CONF_LOWER_SP_STEP): _number(0.1, 1.0, 0.1, "°C"),
+            _opt(CONF_LOWER_MIN_INTERVAL_MIN): _number(15, 720, 5, "min"),
+            _opt(CONF_LOWER_MAX_WRITES_DAY): _number(1, 48, 1),
+        }),
         vol.Optional(CONF_LOWER_FALLBACK_SP): _number(10, 30, 0.5, "°C"),
         _opt(CONF_LOWER_BAND_BELOW): _number(0.1, 3.0, 0.1, "°C"),
         _opt(CONF_LOWER_BAND_ABOVE): _number(0.1, 3.0, 0.1, "°C"),

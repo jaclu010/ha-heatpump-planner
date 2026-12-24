@@ -370,6 +370,72 @@
   },
   "options": {
     "step": {
+      "init": {
+        "title": "Heat pump planner options",
+        "description": "**Status:** {summary}.\n\nDay-to-day settings (comfort target, flexibility, night settings, quiet night) are entities on the device, under Configuration.",
+        "menu_options": {
+          "overview": "Overview: what is live, what is missing",
+          "group_comfort": "Comfort",
+          "group_price": "Price and tariff",
+          "group_pump": "Heat pump, sensors and outputs",
+          "heater": "Electric heater",
+          "lower_zone": "Floor heating / lower zone",
+          "hot_water": "Hot water",
+          "group_advanced": "Advanced"
+        }
+      },
+      "overview": {
+        "title": "Overview",
+        "description": "What the planner does now and what its setup lacks. The items below open the page that fixes each.\n\n{overview}",
+        "menu_options": {
+          "sensors": "Fix: temperatures (indoor, outdoor, supply)",
+          "heat_pump": "Fix: heat pump signals",
+          "power_tariff": "Fix: power tariff",
+          "lower_zone": "Fix: floor heating / lower zone",
+          "init": "Back to the main menu"
+        }
+      },
+      "group_comfort": {
+        "title": "Comfort",
+        "description": "The band around the target, the morning ramp, early nights and the summer idle, and how the indoor sensors are combined. The target, flexibility and night settings themselves are entities on the device.",
+        "menu_options": {
+          "comfort_advanced": "Comfort band, morning and night",
+          "indoor_sensors": "Indoor sensors: offset and weight",
+          "init": "Back to the main menu"
+        }
+      },
+      "group_price": {
+        "title": "Price and tariff",
+        "description": "Where prices come from, what you pay per kWh on top of the spot price, a second source for hours the first lacks, and the power (peak) tariff.",
+        "menu_options": {
+          "price": "Price source",
+          "price_model": "Price composition",
+          "price_fallback": "Fallback prices",
+          "power_tariff": "Power tariff",
+          "init": "Back to the main menu"
+        }
+      },
+      "group_pump": {
+        "title": "Heat pump, sensors and outputs",
+        "description": "How far and how often the planner may move the offset, the temperatures it reads, the optional heat-pump signals the model learns from, and the weather forecast.",
+        "menu_options": {
+          "outputs": "Output and write limits",
+          "sensors": "Temperatures",
+          "heat_pump": "Heat pump signals",
+          "weather": "Weather source",
+          "init": "Back to the main menu"
+        }
+      },
+      "group_advanced": {
+        "title": "Advanced",
+        "description": "Learning (training start, nightly fit), the safety lease and the planner's internals. The defaults suit most houses.",
+        "menu_options": {
+          "learning": "Learning",
+          "safety": "Safety",
+          "advanced": "Planner internals",
+          "init": "Back to the main menu"
+        }
+      },
       "price_nordpool": {
         "title": "Nord Pool",
         "description": "Day-ahead spot prices straight from Nord Pool. VAT, fees and tax are added in a later step.",
@@ -694,25 +760,35 @@
           "offset_max": "Highest offset",
           "fallback_offset": "Fallback offset",
           "release_on_leave_live": "Write fallback when leaving live",
-          "restore_on_stop": "Try fallback when Home Assistant stops",
-          "min_write_interval_min": "Minimum time between writes",
-          "up_per_write": "Max steps up per write",
-          "down_per_write": "Max steps down per write",
-          "daily_write_budget": "Writes per day",
-          "external_hold_min": "Pause after an outside change",
-          "user_hold_min": "Pause after a manual change",
-          "max_supply_c": "Max supply temperature"
+          "restore_on_stop": "Try fallback when Home Assistant stops"
         },
         "data_description": {
           "offset_min": "Clamped to the entity's range.",
           "fallback_offset": "Written when the planner lets go (leaving live, removal, stall).",
-          "restore_on_stop": "Best effort only; use the heartbeat lease for real protection.",
-          "user_hold_min": "When someone changes the offset in Home Assistant.",
-          "max_supply_c": "40 °C is a common limit for floor heating."
+          "restore_on_stop": "Best effort only; use the heartbeat lease for real protection."
+        },
+        "sections": {
+          "limits": {
+            "name": "Write limits",
+            "description": "How often and how far each write may move the offset, the holds after someone else's change, and the supply ceiling.",
+            "data": {
+              "min_write_interval_min": "Minimum time between writes",
+              "up_per_write": "Max steps up per write",
+              "down_per_write": "Max steps down per write",
+              "daily_write_budget": "Writes per day",
+              "external_hold_min": "Pause after an outside change",
+              "user_hold_min": "Pause after a manual change",
+              "max_supply_c": "Max supply temperature"
+            },
+            "data_description": {
+              "user_hold_min": "When someone changes the offset in Home Assistant.",
+              "max_supply_c": "40 °C is a common limit for floor heating."
+            }
+          }
         }
       },
       "comfort_advanced": {
-        "title": "Comfort, advanced",
+        "title": "Comfort band, morning and night",
         "data": {
           "band_below": "Comfort band below target",
           "band_above": "Comfort band above target",
@@ -819,22 +895,32 @@
           "hw_min_gap_h": "Hours between boosts",
           "hw_min_spread_pct": "Minimum price spread",
           "hw_respect_quiet": "No boosts during quiet night",
-          "hw_avoid_tariff_day": "Avoid the day tariff window",
-          "hw_kwh": "Energy per boost",
-          "hw_tank_l": "Tank volume",
-          "hw_normal_start_c": "Normal start temperature",
-          "hw_normal_stop_c": "Normal stop temperature",
-          "hw_lux_stop_c": "Boost stop temperature",
-          "hw_big_draw_c": "Big draw below"
+          "hw_avoid_tariff_day": "Avoid the day tariff window"
         },
         "data_description": {
           "hw_enabled": "Run extra hot water at cheap hours.",
           "hw_output_entity": "A select (e.g. one-time increase) or a switch.",
           "hw_start_below_c": "Hot-water temperature.",
-          "hw_min_spread_pct": "Minimum net gain, as a percentage of the reference price per kWh of the boost.",
-          "hw_kwh": "Used only until the draw pattern is learned.",
-          "hw_lux_stop_c": "The temperature a one-time boost heats to (e.g. Lux).",
-          "hw_big_draw_c": "A big draw (bath, several showers) when the tank sensor falls below this."
+          "hw_min_spread_pct": "Minimum net gain, as a percentage of the reference price per kWh of the boost."
+        },
+        "sections": {
+          "tank": {
+            "name": "Tank and the pump's hot-water settings",
+            "description": "The tank's size and the start and stop temperatures set in the pump; the defaults suit a typical tank.",
+            "data": {
+              "hw_kwh": "Energy per boost",
+              "hw_tank_l": "Tank volume",
+              "hw_normal_start_c": "Normal start temperature",
+              "hw_normal_stop_c": "Normal stop temperature",
+              "hw_lux_stop_c": "Boost stop temperature",
+              "hw_big_draw_c": "Big draw below"
+            },
+            "data_description": {
+              "hw_kwh": "Used only until the draw pattern is learned.",
+              "hw_lux_stop_c": "The temperature a one-time boost heats to (e.g. Lux).",
+              "hw_big_draw_c": "A big draw (bath, several showers) when the tank sensor falls below this."
+            }
+          }
         }
       },
       "hw_boost_option": {
@@ -878,7 +964,7 @@
         }
       },
       "advanced": {
-        "title": "Advanced",
+        "title": "Planner internals",
         "data": {
           "horizon_h": "Planning horizon",
           "fine_zone_h": "Fine blocks for the first",
@@ -912,28 +998,6 @@
           }
         }
       },
-      "init": {
-        "title": "Heat pump planner options",
-        "description": "Day-to-day settings (comfort target, flexibility, night settings, quiet night) are entities on the device.",
-        "menu_options": {
-          "outputs": "Output and write limits",
-          "sensors": "Temperatures",
-          "indoor_sensors": "Indoor sensors: offset and weight",
-          "heat_pump": "Heat pump signals",
-          "price": "Price source",
-          "price_model": "Price composition",
-          "price_fallback": "Fallback prices",
-          "weather": "Weather source",
-          "comfort_advanced": "Comfort, advanced",
-          "power_tariff": "Power tariff",
-          "hot_water": "Hot water",
-          "learning": "Learning",
-          "safety": "Safety",
-          "advanced": "Advanced",
-          "lower_zone": "Floor heating / lower zone",
-          "heater": "Electric heater"
-        }
-      },
       "price": {
         "title": "Price source",
         "description": "Where should electricity prices come from?",
@@ -960,11 +1024,6 @@
           "loop_entities": "Loop states",
           "lower_open_share_pct": "Always-open loops",
           "lower_setpoint_entities": "Setpoint outputs",
-          "lower_sp_min": "Lowest setpoint",
-          "lower_sp_max": "Highest setpoint",
-          "lower_sp_step": "Setpoint step",
-          "lower_min_interval_min": "Minimum time between setpoint changes",
-          "lower_max_writes_day": "Setpoint changes per day",
           "lower_fallback_sp": "Fallback setpoint",
           "lower_band_below": "Comfort band below the target",
           "lower_band_above": "Comfort band above the target"
@@ -975,14 +1034,29 @@
           "loop_entities": "Optional. Per loop the heat status (on/off) or the controller's PI output in %. Without them the planner models the thermostats.",
           "lower_open_share_pct": "Share of the loops without a thermostat (always open), e.g. 12.5 % for 1 of 8 loops.",
           "lower_setpoint_entities": "number, input_number or climate entities; the same setpoint is written to all of them (climate via set_temperature). Start with a placeholder input_number while you check the plan.",
-          "lower_sp_min": "The planner never writes below this, nor below the lower comfort target minus 1.5 °C.",
-          "lower_sp_max": "The planner never writes above this.",
-          "lower_sp_step": "Setpoints are rounded to this step.",
-          "lower_min_interval_min": "A floor heating reacts over hours; this keeps the writes rare.",
-          "lower_max_writes_day": "At most this many setpoint writes in 24 hours.",
           "lower_fallback_sp": "Written when the floor-heating control leaves live and when Home Assistant stops (not on a restart), if the setpoint still holds the planner's value. Empty = the lower comfort target.",
           "lower_band_below": "How far below the lower comfort target the zone may go before it costs comfort.",
           "lower_band_above": "How far above the lower comfort target the zone may go while the slab is charged."
+        },
+        "sections": {
+          "output_limits": {
+            "name": "Setpoint range and write limits",
+            "description": "The range the setpoints may take, their step, and how often they may be written.",
+            "data": {
+              "lower_sp_min": "Lowest setpoint",
+              "lower_sp_max": "Highest setpoint",
+              "lower_sp_step": "Setpoint step",
+              "lower_min_interval_min": "Minimum time between setpoint changes",
+              "lower_max_writes_day": "Setpoint changes per day"
+            },
+            "data_description": {
+              "lower_sp_min": "The planner never writes below this, nor below the lower comfort target minus 1.5 °C.",
+              "lower_sp_max": "The planner never writes above this.",
+              "lower_sp_step": "Setpoints are rounded to this step.",
+              "lower_min_interval_min": "A floor heating reacts over hours; this keeps the writes rare.",
+              "lower_max_writes_day": "At most this many setpoint writes in 24 hours."
+            }
+          }
         }
       },
       "lower_sensors": {

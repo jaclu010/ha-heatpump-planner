@@ -556,7 +556,7 @@ Useful extra NIBE registers to poll, if you can:
 Nothing inside Home Assistant can protect the house while Home Assistant is down. If it stops while the offset
 is negative, the house keeps heating less than the plain curve.
 
-The **lease** lets the pump gateway undo that. Enable it under **Configure → Safety**. In live mode the planner then
+The **lease** lets the pump gateway undo that. Enable it under **Configure → Advanced → Safety**. In live mode the planner then
 publishes a retained MQTT message every 15 minutes:
 
 ```json
@@ -651,13 +651,17 @@ completed planning round.
 
 ## Entities
 
-All entities belong to one device per planner. "(diag)" marks diagnostic entities.
+All entities belong to one device per planner. "(diag)" marks diagnostic entities. Since v0.4.7 the device page
+groups them: the controls below are configuration entities, the planner's own state (status, the heater's
+max-power reason, the external-override, input-problem and prices-tomorrow flags, the refit button, last write,
+heartbeat, model confidence) diagnostics. Entity ids are unchanged; entities with a category are left out of
+auto-generated dashboards, cards that name them keep working.
 
 **Sensors**
 
 | Entity | State | Notable attributes |
 |---|---|---|
-| Status | `off`, `shadow_mpc`, `shadow_rule`, `live_mpc`, `live_rule`, `hold`, `idle`, `override`, `lockout`, `stalled` | `tier`, `trust`, `authority`, `guard_reason`, `would_write`, `health`, `last_records`, `warnings`, `lower` (with a lower zone: health, identified, trust, joint, mode, reason), `forecast_error` (outdoor forecast `mae` / `bias` / `n` for `1h`, `6h`, `24h` over 7 days, `source`, `fetched_at`) |
+| Status (diag) | `off`, `shadow_mpc`, `shadow_rule`, `live_mpc`, `live_rule`, `hold`, `idle`, `override`, `lockout`, `stalled` | `tier`, `trust`, `authority`, `guard_reason`, `would_write`, `health`, `last_records`, `warnings`, `lower` (with a lower zone: health, identified, trust, joint, mode, reason), `forecast_error` (outdoor forecast `mae` / `bias` / `n` for `1h`, `6h`, `24h` over 7 days, `source`, `fetched_at`) |
 | Requested offset | the offset the planner wants now | `base_offset`, `neutral`, `observed_offset`, `next_change`, `plan` (per step also `t_out`, `ghi`, `wind`: the weather it was simulated with), `trajectory`, `settle`, `wobbles_24h`, `writes_avoided_24h` (v0.4.5) |
 | Reason | why (e.g. `preheat_cheap`, `coast_expensive`, `quiet_night`, `floor_protect`; `base_clamped_low` / `base_clamped_high` when the plain curve would need an offset outside your offset range, so the planner holds the limit; v0.4.2 `saturated` and `heater_cheap`, see [The electric heater](#the-electric-heater); v0.4.5 `settled`, see [How it works](#how-it-works)) | `explanation` (with the heater's planned kWh and cost when it matters) |
 | Indoor estimate | estimated indoor °C | `sigma`, `d`, `sensors` |
@@ -675,7 +679,7 @@ All entities belong to one device per planner. "(diag)" marks diagnostic entitie
 | Last write (diag), Heartbeat (diag) | times | `value`, `reason`, `writes_24h` |
 | Floor heating: desired setpoint (only with a lower zone) | the planned lower-zone setpoint now | `reason` (`charge_slab_cheap`, `coast_slab_expensive`, `low_shift`, `hold_low_target`, `low_floor_protect`, `low_adjacent`), `explanation`, `mode`, `effective_mode`, `guard_reason`, `would_write`, `current`, `target`, `last_write`, `hold_until`, `writes_24h`, `joint`, `identified`, `trust`, `heat_kwh_24h`, `plan` |
 | Heater: planned max power (only with the heater output) | the planned heater max power now, kW | `reason`, `mode`, `effective_mode`, `guard_reason`, `would_write`, `current`, `nominal`, `threshold`, `projected_kw` (the running interval's projection), `last_write`, `writes_24h`, `would_writes_24h`, `shadow_cap`, `guard_detail`, `peak_kw` / `peak_uncapped_kw` / `peak_avoided_kw` (forecast peak with / without the caps), `heater_kwh_planned_24h`, `heater_cost_planned_24h`, `heater_kwh_planned_cheap` / `_mid` / `_dear` (planned, not measured; the old names `heater_kwh_24h`, `heater_cost_24h`, `heater_kwh_cheap` / `_mid` / `_dear` are deprecated, removed in v0.4.5), `planned_now`, `plan`; with the policy also `group`, `allowance_kw`, `house_kw`, `day_peak_kw`, `uncapped`, `allowance_plan`, `live_allowance_kw`, `live_house_kw`, `thresholds_by_group`; with the fixed daytime cap (v0.4.6) `fixed_kw`, `fixed_inactive`, `explanation` |
-| Heater: max-power reason (only with the heater output) | `heater_cap_peak`, `heater_cap_release`, `heater_cap_emergency`, `heater_cap_reactive`, `heater_cap_fixed` | `guard_reason` |
+| Heater: max-power reason (diag, only with the heater output) | `heater_cap_peak`, `heater_cap_release`, `heater_cap_emergency`, `heater_cap_reactive`, `heater_cap_fixed` | `guard_reason` |
 | Estimated temperature downstairs (only with a lower zone) | lower-zone room °C | `sigma`, `slab`, `loop_opening`, `sensors`, `trajectory` |
 
 Large attributes (`plan`, `trajectory`, `prices`, `health`, `last_records`, `blocks`, `events`, `history`, `peaks`,
@@ -687,7 +691,7 @@ temperature per quarter hour. Both work with apexcharts-card, or use the `get_pl
 
 **Binary sensors:**
 - Night settings active (`ends`, `early`, `quiet`: the quiet night is on too);
-- External override (problem): another writer changed the offset (`events`);
+- External override (problem, diag): another writer changed the offset (`events`);
 - Input problem (problem, diag): lists inputs that are stale, missing or implausible. A heat-pump input is
   stale when its device has stopped reporting, or when a value that should move has not changed for hours on
   a device that still reports (a register no longer read): outdoor, hot-water and neighbouring-zone
@@ -695,9 +699,10 @@ temperature per quarter hour. Both work with apexcharts-card, or use the `get_pl
   compressor heats the house; a running heater after 12 h; compressor and pump power while running after 24 h.
   A value at rest may hold for weeks: the immersion heater or compressor at 0 kW, a fixed max frequency, the
   supply at its minimum. A short MQTT reload does not count;
-- Prices for tomorrow.
+- Prices for tomorrow (diag).
 
-**Controls.** These are stored by the planner; changing them replans within about a minute, without a reload.
+**Controls.** These are stored by the planner; changing them replans within about a minute, without a reload. All are
+configuration entities (v0.4.7; before, only those marked config).
 
 | Entity | Range |
 |---|---|
@@ -766,22 +771,30 @@ All actions take an optional `config_entry_id`, which is needed only when you ha
 
 ## Options
 
-**Configure** on the integration opens a menu:
+**Configure** on the integration opens a menu in groups (v0.4.7; every page and option kept its name in the stored
+options, so nothing needs migrating). Its top line says what the planner does now and how many items need a look.
+**Overview** spells that out: the planner's mode (live, shadow or off), the model's trust and authority, which
+parts are live, shadow, off or not set up (electric heater output, floor heating, hot-water pre-charge, power
+tariff, heartbeat lease), the optional inputs that are not set (measured supply temperature, compressor frequency,
+floor loop states: the planner works without them, each sharpens a nightly fit) and the inputs with problems. Each
+item names the page that fixes it, and the overview's own menu opens that page. Rarely changed fields are folded
+into collapsed sections (the write limits, the hot-water tank, the floor's setpoint range and write limits).
 
-| Menu | What it sets |
-|---|---|
-| Output and write limits | Offset range, fallback offset, release behaviour, minimum write interval, step limits, daily write budget, pause times, max supply temperature (use about 40 °C for floor heating). |
-| Temperatures, Heat pump signals | As in setup, plus indoor staleness. |
-| Indoor sensors: offset and weight | Per indoor sensor an offset (°C added to put it on the comfort scale, default 0; the comfort target refers to sensors with offset 0), a weight in the mean (default 1) and an optional stale time in minutes. |
-| Price source, Price composition, Fallback prices, Weather source | As in setup. Weather also takes an Open-Meteo API key and a location override. |
-| Comfort, advanced | Comfort band, morning ramp, early night (e.g. a night-mode boolean, from a time on), a workday sensor (holidays count as weekends) and the summer-idle temperature. |
-| Power tariff | A monthly charge per kW of peak power: a property meter (power or energy), a 60 or 15 min interval, and day/night groups. Each group has a rate (or rate sensor), a window, weekdays, months, the number of peaks averaged, one peak per day, and a weight. Optional summer months with their own day/night rates, and the meter's physical limit (default 17.3 kW; intervals above it are data errors). The planner avoids new peaks when that is cheaper than the extra energy. |
-| Hot water | Pre-charge hot water in cheap hours before the expected draws through a select (e.g. a one-time increase) or a switch, with limits (per day, gap, minimum net gain, not at night, not in the day tariff window), and the tank: volume, the pump's normal start/stop temperatures, the boost stop temperature and the big-draw threshold. Off by default: see the Hot-water plan sensor first. |
-| Floor heating / lower zone | Lower-zone room sensors (then a page with their offset, weight and stale time), floor sensors, loop states, always-open loops, setpoint outputs, setpoint range (18–23 °C) and step (0.5 °C), minimum time between changes (60 min), changes per day (12), fallback setpoint, comfort band below/above the lower target (0.8/0.8 °C). See [Two zones](#two-zones-floor-heating-downstairs). |
-| Electric heater | Degree minutes per heater step (100), the heater max-power output (`number`, kW), its nominal power (default the entity's maximum), power step (0.5 kW), minimum time between writes (15 min) and writes per day (12). See [The electric heater](#the-electric-heater). |
-| Learning | Learn-from date, nightly fit time, starting time constant. Shows the regime breaks. |
-| Safety | Heartbeat lease (MQTT topic or helper) and the degree-minute margin. |
-| Advanced | Horizon, decision block length, switching cost, cold-case check, stale thresholds per input. |
+| Group | Page | What it sets |
+|---|---|---|
+| Comfort | Comfort band, morning and night | Comfort band, morning ramp, early night (e.g. a night-mode boolean, from a time on), a workday sensor (holidays count as weekends) and the summer-idle temperature. |
+| Comfort | Indoor sensors: offset and weight | Per indoor sensor an offset (°C added to put it on the comfort scale, default 0; the comfort target refers to sensors with offset 0), a weight in the mean (default 1) and an optional stale time in minutes. |
+| Price and tariff | Price source, Price composition, Fallback prices | As in setup. |
+| Price and tariff | Power tariff | A monthly charge per kW of peak power: a property meter (power or energy), a 60 or 15 min interval, and day/night groups. Each group has a rate (or rate sensor), a window, weekdays, months, the number of peaks averaged, one peak per day, and a weight. Optional summer months with their own day/night rates, and the meter's physical limit (default 17.3 kW; intervals above it are data errors). The planner avoids new peaks when that is cheaper than the extra energy. |
+| Heat pump, sensors and outputs | Output and write limits | Offset range, fallback offset, release behaviour; folded: minimum write interval, step limits, daily write budget, pause times, max supply temperature (use about 40 °C for floor heating). |
+| Heat pump, sensors and outputs | Temperatures, Heat pump signals | As in setup, plus indoor staleness. |
+| Heat pump, sensors and outputs | Weather source | As in setup, plus an Open-Meteo API key and a location override. |
+| (top menu) | Electric heater | Degree minutes per heater step (100), the heater max-power output (`number`, kW), its nominal power (default the entity's maximum), power step (0.5 kW), minimum time between writes (15 min) and writes per day (12). See [The electric heater](#the-electric-heater). |
+| (top menu) | Floor heating / lower zone | Lower-zone room sensors (then a page with their offset, weight and stale time), floor sensors, loop states, always-open loops, setpoint outputs, fallback setpoint, comfort band below/above the lower target (0.8/0.8 °C); folded: setpoint range (18–23 °C) and step (0.5 °C), minimum time between changes (60 min), changes per day (12). See [Two zones](#two-zones-floor-heating-downstairs). |
+| (top menu) | Hot water | Pre-charge hot water in cheap hours before the expected draws through a select (e.g. a one-time increase) or a switch, with limits (per day, gap, minimum net gain, not at night, not in the day tariff window); folded: the tank (volume, the pump's normal start/stop temperatures, the boost stop temperature, the big-draw threshold). Off by default: see the Hot-water plan sensor first. |
+| Advanced | Learning | Learn-from date, nightly fit time, starting time constant. Shows the regime breaks. |
+| Advanced | Safety | Heartbeat lease (MQTT topic or helper) and the degree-minute margin. |
+| Advanced | Planner internals | Horizon, decision block length, switching cost, cold-case check, stale thresholds per input. |
 
 Saving a menu reloads the planner once. Its state (model, history, limits, mode) is stored, so a reload only costs
 one planning round.
