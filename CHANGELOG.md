@@ -4,6 +4,107 @@ Each version's section is also its GitHub release text: the release workflow
 (`.github/workflows/release.yaml`) copies the section whose heading starts
 with `## <version>` when the tag `v<version>` is pushed.
 
+## 0.4.7 – 2026-12-24
+
+The house holds its comfort target on average, an electricity model the data
+can identify, a hot-water plan sensor that always says something, and a
+grouped options menu with an overview.
+
+- **Comfort target and band.** The plan settled under the target inside the
+  band: the target was only a weak quadratic pull there while every kelvin
+  below it saved heat-pump electricity at a constant rate, so the optimum sat
+  where the two balanced (0.1–0.3 K low with a perfect model, more in the
+  field where the band floor's margins put it at 20.4–20.6 °C for a 21.0
+  target). The plan now gives back, per kelvin below the target, the
+  steady-state electricity a colder house saves at the horizon's mean price
+  (0 where no heat is needed or the pump is at capacity). A colder house is no
+  saving in itself: the house holds the target on average and uses the band
+  only for price differences. Above the target heat costs what it costs, so a
+  warm house is let to cool. The reported costs (expected, baseline, comfort)
+  are unchanged; the term is in the objective only. Because the electric
+  model's level enters both the saving and its give-back, an over- or
+  under-priced electricity model no longer moves the average. With the floor
+  heating planned jointly only the upper zone's outdoor loss counts: the heat
+  it loses downstairs is made up by the slab, and counting it had the plan
+  warm the floor zone over its band to warm the upper one.
+- **Flexibilitet as documented.** 0 keeps the house close to the target, 50
+  moves inside the band and holds the target on average, 100 also lets the
+  house run cooler for money. The band fields in the options now say so
+  (en, sv).
+- **Electricity model the data can identify.** With the supply tied to the
+  indoor temperature the γ and η terms are both a u² term in the data (field:
+  correlation 0.86, condition number ~370); the four-parameter fit split them
+  arbitrarily and was rejected every night, keeping a prior 26 % high in
+  energy. γ and η are now fitted apart only when the data separate them, else
+  as one curvature scale on the prior's shape; p0 is clamped to [0, 1]; the
+  g-prior pulls the shape, not the level; and a fit is accepted only when its
+  energy over the fit hours is within `ELEC_ENERGY_TOL` of the measured.
+  `elec_candidate` reports the model (split / merged), the collinearity
+  (`corr`, `cond`, `split_corr`), the free fit, the clamps and both energy
+  errors. The prior's k_e is calibrated from the whole power model (it was
+  15–25 % high with the exhaust-air prior).
+- **Lower zone.** The heat split uses the prior's COP shape (the single-zone
+  fit put the floor's heat into p0 and the curvature, so the radiator heat per
+  K came out 40 % low); κ is stored with the fit and kept with it on a night
+  whose lower fit fails. The status says honestly which fit is in use:
+  `fit` (fresh / kept / prior), `fitted_at`, `fit_reasons` (the diagnostics
+  also `kappa`).
+- **Optional inputs and hints.** The input health lists the optional inputs
+  the fits use (`supply_measured`, `freq`, `loops`); the status sensor's
+  `hints` names the options page that sets each one not configured. The model
+  confidence sensor shows `fit`, `p0` and `gamma` of the electric model.
+- **Hot-water plan sensor.** An enum instead of the next pre-charge time
+  (which read `unknown` whenever none was planned): `boost`, `not_worth_it`,
+  `no_slot` or `learning`, with `next_boost`, `gain`, `required_gain` and
+  `excluded` (per rule, the candidate starts it ruled out). The text tells
+  "below the minimum gain" from "does not pay" and names the rules when no
+  time is possible. The reason `hw_boost` now reads *Making hot water*: it
+  fires for the pump's own cycles too.
+- **Options menu.** In groups: Overview, Comfort, Price and tariff, Heat pump
+  /sensors/outputs, Electric heater, Floor heating, Hot water, Advanced, each
+  with a short description (en, sv). The top line says what the planner does
+  now and how many items need a look. The overview says whether the planner
+  is live, shadow or off, the model's trust and authority, which parts are
+  live, shadow, off or not set up, the optional inputs not set and the inputs
+  with problems, each with the page that fixes it; its menu opens those
+  pages. The write limits, the hot-water tank and the floor's setpoint range
+  and write limits are folded into collapsed sections. Page ids and option
+  keys are unchanged: no migration.
+- **Entity categories.** Every runtime setting (numbers, switches, selects,
+  times) is a configuration entity; the status, the heater's max-power reason
+  and the external-override and prices-tomorrow flags are diagnostics, like
+  the model confidence, last write and heartbeat already were. Entity ids
+  and unique ids are unchanged; entities with a category are left out of
+  auto-generated dashboards (cards that name them keep working).
+- **Simulation (comfort).** The S1 house for a week, band 0.8 / 0.8 °C, the
+  planner's model matched to the house, daily mean indoor minus target:
+
+  | | v0.4.6 mean (days) | v0.4.6 cost | v0.4.7 mean (days) | v0.4.7 cost |
+  |---|---|---|---|---|
+  | mild week, 20 °C, Flexibilitet 0 | +0.04 (−0.04 … +0.13) | 211.61 | +0.07 (+0.02 … +0.11) | 212.39 |
+  | mild week, 20 °C, Flexibilitet 50 | −0.10 (−0.18 … −0.01) | 206.60 | +0.01 (−0.08 … +0.15) | 209.28 |
+  | mild week, 20 °C, Flexibilitet 100 | −0.27 (−0.42 … −0.11) | 203.44 | −0.23 (−0.42 … −0.05) | 203.35 |
+  | cold week, 21 °C, Flexibilitet 50 | −0.32 (−0.42 … −0.14) | 266.72 | −0.34 (−0.47 … −0.15) | 265.16 |
+
+  At Flexibilitet 50 the target costs 2.68 per week (+1.3 %, +1.8 % kWh) in
+  the mild week; the energy shares in the cheap / mid / dear thirds stay
+  (0.33 / 0.35 / 0.32). The cold week at 21 °C is limited by the pump's night
+  capacity and the offset range, not by the cost: the tightest tracking tried
+  (a constant pull) reached −0.22 K for 2.4 % more. Two zones (S20, three cold
+  days): the upper zone's mean 19.96 → 20.01 °C (target 20.0), the floor zone
+  0.38 → 0.23 K·h above its band and 0.01 → 0.14 K·h below it, cost +0.8 %.
+- **Simulation (electricity model).** S1 for a week with the planner's
+  electric model matched to the house, from the v0.4.6 fit and from the
+  v0.4.7 fit: cost 254.54 / 251.48 / 253.60, kWh 132.5 / 131.9 / 132.8, mean
+  indoor 20.04 / 20.00 / 20.02 °C, planned / realised energy over 24 h
+  0.98 / 1.20 / 0.94, writes per day 8.4 / 9.4 / 8.4.
+- **Simulation (all scenarios).** Every scenario passes. The mild week at flat
+  prices (S13) now meets its target of at most 4 writes a day (3.6; v0.4.6
+  4.4) at the constant curve's cost (+0.03 %), so it is no longer an expected
+  failure; the S1 and S2 savings gaps remain as before. The one-day S1 and S31
+  traces are recorded again for the new comfort cost; with the give-back off
+  they still match the v0.4.5 and v0.4.1 recordings exactly.
+
 ## 0.4.6 – 2026-12-20
 
 A fixed daytime heater cap: one predictable heater max power for the day
