@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from contextlib import ExitStack
 from functools import cache
 from itertools import pairwise
 from pathlib import Path
@@ -185,12 +186,16 @@ def test_s20_lower_shadow_changes_nothing() -> None:
     assert off.sp_writes_per_day == shadow.sp_writes_per_day == 0
 
 
-def _golden(name: str, scenario: str, settle: bool = True) -> None:
+def _golden(name: str, scenario: str, settle: bool = True, warm: bool = True) -> None:
     golden = json.loads((Path(__file__).parent / name).read_text(encoding="utf-8"))
-    if settle:
+    if settle and warm:
         metrics, records = result(scenario, "planner", 1.0)
-    else:  # v0.4.5: the anti-wobble step off (not cached: `result` is the normal planner)
-        with patch.object(planner, "_may_settle", lambda *a: False):
+    else:  # v0.4.5: the anti-wobble step off, v0.4.7: the value of warmth off (not cached: `result` is the normal planner)
+        with ExitStack() as stack:
+            if not settle:
+                stack.enter_context(patch.object(planner, "_may_settle", lambda *a: False))
+            if not warm:
+                stack.enter_context(patch.object(planner, "W_WARM", 0.0))
             metrics, records = run(get(scenario, 1.0), "planner")
     assert [[r.ts, r.requested, r.base, r.reason, r.tier] for r in records] == golden["records"]
     row = {k: v for k, v in metrics.row().items() if k in golden["metrics"]}
@@ -198,18 +203,22 @@ def _golden(name: str, scenario: str, settle: bool = True) -> None:
 
 
 def test_no_lower_zone_s1_day_is_reproducible() -> None:
-    """Without a lower zone the S1 day reproduces its records and metrics exactly. Re-recorded for v0.4.5: the
-    anti-wobble step settles one back-and-forth (14 → 11 writes on the day); the v0.4.2 file (re-recorded then
-    because pricing the heater changed some decisions) still holds with that step off."""
-    _golden("v045_s1_planner_1d.json", "S1")
-    _golden("v042_s1_planner_1d.json", "S1", settle=False)
+    """Without a lower zone the S1 day reproduces its records and metrics exactly. Re-recorded for v0.4.7: with
+    the value of warmth below the target the evening coast takes another path (20 of 96 quarters, 11 → 13 writes,
+    0.02 K cooler on the day: the house runs ~0.5 K colder than the model in both, and the plans at the same state
+    are alike). The v0.4.5 file (anti-wobble step, 14 → 11 writes) still holds with the value of warmth off, the
+    v0.4.2 one (re-recorded then because pricing the heater changed some decisions) also with that step off."""
+    _golden("v047_s1_planner_1d.json", "S1")
+    _golden("v045_s1_planner_1d.json", "S1", warm=False)
+    _golden("v042_s1_planner_1d.json", "S1", settle=False, warm=False)
 
 
 def test_mild_day_is_v041() -> None:
-    """Mild weather (no saturation, no heater): the planner is exactly v0.4.1 (golden recorded with 88c68a1
-    through the same harness). v0.4.5: the live compressor headroom and the anti-wobble step change nothing
-    here."""
-    _golden("v041_s31_planner_1d.json", "S31")
+    """Mild weather (no saturation, no heater): with the v0.4.7 value of warmth off the planner is exactly v0.4.1
+    (golden recorded with 88c68a1 through the same harness); with it, the v0.4.7 file (11 of 96 quarters, 0.002 K
+    warmer, +0.5 % cost). v0.4.5: the live compressor headroom and the anti-wobble step change nothing here."""
+    _golden("v047_s31_planner_1d.json", "S31")
+    _golden("v041_s31_planner_1d.json", "S31", warm=False)
 
 
 # --- v0.4.2: the heater as a priced resource (the 8–9 Dec field case) -----------------------------------------
