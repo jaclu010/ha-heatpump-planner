@@ -66,7 +66,7 @@ def to_epoch(value: Any, tz: str, fold: int = 0) -> int | None:
     if isinstance(value, datetime):
         dt = value
     elif isinstance(value, date):
-        dt = datetime(value.year, value.month, value.day)
+        dt = datetime(value.year, value.month, value.day, tzinfo=zone(tz), fold=fold)  # local midnight
     else:
         return None
     if dt.tzinfo is None:
