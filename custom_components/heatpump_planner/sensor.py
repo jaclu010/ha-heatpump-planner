@@ -454,6 +454,7 @@ SENSORS: tuple[PlannerSensorDescription, ...] = (
         key="status",
         device_class=SensorDeviceClass.ENUM,
         options=STATUS_STATES,
+        entity_category=EntityCategory.DIAGNOSTIC,  # v0.4.7: mode × tier and the input health (the reason says what)
         value=lambda s, c: s.status,
         attrs=_status_attrs,
     ),
@@ -667,6 +668,7 @@ HEATER_SENSORS: tuple[PlannerSensorDescription, ...] = (
     PlannerSensorDescription(
         key="heater_cap_reason",
         device_class=SensorDeviceClass.ENUM,
+        entity_category=EntityCategory.DIAGNOSTIC,  # v0.4.7
         options=CAP_REASONS,
         value=lambda s, c: s.heater.get("reason") if s.heater.get("reason") in CAP_REASONS else None,
         attrs=lambda s, c: {"guard_reason": s.heater.get("guard_reason")},

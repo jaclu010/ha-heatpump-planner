@@ -8,6 +8,7 @@ from datetime import time
 from typing import Any
 
 from homeassistant.components.time import TimeEntity
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
@@ -48,6 +49,8 @@ async def async_setup_entry(
 
 class SettingTime(PlannerEntity, TimeEntity):
     """A local time of day."""
+
+    _attr_entity_category = EntityCategory.CONFIG  # v0.4.7
 
     @property
     def native_value(self) -> time | None:

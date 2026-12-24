@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
@@ -39,6 +40,12 @@ BASE_KEYS = {
     "time": {"quiet_start", "quiet_end_weekday", "quiet_end_weekend"},
     "button": {"replan", "refit_model", "resume"},
 }  # fmt: skip
+# v0.4.7: the settings are configuration entities, the planner's own state diagnostics (ids unchanged)
+DIAGNOSTIC = {
+    "sensor": {"status", "model_confidence", "last_write", "heartbeat", "heater_cap_reason"},
+    "binary_sensor": {"external_override", "input_problem", "prices_tomorrow"},
+    "button": {"refit_model"},
+}
 EXTRA = {
     CONF_TARIFF_ENABLED: True, CONF_METER_ENTITY: "sensor.meter", CONF_DAY_RATE: 50.0, CONF_NIGHT_RATE: 20.0,
     CONF_HW_ENABLED: True, CONF_HW_OUTPUT_ENTITY: "switch.hw_boost",
@@ -96,6 +103,50 @@ async def test_every_key_with_translation(hass: HomeAssistant, started: Any) -> 
         "sensor.planner_month_peak_day",
     ):
         assert hass.states.get(eid) is not None, eid  # fmt: skip
+
+
+async def test_entity_categories(hass: HomeAssistant, started: Any) -> None:
+    """The device page groups the settings under Configuration and the planner's state under Diagnostic."""
+    seen = set()
+    for e in er.async_entries_for_config_entry(er.async_get(hass), started.entry_id):
+        key = e.unique_id.removeprefix(f"{started.entry_id}_")
+        if e.domain in ("number", "switch", "select", "time"):
+            assert e.entity_category == EntityCategory.CONFIG, e.entity_id
+        elif key in DIAGNOSTIC.get(e.domain, set()):
+            assert e.entity_category == EntityCategory.DIAGNOSTIC, e.entity_id
+            seen.add(key)
+        else:
+            assert e.entity_category is None, e.entity_id  # what the planner does: the primary entities
+    assert seen == set().union(*DIAGNOSTIC.values()) - {"heater_cap_reason"}  # no heater output here
+
+
+async def test_category_change_keeps_entity_ids(
+    hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """An entity registered before v0.4.7 (no category, renamed by the user) keeps its entity id and unique id
+    and gains its category at the next start."""
+    await prepare(hass, freezer, aioclient_mock)
+    reg = er.async_get(hass)
+    old = {
+        ("number", "comfort_target"): "number.my_comfort_target",
+        ("switch", "quiet_night"): "switch.my_night_settings",
+        ("sensor", "status"): "sensor.planner_status",
+    }
+    for (domain, key), entity_id in old.items():
+        reg.async_get_or_create(
+            domain, DOMAIN, f"planner1_{key}", suggested_object_id=entity_id.split(".")[1]
+        )
+        assert reg.async_get(entity_id) is not None and reg.async_get(entity_id).entity_category is None
+    entry = await setup_entry(hass)
+    try:
+        for (domain, key), entity_id in old.items():
+            e = reg.async_get(entity_id)
+            assert e is not None and e.unique_id == f"planner1_{key}", entity_id
+            assert e.entity_category == (
+                EntityCategory.DIAGNOSTIC if domain == "sensor" else EntityCategory.CONFIG
+            )
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_states_and_attributes(hass: HomeAssistant, started: Any) -> None:

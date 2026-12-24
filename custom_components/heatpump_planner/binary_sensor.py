@@ -74,6 +74,7 @@ BINARY_SENSORS: tuple[PlannerBinaryDescription, ...] = (
     PlannerBinaryDescription(key="quiet_night_active", value=lambda s: bool(s.comfort_now[5]), attrs=_night_attrs),
     PlannerBinaryDescription(
         key="external_override", device_class=BinarySensorDeviceClass.PROBLEM,
+        entity_category=EntityCategory.DIAGNOSTIC,  # v0.4.7
         value=lambda s: s.external.active(s.now), attrs=_external_attrs,
     ),
     PlannerBinaryDescription(
@@ -81,7 +82,9 @@ BINARY_SENSORS: tuple[PlannerBinaryDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC, value=lambda s: bool(_problems(s)),
         attrs=lambda s: {"problems": _problems(s)},
     ),
-    PlannerBinaryDescription(key="prices_tomorrow", value=lambda s: s.prices_tomorrow),
+    PlannerBinaryDescription(
+        key="prices_tomorrow", entity_category=EntityCategory.DIAGNOSTIC, value=lambda s: s.prices_tomorrow
+    ),  # v0.4.7: diagnostic
 )  # fmt: skip
 
 

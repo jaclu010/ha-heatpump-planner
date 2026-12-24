@@ -25,10 +25,11 @@ from .coordinator import PlannerCoordinator
 from .entity import PlannerEntity
 from .runtime import HeatpumpPlannerConfigEntry
 
-QUIET_NIGHT = SwitchEntityDescription(key=SETTING_QUIET_NIGHT)
-NIGHT_QUIET = SwitchEntityDescription(key=SETTING_NIGHT_QUIET)
+# v0.4.7: all settings are configuration entities (the device page groups them; ids unchanged)
+QUIET_NIGHT = SwitchEntityDescription(key=SETTING_QUIET_NIGHT, entity_category=EntityCategory.CONFIG)
+NIGHT_QUIET = SwitchEntityDescription(key=SETTING_NIGHT_QUIET, entity_category=EntityCategory.CONFIG)
 QUIET_NO_BOOST = SwitchEntityDescription(key=SETTING_QUIET_NO_BOOST, entity_category=EntityCategory.CONFIG)
-HW_BOOST = SwitchEntityDescription(key=SETTING_HW_BOOST_ENABLED)
+HW_BOOST = SwitchEntityDescription(key=SETTING_HW_BOOST_ENABLED, entity_category=EntityCategory.CONFIG)
 TARIFF_ACTIVE = SwitchEntityDescription(key=SETTING_TARIFF_ACTIVE, entity_category=EntityCategory.CONFIG)
 
 
