@@ -94,6 +94,8 @@ kelvin below the target costs, in the plan, the heat-pump energy it saves at the
 a colder house is no saving in itself and the house stays at the target on average. Before, the target was only a
 weak pull inside the band and the plan settled 0.1–0.3 K under it with a perfect model (more with a cold or
 capacity-limited house). Above the target heat still costs what it costs: a house that is too warm is let to cool.
+With the floor heating planned jointly only the upper zone's loss to outdoors counts, as the heat it loses
+downstairs comes back through the slab.
 
 **Flexibility** sets how far the plan moves for price: at 0 it keeps the house close to the target, at 50 it moves
 inside the band and holds the target on average, at 100 it also lets the house run cooler for money. In a simulated

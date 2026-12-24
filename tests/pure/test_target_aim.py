@@ -54,6 +54,26 @@ def test_problem_carries_the_value_of_warmth(monkeypatch: pytest.MonkeyPatch) ->
     assert build_problem(inputs(t_out=0.0, comfort_kw=BAND)).warm is None
 
 
+def test_two_zone_warmth_counts_only_the_outdoor_loss() -> None:
+    """Planned jointly, the heat the upper zone loses to the floor-heated zone below is made up by the slab, so
+    a colder upper zone saves only its outdoor loss: the value of warmth leaves the coupling out (with it the
+    plan overheated the lower zone to warm the upper one, S20: 1.9 K·h above its band in 3 days, v0.4.6 0.4).
+    With the lower zone only as an adjacent temperature the coupling stays in, as in the single-zone plan."""
+    from dataclasses import replace
+
+    from .test_lower_plan import FIT, two_zone
+
+    coupled = replace(FIT, house=replace(HOUSE, e=0.004))
+    joint = build_problem(two_zone(fit=coupled))
+    alone = build_problem(two_zone(joint=False, fit=coupled))
+    assert joint.warm is not None and alone.warm is not None
+    p_mean = float(np.average(joint.price, weights=joint.drv.h))
+    outdoor = warm_kw_per_k(joint.target, joint.drv, HOUSE, ELEC)
+    assert joint.warm == pytest.approx(p_mean * outdoor)
+    assert alone.warm == pytest.approx(p_mean * warm_kw_per_k(alone.target, alone.drv, coupled.house, ELEC))
+    assert (alone.warm > joint.warm * 1.2).all()
+
+
 def test_flat_prices_hold_the_target(monkeypatch: pytest.MonkeyPatch) -> None:
     """At the target with flat prices the plan holds it; v0.4.6 planned the house down inside the band."""
     res = plan(inputs(t_out=0.0, t_in=20.0, comfort_kw=BAND), ControlTier.MPC)

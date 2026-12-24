@@ -350,7 +350,9 @@ def build_problem(inp: PlanInputs) -> DpProblem:
     warm = None
     if W_WARM > 0:  # v0.4.7: aim at the target; the steady-state saving per K at the horizon's mean price
         p_mean = max(0.0, float(np.average(price, weights=d.h)))
-        warm = W_WARM * p_mean * warm_kw_per_k(c["target"], d, model.house, model.elec)
+        # planned jointly, the heat the upper zone loses downstairs is made up by the slab: no saving there
+        house = replace(model.house, e=0.0) if two_zone(inp) else model.house
+        warm = W_WARM * p_mean * warm_kw_per_k(c["target"], d, house, model.elec)
     dm_ref = _dm_ref(inp, d, hw, base_slots)
     rho = _rho(inp, dm_ref, n)
     sw = _switch_matrix(actions, start, inp)
