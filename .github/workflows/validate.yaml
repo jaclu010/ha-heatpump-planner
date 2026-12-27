@@ -36,6 +36,9 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv venv .venv --python 3.14
       - run: uv pip install --python .venv/bin/python "pytest-homeassistant-custom-component==0.13.371" "numpy>=2.0"
+      # The plugin doesn't pin its transitive deps (habluetooth 10 dropped util.recover_adapter, which the
+      # plugin patches in every test); reinstall it under HA's own package_constraints.txt.
+      - run: uv pip install --python .venv/bin/python "pytest-homeassistant-custom-component==0.13.371" -c "$(.venv/bin/python -c 'import homeassistant, os; print(os.path.dirname(homeassistant.__file__))')/package_constraints.txt"
       - run: .venv/bin/python -m pytest -q -m "not slow"
 
   tests-latest:
@@ -46,4 +49,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv venv .venv --python 3.14
       - run: uv pip install --python .venv/bin/python pytest-homeassistant-custom-component "numpy>=2.0"
+      # The plugin doesn't pin its transitive deps (habluetooth 10 dropped util.recover_adapter, which the
+      # plugin patches in every test); reinstall it under HA's own package_constraints.txt.
+      - run: uv pip install --python .venv/bin/python pytest-homeassistant-custom-component -c "$(.venv/bin/python -c 'import homeassistant, os; print(os.path.dirname(homeassistant.__file__))')/package_constraints.txt"
       - run: .venv/bin/python -m pytest -q -m "not slow"
