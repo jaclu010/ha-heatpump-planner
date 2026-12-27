@@ -177,8 +177,9 @@ The only dependency is `numpy`, which Home Assistant already ships.
    - room-sensor compensation (NIBE 47394);
    - any other controller writing the offset (e.g. nibepi indoor or price control).
 
-The planner starts in **shadow** mode. Power tariff, hot-water boosts and the heartbeat lease are configured
-later under **Configure** (options), and all are off by default.
+The planner starts in **shadow** mode. Power tariff, hot water and the heartbeat lease are configured later under
+**Configure** (options); the power tariff and the lease are off by default, and hot water starts in shadow (its
+*Hot-water control* select, see below).
 
 To point an existing planner at a different output entity, use **Reconfigure**. The curve model is reset to its
 starting values and the write history is cleared; the house model is kept.
@@ -650,12 +651,23 @@ pump recharges for more than 75 minutes), how often they come and at what time. 
 cheap slot: the hot-water electricity it avoids later at the prices it would have run at, plus the immersion
 heater those cycles would likely have started and their power-tariff charge, against the boost electricity (at a
 lower COP for the hotter tank) and the extra standing loss. It plans a boost only when the net gain beats the
-minimum spread. The "Hot-water plan" sensor always shows what it would do, also in shadow mode and with hot water
-off, so you can judge it before enabling it: *Pre-charge suggested* (the time is in `next_boost`), *No pre-charge
+minimum spread.
+
+**Hot-water control (v0.4.8).** The *Hot-water control* select (*Varmvattenstyrning*; off / shadow / live, default
+shadow) decides what happens with the plan, like the heater and floor-heating selects: *off* plans no boosts (the
+draw pattern is still learned, and the sensor says it is off), *shadow* plans and reports but switches nothing (the
+logbook and `would_boosts_24h` show the boosts it would have made), *live* switches the boost output, but only
+while the planner is live too and the *Hot-water boosting* switch is on. Live needs a boost output (*Boost
+control* under Configure → Hot water) and is refused without one. Leaving live (the select, the planner mode or
+unloading the integration) during a boost ends it at once: the normal option is selected again, or the switch is
+turned off. The select exists once hot-water learning or a boost output is configured.
+
+The "Hot-water plan" sensor shows what it would do in shadow and live, so you can judge it before going live:
+*Pre-charge suggested* (the time is in `next_boost`), *No pre-charge
 pays off* (the best time and its net against the minimum gain it must beat, `required_gain`), *No possible time*
 (`excluded` counts the times each rule ruled out: unknown prices, quiet hours, the day tariff window, the daily
-limit, the minimum gap, a tank already hot) or *Learning the draw pattern*. Until it has five days of data,
-hot-water boosting (when enabled) uses the v0.2 cheapest-window rule.
+limit, the minimum gap, a tank already hot), *Learning the draw pattern* or *Off*. Until it has five days of data,
+hot-water boosting uses the v0.2 cheapest-window rule.
 
 If you prefer a Home Assistant-side watchdog, the diagnostic `heartbeat` sensor holds the time of the last
 completed planning round.
@@ -683,7 +695,7 @@ auto-generated dashboards, cards that name them keep working.
 | Cost today / this month | measured pump electricity × slot price (only with a power input) | `kwh`, `flat_cost`, `gain`, `gain_pct`, `heater_kwh`, `heater_cost`, `heater_kwh_cheap` / `heater_kwh_mid` / `heater_kwh_dear` (v0.4.2), `share_cheap_pct` / `share_mid_pct` / `share_dear_pct` (energy in the day's cheapest / middle / dearest third of quarter hours), `missing_h`, `unpriced_kwh`, `planned_kwh` / `realized_kwh` and `planned_cost` / `realized_cost` (same quarter hours); today also `mean_price` and `history` (the last 30 days); the month also `days` and `peaks` (the heat pump's kW and share in each of the month's tariff peaks) |
 | Price-shift gain today / this month | flat cost − cost | as above |
 | Heat pump electricity today / this month, Immersion heater today / this month | kWh | as above |
-| Hot-water plan | the plan's verdict: `boost` (a pre-charge is suggested), `not_worth_it`, `no_slot` or `learning` (v0.4.7; it showed only the next pre-charge's time before, so `unknown` without one) | `status` (`learning` / `ready`), `plan_state`, `next_boost`, `gain`, `required_gain`, `excluded`, `enabled`, `would_boost` (start, end, boost kWh and cost, avoided kWh and cost, heater kWh and cost, tariff value, net value), `best_rejected`, `value_24h`, `pattern` (cycles per day, cycle minutes, hot-water power and COP, big-draw days, share and hour, today's / tomorrow's big-draw probability, standing loss), `explanation` |
+| Hot-water plan | the plan's verdict: `boost` (a pre-charge is suggested), `not_worth_it`, `no_slot`, `learning` or `off` (the hot-water control or the planner is off; v0.4.8) | `status` (`learning` / `ready` / `off`), `plan_state`, `mode` / `effective_mode` (the hot-water control and the mode boosts run in, v0.4.8), `next_boost`, `gain`, `required_gain`, `excluded`, `enabled` (the hot-water control is live), `would_boosts_24h`, `last_would_boost`, `would_boost` (start, end, boost kWh and cost, avoided kWh and cost, heater kWh and cost, tariff value, net value), `best_rejected`, `value_24h`, `pattern` (cycles per day, cycle minutes, hot-water power and COP, big-draw days, share and hour, today's / tomorrow's big-draw probability, standing loss), `explanation` |
 | Model confidence (diag) | % | the learned parameters, fit metrics, regime breaks; v0.4.7 under `elec` the electric model's `fit` (split / merged / joint / prior), `p0` and `gamma` |
 | Month peak, day / night | the month's peak level per tariff group, kW (only with the power tariff) | `peaks`, `rate`, `planned_peak`, `cap_used`, `rejected` (intervals not counted: `gap` or `limit`) |
 | Next hot-water boost | time (only with hot water) | `blocks`, `last_boost`, `skipped_reason` |
@@ -726,6 +738,7 @@ configuration entities (v0.4.7; before, only those marked config).
 | Night setback, Night floor | −2–4 °C (negative: a warmer night), 10–24 °C |
 | Night starts / Night ends, workdays / Night ends, weekends (time) | start 18:00–23:59, end 00:00–12:00 |
 | Hot-water boosting (switch) | only when a hot-water output is set |
+| Hot-water control (select) | off / shadow / live, with hot-water learning or a boost output (default shadow; live needs the boost output and the planner live; v0.4.8, replaces the *Hot-water boosts* option) |
 | Floor-heating control (select) | off / shadow / live, only with a lower zone (default shadow; live needs the planner live) |
 | Comfort target downstairs | 15–25 °C, only with a lower zone |
 | Heater control (select) | off / shadow / live, only with the heater output (default shadow; live needs the planner live) |
@@ -802,7 +815,7 @@ into collapsed sections (the write limits, the hot-water tank, the floor's setpo
 | Heat pump, sensors and outputs | Weather source | As in setup, plus an Open-Meteo API key and a location override. |
 | (top menu) | Electric heater | Degree minutes per heater step (100), the heater max-power output (`number`, kW), its nominal power (default the entity's maximum), power step (0.5 kW), minimum time between writes (15 min) and writes per day (12). See [The electric heater](#the-electric-heater). |
 | (top menu) | Floor heating / lower zone | Lower-zone room sensors (then a page with their offset, weight and stale time), floor sensors, loop states, always-open loops, setpoint outputs, fallback setpoint, comfort band below/above the lower target (0.8/0.8 °C); folded: setpoint range (18–23 °C) and step (0.5 °C), minimum time between changes (60 min), changes per day (12). See [Two zones](#two-zones-floor-heating-downstairs). |
-| (top menu) | Hot water | Pre-charge hot water in cheap hours before the expected draws through a select (e.g. a one-time increase) or a switch, with limits (per day, gap, minimum net gain, not at night, not in the day tariff window); folded: the tank (volume, the pump's normal start/stop temperatures, the boost stop temperature, the big-draw threshold). Off by default: see the Hot-water plan sensor first. |
+| (top menu) | Hot water | Pre-charge hot water in cheap hours before the expected draws through a select (e.g. a one-time increase) or a switch, with limits (per day, gap, minimum net gain, not at night, not in the day tariff window); folded: the tank (volume, the pump's normal start/stop temperatures, the boost stop temperature, the big-draw threshold). Whether it boosts is the *Hot-water control* select (default shadow): see the Hot-water plan sensor first. |
 | Advanced | Learning | Learn-from date, nightly fit time, starting time constant. Shows the regime breaks. |
 | Advanced | Safety | Heartbeat lease (MQTT topic or helper) and the degree-minute margin. |
 | Advanced | Planner internals | Horizon, decision block length, switching cost, cold-case check, stale thresholds per input. |
@@ -835,9 +848,10 @@ model fit; they only decide what "20 °C" means. A sensor that reports every 20 
 (e.g. 120 min), so the others take over sooner when it stops.
 
 **Does it control hot water?**
-Only if you enable it under Configure → Hot water. Then it pre-charges at most once a day by default, before the
-draws it expects, and only when the avoided later hot water (and heater and tariff effects) pays for the boost.
-The "Hot-water plan" sensor shows what it would do before you enable it. If the power tariff is on, consider
+Only with a boost output set under Configure → Hot water and the *Hot-water control* select on live (with the
+planner live). Then it pre-charges at most once a day by default, before the draws it expects, and only when the
+avoided later hot water (and heater and tariff effects) pays for the boost. In shadow (the default) the
+"Hot-water plan" sensor shows what it would do. If the power tariff is on, consider
 turning off "Avoid the day tariff window": the plan already prices a boost's effect on the peak, and the
 window otherwise rules out the cheap afternoon hours before an evening draw.
 

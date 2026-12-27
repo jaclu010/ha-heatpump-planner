@@ -4,6 +4,48 @@ Each version's section is also its GitHub release text: the release workflow
 (`.github/workflows/release.yaml`) copies the section whose heading starts
 with `## <version>` when the tag `v<version>` is pushed.
 
+## 0.4.8 – 2026-12-27
+
+Hot water gets its own off / shadow / live select, like the heater and the
+floor heating, so the boosts can be watched before they are switched.
+
+- **Hot-water control** (*Varmvattenstyrning*). A new select on the device
+  page, off / shadow / live, default shadow. *Off*: no boosts are planned or
+  made; the draw pattern is still learned and the Hot-water plan sensor says
+  it is off. *Shadow*: the plan is made and shown, nothing is switched; the
+  logbook notes each boost it would have made, and the sensor counts them
+  (`would_boosts_24h`, `last_would_boost`). *Live*: the boosts are switched as
+  before, while the planner is live too and the *Hot-water boosting* switch is
+  on. The select is there once hot-water learning or a boost output is set up.
+- **Live needs an output.** Choosing live without a boost output is refused
+  with a message that points to *Styrning av höjning* / *Boost control* under
+  Configure → Hot water. Shadow and off work without one.
+- **Leaving live ends a boost at once.** Switching the select away from live,
+  the planner leaving live, or unloading the integration during a boost
+  selects the normal option again (or turns the switch off) right away,
+  instead of waiting for the boost to time out.
+- **Hot-water plan sensor.** New state *Off*, and the attributes `mode` and
+  `effective_mode`. The explanation starts with what the control does now:
+  off, shadow ("this is what it would do") or live, including when the planner
+  is in shadow or off, or the boosting switch is off (en, sv). `enabled` now
+  means the hot-water control is live.
+- **Options.** The *Hot-water boosts* checkbox (*Varmvattenhöjning*) is gone
+  from Configure → Hot water; the rest of the step is unchanged. The overview
+  shows the hot-water control's state and, without a boost output, that live
+  needs one and where to set it. The hot-water temperature repair is raised
+  only while the control is live.
+- **Diagnostics.** `hot_water` adds `mode`, `effective_mode`, the shadow
+  boosts (`would_blocks`) and `would_boosts_24h`.
+- **CI.** The test jobs install the test plugin under Home Assistant's own
+  package constraints: an unpinned habluetooth 10 (December 2026) had removed
+  a function the plugin patches, so every test errored at setup.
+
+**Upgrading.** The checkbox's setting moves to the select once, so nothing
+changes: with *Hot-water boosts* ticked and a boost output set the select
+starts at *live*, otherwise at *shadow* (the old unticked state also only
+showed the plan; shadow adds the would-boost notes). Entity ids are
+unchanged; the config entry moves to version 1.2.
+
 ## 0.4.7 – 2026-12-24
 
 The house holds its comfort target on average, an electricity model the data
