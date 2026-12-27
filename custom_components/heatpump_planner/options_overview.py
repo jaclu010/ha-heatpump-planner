@@ -12,7 +12,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.translation import async_get_translations
 
 from .const import (
-    CONF_HW_ENABLED,
     CONF_HW_OUTPUT_ENTITY,
     CONF_LEASE_ENABLED,
     CONF_LOWER_SETPOINT_ENTITIES,
@@ -21,6 +20,7 @@ from .const import (
     SETTING_HW_BOOST_ENABLED,
     SETTING_MAX_AUTHORITY,
     heater_configured,
+    hw_control_configured,
     lower_configured,
 )
 from .core.trust import authority
@@ -75,6 +75,8 @@ _TEXT: dict[str, dict[str, Any]] = {
             "off": "off",
             "no_output": "sensors only, no setpoint output",
             "switch_off": "set up, its switch is off",
+            "hw_no_output": 'shadow (shows, does not switch); live needs a boost output: set "Boost control" in '
+            "*{path}*",
         },
         "missing": "**Optional inputs not set** (the planner works without them; each sharpens a nightly fit):",
         "problems": "**Inputs with problems:**",
@@ -138,6 +140,8 @@ _TEXT: dict[str, dict[str, Any]] = {
             "off": "av",
             "no_output": "bara givare, ingen börvärdesutgång",
             "switch_off": "inställd, dess brytare är av",
+            "hw_no_output": 'skugga (visar, kopplar inte); live kräver en utgång för höjningen: välj "Styrning av '
+            'höjning" i *{path}*',
         },
         "missing": "**Valfria ingångar som saknas** (planeraren klarar sig utan dem; var och en skärper en "
         "nattlig anpassning):",
@@ -200,7 +204,8 @@ def facts(entry: ConfigEntry, options: Mapping[str, Any]) -> dict[str, Any]:
     rt = getattr(entry, "runtime_data", None)
     c = getattr(rt, "coordinator", None)
     out: dict[str, Any] = {"options": options, "mode": None, "trust": None, "authority": None,
-                           "max_authority": None, "heater": None, "lower": None, "hw_switch": True, "health": {}}  # fmt: skip
+                           "max_authority": None, "heater": None, "lower": None, "hw": None, "hw_switch": True,
+                           "health": {}}  # fmt: skip
     if c is None:
         return out
     out["mode"] = c.mode
@@ -212,6 +217,7 @@ def facts(entry: ConfigEntry, options: Mapping[str, Any]) -> dict[str, Any]:
         out["authority"] = authority(model.trust, out["max_authority"])
     out["heater"] = effective_mode(c.heater_mode, c.mode)
     out["lower"] = effective_mode(c.lower_mode, c.mode)
+    out["hw"] = c.hw_mode  # v0.4.8 hot-water control select
     out["hw_switch"] = bool(settings.get(SETTING_HW_BOOST_ENABLED, True))
     health = getattr(c.data, "health", None) if c.data is not None else None  # as of the last tick
     out["health"] = {k: str(v) for k, v in (health or {}).items()}
@@ -233,7 +239,19 @@ def overview(
     def mode_state(mode: Mode | None) -> str:
         return states[mode] if mode is not None else states["on"]
 
-    hw_on = bool(o.get(CONF_HW_ENABLED) and o.get(CONF_HW_OUTPUT_ENTITY))  # boosts follow the planner's mode
+    def hw_state() -> str:
+        """v0.4.8: the hot-water control select; live also needs the planner live and the boost switch on."""
+        hw: Mode | None = f.get("hw")
+        if not hw_control_configured(o):
+            return states["unset"]
+        if not o.get(CONF_HW_OUTPUT_ENTITY) and hw != Mode.OFF:
+            return states["hw_no_output"].format(path=paths.get("hot_water", "hot_water"))
+        if hw is None or hw == Mode.OFF:
+            return mode_state(hw)
+        if hw == Mode.LIVE and not f["hw_switch"]:
+            return states["switch_off"]
+        return mode_state(effective_mode(hw, f["mode"]) if f["mode"] is not None else hw)
+
     parts = {
         "heater": mode_state(f["heater"]) if heater_configured(o) else states["unset"],
         "lower": (
@@ -241,9 +259,7 @@ def overview(
             else states["no_output"] if not o.get(CONF_LOWER_SETPOINT_ENTITIES)
             else mode_state(f["lower"])
         ),
-        "hw": (
-            states["off"] if not hw_on else states["switch_off"] if not f["hw_switch"] else mode_state(f["mode"])
-        ),
+        "hw": hw_state(),
         "tariff": states["on"] if o.get(CONF_TARIFF_ENABLED) else states["off"],
         "lease": states["on"] if o.get(CONF_LEASE_ENABLED) else states["off"],
     }  # fmt: skip

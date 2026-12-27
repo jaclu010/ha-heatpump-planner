@@ -13,12 +13,16 @@ from homeassistant.helpers.typing import ConfigType
 
 from . import issues
 from .const import (
+    CONF_HW_ENABLED,
+    CONF_HW_OUTPUT_ENTITY,
     CONF_OUTPUT_ENTITY,
     DOMAIN,
     HEATER_ENTITY_KEYS,
+    HW_ENTITY_KEYS,
     LOWER_ENTITY_KEYS,
     PLATFORMS,
     heater_configured,
+    hw_control_configured,
     lower_configured,
 )
 from .core.types import Mode
@@ -38,6 +42,30 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Config-entry migrations (the options only; data and unique ids unchanged).
+
+    1.2 (v0.4.8): the options checkbox `hw_enabled` is retired for the hot-water control select. Its state
+    seeds the select once, so an upgrade behaves as before: checked with a boost output -> live, else shadow.
+    """
+    if entry.version > 1:
+        return False  # a downgrade from a future major version
+    if entry.minor_version < 2:
+        options = dict(entry.options)
+        live = bool(options.pop(CONF_HW_ENABLED, False) and options.get(CONF_HW_OUTPUT_ENTITY))
+        store = PlannerStore(hass, entry.entry_id)
+        data = await store.async_load() or {}
+        hw = dict(data.get("hw") or {})
+        if "mode" not in hw and (data or live):  # a store not yet written starts at the default (shadow)
+            hw["mode"] = str(Mode.LIVE if live else Mode.SHADOW)
+            await store.async_save({**data, "hw": hw})
+        hass.config_entries.async_update_entry(entry, options=options, minor_version=2)
+        _LOGGER.info(
+            "Migrated %s to 1.2: hot-water control starts %s", entry.title, hw.get("mode", str(Mode.SHADOW))
+        )
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: HeatpumpPlannerConfigEntry) -> bool:
     """Load the stores, build the runtime, start listeners and forward the platforms (no network/recorder)."""
     try:
@@ -48,6 +76,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HeatpumpPlannerConfigEnt
     gone = set() if lower_configured(rt.options) else set(LOWER_ENTITY_KEYS)  # v0.4: lower zone removed
     if not heater_configured(rt.options):  # v0.4.2: the heater output removed
         gone |= HEATER_ENTITY_KEYS
+    if not hw_control_configured(rt.options):  # v0.4.8: hot water removed
+        gone |= HW_ENTITY_KEYS
     if gone:
         reg = er.async_get(hass)
         for ent in er.async_entries_for_config_entry(reg, entry.entry_id):
@@ -64,6 +94,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: HeatpumpPlannerConfigEn
     rt = entry.runtime_data
     if entry.disabled_by is not None and rt.coordinator.mode == Mode.LIVE:
         await rt.writer.async_release_if_ours(only_if_ours=False)
+    if rt.hw.boost_running:  # v0.4.8: a running boost ends with the entry (the normal option / switch off)
+        await rt.coordinator.async_drain()
+        await rt.hw.async_end_boost()
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         await rt.async_shutdown()

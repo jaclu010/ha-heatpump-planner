@@ -14,7 +14,6 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 from custom_components.heatpump_planner.const import (
     CONF_HW_ACTIVE_ENTITY,
     CONF_HW_AVOID_TARIFF_DAY,
-    CONF_HW_ENABLED,
     CONF_HW_MAX_PER_DAY,
     CONF_HW_OUTPUT_ENTITY,
     CONF_HW_TEMP_ENTITY,
@@ -22,6 +21,7 @@ from custom_components.heatpump_planner.const import (
     DOMAIN,
 )
 from custom_components.heatpump_planner.core.bins import COLUMNS
+from custom_components.heatpump_planner.core.types import Mode
 from custom_components.heatpump_planner.hotwater_ha import HW_PLAN_STATES
 
 from ..pure.test_hwmodel import history
@@ -45,13 +45,16 @@ def _rows_before_start() -> list[dict[str, float]]:
     ]
 
 
-async def _setup(hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker, **opts: Any) -> Any:
+async def _setup(hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker,
+                 hw_mode: Mode | None = None, **opts: Any) -> Any:  # fmt: skip
     await prepare(hass, freezer, aioclient_mock)
     hass.states.async_set(PRIO, "off")
     hass.states.async_set(TEMP, "47.0", {"unit_of_measurement": "°C"})
     hass.states.async_set(POWER, "0.8", {"unit_of_measurement": "kW"})
     hass.states.async_set(BOOST, "off")
     entry = await setup_entry(hass, {**BASE, **opts})
+    if hw_mode is not None:  # v0.4.8 hot-water control select
+        await entry.runtime_data.coordinator.async_set_hw_mode(hw_mode)
     entry.runtime_data.buf.extend(_rows_before_start())
     await advance(hass, freezer, 61)
     return entry
@@ -84,9 +87,7 @@ async def test_shadow_report_with_hot_water_disabled(
 async def test_enabled_plan_drives_the_blocks(
     hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker
 ) -> None:
-    entry = await _setup(
-        hass, freezer, aioclient_mock, **{CONF_HW_ENABLED: True, CONF_HW_OUTPUT_ENTITY: BOOST}
-    )
+    entry = await _setup(hass, freezer, aioclient_mock, Mode.LIVE, **{CONF_HW_OUTPUT_ENTITY: BOOST})
     coordinator = entry.runtime_data.coordinator
     plan = coordinator.hw_plan
     assert plan is not None

@@ -220,7 +220,7 @@ class HeatpumpPlannerConfigFlow(_SourceSteps, ConfigFlow, domain=DOMAIN):
     """One planner per heating circuit (unique id = the output entity)."""
 
     VERSION = 1
-    MINOR_VERSION = 1
+    MINOR_VERSION = 2  # v0.4.8: the hw_enabled option retired (async_migrate_entry)
 
     def __init__(self) -> None:
         self._options: dict[str, Any] = {}

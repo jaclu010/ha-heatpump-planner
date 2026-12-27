@@ -2,10 +2,12 @@
 
 select / input_select: select the boost option, revert to the normal option after duration + 30 min if the
 entity still shows the boost option. switch / input_boolean: turn on and persist `pending_off_ts`; turn off
-at that time (at once after a restart that passed it). Shadow mode only writes a logbook entry.
+at that time (at once after a restart that passed it). Shadow mode only writes a logbook entry and keeps the
+would-boost log (`would_boosts`, the times it would have boosted).
 
-The coordinator sets `enabled` from the `hw_boost_enabled` setting, calls `async_tick` every tick, calls
-`async_start()` after `restore()` and `async_end_boost()` when leaving live.
+The coordinator sets `enabled` from the `hw_boost_enabled` setting, calls `async_tick` every tick with the
+effective mode of the hot-water control (v0.4.8: the `hw_control` select and the planner mode), calls
+`async_start()` after `restore()` and `async_end_boost()` when the effective mode leaves live.
 """
 
 from __future__ import annotations
@@ -44,6 +46,8 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 _LOG = 20  # boost log entries kept for diagnostics
+_WOULD = 24  # v0.4.8: shadow would-boost times kept (at most a few a day)
+_DAY_S = 86400
 HW_RETRY_S = 60  # retry of a boost end while the entity is unavailable
 
 
@@ -70,6 +74,7 @@ class HotWaterExecutor:
         self.done_block: int | None = None  # start of the last block handled (no retry within it)
         self.skipped_reason: str | None = None
         self.log: deque[list[Any]] = deque(maxlen=_LOG)
+        self.would_boosts: deque[int] = deque(maxlen=_WOULD)  # v0.4.8: block starts shadow would have boosted
         self._snapshot: InputSnapshot | None = None
         self._timer: CALLBACK_TYPE | None = None
 
@@ -126,10 +131,21 @@ class HotWaterExecutor:
             when = dt_util.as_local(dt_util.utc_from_timestamp(block.start)).strftime("%H:%M")
             self._logbook(f"would boost hot water at {when}")
             self._log(now, "would_boost")
+            self.would_boosts.append(block.start)
+            _LOGGER.info("Hot-water control in shadow: would boost at %s", when)
             return "would_boost"
         if mode != Mode.LIVE or not self.enabled:
             return event
         return await self._async_boost(now)
+
+    def would_boosts_24h(self, now: int) -> int:
+        """v0.4.8: how many boosts shadow would have started in the last 24 h."""
+        return sum(1 for ts in self.would_boosts if now - _DAY_S < ts <= now)
+
+    @property
+    def boost_running(self) -> bool:
+        """A boost we started has not been ended yet."""
+        return self.pending_off_ts is not None or self.revert_ts is not None
 
     async def async_boost_now(self) -> bool:
         """Immediate boost (service); start conditions except price. Live checks are the caller's."""
@@ -259,6 +275,7 @@ class HotWaterExecutor:
             "done_block": self.done_block,
             "skipped_reason": self.skipped_reason,
             "log": list(self.log),
+            "would_boosts": list(self.would_boosts),
         }
 
     def restore(self, data: Mapping[str, Any]) -> None:
@@ -268,6 +285,7 @@ class HotWaterExecutor:
         self.done_block = data.get("done_block")
         self.skipped_reason = data.get("skipped_reason")
         self.log = deque((list(e) for e in data.get("log") or []), maxlen=_LOG)
+        self.would_boosts = deque((int(t) for t in data.get("would_boosts") or []), maxlen=_WOULD)
 
 
 # --- v0.3 hot-water plan report ---------------------------------------------------------------------------------
@@ -281,8 +299,13 @@ _TEXT = {
         "{required:+.2f}).",
         "nothing": "No pre-charge candidate in the next 24 h.",
         "excluded": "No possible pre-charge time in the next 24 h: {rules}.",
-        "off": "Hot-water planning is off; this is what it would do.",
-        "shadow": "Shadow mode: nothing is switched.",
+        "off": "Hot-water control is off: no boosts are planned or made (the draw pattern is still learned).",
+        "planner_off": "The planner is off: no hot-water boosts are planned or made.",
+        "shadow": "Hot-water control in shadow: this is what it would do; nothing is switched.",
+        "planner_shadow": "Hot-water control is live, but the planner is in shadow: this is what it would do; nothing "
+        "is switched.",
+        "switch_off": 'Hot-water control is live, but the "Hot-water boosting" switch is off: nothing is switched.',
+        "live": "Hot-water control is live: planned boosts are switched.",
     },
     "sv": {
         "learning": "Lär sig varmvattenmönstret (behöver {days} dagar med varmvattengivaren).",
@@ -292,8 +315,13 @@ _TEXT = {
         "{required:+.2f}).",
         "nothing": "Ingen möjlig förladdning de närmaste 24 h.",
         "excluded": "Ingen möjlig tid för förladdning de närmaste 24 h: {rules}.",
-        "off": "Varmvattenplaneringen är avstängd; så här skulle den göra.",
-        "shadow": "Skuggläge: inget kopplas om.",
+        "off": "Varmvattenstyrningen är av: inga höjningar planeras eller görs (tappmönstret lärs fortfarande).",
+        "planner_off": "Planeraren är av: inga varmvattenhöjningar planeras eller görs.",
+        "shadow": "Varmvattenstyrningen är i skugga: så här skulle den göra; inget kopplas om.",
+        "planner_shadow": "Varmvattenstyrningen är live, men planeraren är i skugga: så här skulle den göra; inget "
+        "kopplas om.",
+        "switch_off": 'Varmvattenstyrningen är live, men brytaren "Varmvattenhöjning" är av: inget kopplas om.',
+        "live": "Varmvattenstyrningen är live: planerade höjningar kopplas in.",
     },
 }
 # v0.4.7: what ruled the candidate starts out (core.hwmodel.EXCLUDE_RULES), for the "no possible time" text
@@ -316,14 +344,34 @@ _RULE_TEXT = {
     },
 }
 # v0.4.7: the hot-water plan sensor's state (an enum; the time of the next boost is an attribute)
-HW_PLAN_STATES = ("boost", "not_worth_it", "no_slot", "learning")
+# v0.4.8: "off" while the hot-water control (or the planner) is off: no plan is made or reported
+HW_PLAN_STATES = ("boost", "not_worth_it", "no_slot", "learning", "off")
 
 
-def hw_plan_report(language: str | None, pattern: Any, plan: Any, enabled: bool, mode: Mode,
-                   p_big: tuple[float | None, float | None]) -> dict[str, Any]:  # fmt: skip
-    """JSON-safe report of the hot-water pattern and pre-charge plan; text in Swedish or English."""
+def _mode_line(text: Mapping[str, str], hw_mode: Mode, effective: Mode, switch_on: bool) -> str:
+    """v0.4.8: the explanation's first sentence, from the hot-water control and the planner mode."""
+    if hw_mode == Mode.OFF:
+        return text["off"]
+    if effective == Mode.OFF:
+        return text["planner_off"]
+    if hw_mode == Mode.SHADOW:
+        return text["shadow"]
+    if effective == Mode.SHADOW:
+        return text["planner_shadow"]
+    return text["live"] if switch_on else text["switch_off"]
+
+
+def hw_plan_report(language: str | None, pattern: Any, plan: Any, hw_mode: Mode, effective: Mode,
+                   p_big: tuple[float | None, float | None], switch_on: bool = True) -> dict[str, Any]:  # fmt: skip
+    """JSON-safe report of the hot-water pattern and pre-charge plan; text in Swedish or English.
+
+    v0.4.8: `hw_mode` is the hot-water control select, `effective` the mode boosts run in (the select and the
+    planner mode). Off reports no plan, only what was learned; shadow and live report the plan.
+    """
     lang = "sv" if (language or "").lower().startswith("sv") else "en"
     text, rule_text = _TEXT[lang], _RULE_TEXT[lang]
+    head = {"mode": str(hw_mode), "effective_mode": str(effective), "enabled": hw_mode == Mode.LIVE}
+    mode_line = _mode_line(text, hw_mode, effective, switch_on)
 
     def at(ts: int) -> str:
         return dt_util.as_local(dt_util.utc_from_timestamp(ts)).strftime("%d/%m %H:%M")
@@ -337,19 +385,23 @@ def hw_plan_report(language: str | None, pattern: Any, plan: Any, enabled: bool,
             out[k] = iso(out[k])
         return out
 
+    if effective == Mode.OFF:
+        out = {"status": "off", "plan_state": "off", **head, "next_boost": None, "would_boost": []}
+        lines = [mode_line]
+        if pattern is None:
+            lines.append(text["learning"].format(days=MIN_DAYS))
+        else:
+            out["pattern"] = _pattern(pattern, p_big)
+        return {**out, "explanation": " ".join(lines)}
     if pattern is None:
         return {
             "status": "learning",
             "plan_state": "learning",
-            "enabled": enabled,
+            **head,
             "next_boost": None,
-            "explanation": text["learning"].format(days=MIN_DAYS),
+            "explanation": " ".join((mode_line, text["learning"].format(days=MIN_DAYS))),
         }
-    lines = []
-    if not enabled:
-        lines.append(text["off"])
-    elif mode == Mode.SHADOW:
-        lines.append(text["shadow"])
+    lines = [mode_line]
     chosen = list(plan.chosen) if plan is not None else []
     for c in chosen:
         lines.append(text["boost"].format(at=at(c.start), kwh=c.boost_kwh, cost=c.boost_cost,
@@ -372,11 +424,10 @@ def hw_plan_report(language: str | None, pattern: Any, plan: Any, enabled: bool,
         state = "no_slot"
         rules = [rule_text[k] for k, v in sorted(excluded.items(), key=lambda kv: -kv[1]) if v]
         lines.append(text["excluded"].format(rules=", ".join(rules)) if rules else text["nothing"])
-    big_hour = max(range(24), key=lambda h: pattern.big_hour[h])
     return {
         "status": "ready",
         "plan_state": state,
-        "enabled": enabled,
+        **head,
         "next_boost": iso(chosen[0].start) if chosen else None,
         "gain": round(chosen[0].value, 2) if chosen else None,
         "required_gain": round(required, 2) if required is not None else None,
@@ -384,20 +435,30 @@ def hw_plan_report(language: str | None, pattern: Any, plan: Any, enabled: bool,
         "would_boost": [cand(c) for c in chosen],
         "best_rejected": cand(rejected) if rejected else None,
         "value_24h": round(sum(c.value for c in chosen), 2),
-        "pattern": {
-            "days": pattern.days,
-            "cycles_per_day": round(pattern.cycles_per_day, 2),
-            "cycle_min": round(pattern.cycle_min, 1),
-            "p_hw_kw": round(pattern.p_hw_kw, 2),
-            "cop": round(pattern.cop, 2),
-            "big_draw_days": list(pattern.big_dates[-10:]),
-            "big_draw_share": round(pattern.big_rate, 2),
-            "big_draw_hour": big_hour,
-            "big_draw_heat_kwh": round(pattern.big_heat_kwh, 2),
-            "p_big_today": round(p_big[0], 2) if p_big[0] is not None else None,
-            "p_big_tomorrow": round(p_big[1], 2) if p_big[1] is not None else None,
-            "standing_loss_k_h": round(pattern.loss_k_h, 3),
-            "last_big_draw": iso(pattern.last_big),
-        },
+        "pattern": _pattern(pattern, p_big),
         "explanation": " ".join(lines),
+    }
+
+
+def _pattern(pattern: Any, p_big: tuple[float | None, float | None]) -> dict[str, Any]:
+    """The learned draw pattern, for the hot-water plan sensor (also while the control is off)."""
+
+    def iso(ts: int | None) -> str | None:
+        return dt_util.utc_from_timestamp(ts).isoformat() if ts else None
+
+    big_hour = max(range(24), key=lambda h: pattern.big_hour[h])
+    return {
+        "days": pattern.days,
+        "cycles_per_day": round(pattern.cycles_per_day, 2),
+        "cycle_min": round(pattern.cycle_min, 1),
+        "p_hw_kw": round(pattern.p_hw_kw, 2),
+        "cop": round(pattern.cop, 2),
+        "big_draw_days": list(pattern.big_dates[-10:]),
+        "big_draw_share": round(pattern.big_rate, 2),
+        "big_draw_hour": big_hour,
+        "big_draw_heat_kwh": round(pattern.big_heat_kwh, 2),
+        "p_big_today": round(p_big[0], 2) if p_big[0] is not None else None,
+        "p_big_tomorrow": round(p_big[1], 2) if p_big[1] is not None else None,
+        "standing_loss_k_h": round(pattern.loss_k_h, 3),
+        "last_big_draw": iso(pattern.last_big),
     }

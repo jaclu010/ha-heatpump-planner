@@ -14,7 +14,7 @@ from pytest_homeassistant_custom_component.common import async_mock_service
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.heatpump_planner import learner as learner_mod
-from custom_components.heatpump_planner.const import CONF_HW_ENABLED, CONF_HW_OUTPUT_ENTITY, DOMAIN
+from custom_components.heatpump_planner.const import CONF_HW_OUTPUT_ENTITY, DOMAIN
 from custom_components.heatpump_planner.core.types import ControlTier, Mode
 from custom_components.heatpump_planner.writer import now_ts
 
@@ -27,7 +27,8 @@ pytestmark = pytest.mark.usefixtures("runtime_env")
 async def entry(hass: HomeAssistant, freezer: Any, aioclient_mock: AiohttpClientMocker) -> Any:
     await prepare(hass, freezer, aioclient_mock)
     hass.states.async_set("switch.hw_boost", "off")
-    e = await setup_entry(hass, {CONF_HW_ENABLED: True, CONF_HW_OUTPUT_ENTITY: "switch.hw_boost"})
+    e = await setup_entry(hass, {CONF_HW_OUTPUT_ENTITY: "switch.hw_boost"})
+    await e.runtime_data.coordinator.async_set_hw_mode(Mode.LIVE)
     await advance(hass, freezer, 61)
     yield e
     await hass.config_entries.async_unload(e.entry_id)

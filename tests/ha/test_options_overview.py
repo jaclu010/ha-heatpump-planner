@@ -12,7 +12,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 
 from custom_components.heatpump_planner.const import (
     CONF_HEATER_CAP_ENTITY,
-    CONF_HW_ENABLED,
+    CONF_HW_ACTIVE_ENTITY,
     CONF_HW_OUTPUT_ENTITY,
     CONF_LOWER_ENTITIES,
     CONF_TARIFF_ENABLED,
@@ -29,7 +29,7 @@ PATHS = {"sensors": "Pump › Temperatures", "heat_pump": "Pump › Signals", "l
 
 def _facts(**kw: Any) -> dict[str, Any]:
     base = {"options": {}, "mode": Mode.SHADOW, "trust": "medium", "authority": 2, "max_authority": 5,
-            "heater": None, "lower": None, "hw_switch": True, "health": {}}  # fmt: skip
+            "heater": None, "lower": None, "hw": None, "hw_switch": True, "health": {}}  # fmt: skip
     return {**base, **kw}
 
 
@@ -86,16 +86,45 @@ def test_not_running() -> None:
 
 def test_parts_in_plain_words() -> None:
     opts = {CONF_HEATER_CAP_ENTITY: "number.heater_max", CONF_LOWER_ENTITIES: ["sensor.floor"],
-            CONF_HW_ENABLED: True, CONF_HW_OUTPUT_ENTITY: "switch.hw", CONF_TARIFF_ENABLED: True}  # fmt: skip
-    text, _, _ = overview("en", _facts(options=opts, mode=Mode.LIVE, heater=Mode.SHADOW), PATHS)
+            CONF_HW_OUTPUT_ENTITY: "switch.hw", CONF_TARIFF_ENABLED: True}  # fmt: skip
+    text, _, _ = overview("en", _facts(options=opts, mode=Mode.LIVE, heater=Mode.SHADOW, hw=Mode.LIVE), PATHS)
     assert "**Planner:** live, it writes the heat-curve offset." in text
     assert "**Model:** trust medium, 2 of at most 5 offset steps around the curve." in text
     assert "- Electric heater output: shadow (shows, does not write)" in text
     assert "- Floor heating / lower zone: sensors only, no setpoint output" in text
     assert "- Hot-water pre-charge: live" in text and "- Power tariff: on" in text
     assert "- Heartbeat lease: off" in text
-    off, _, _ = overview("en", _facts(options=opts, mode=Mode.LIVE, hw_switch=False), PATHS)
+    off, _, _ = overview("en", _facts(options=opts, mode=Mode.LIVE, hw=Mode.LIVE, hw_switch=False), PATHS)
     assert "- Hot-water pre-charge: set up, its switch is off" in off
+
+
+def test_hot_water_control_states() -> None:
+    """v0.4.8: the hot-water part follows the hot-water control select (and the planner mode for live); without
+    a boost output it says that live needs one and where to set it."""
+    out = {CONF_HW_ACTIVE_ENTITY: "binary_sensor.hw", CONF_HW_OUTPUT_ENTITY: "switch.hw"}
+    paths = {**PATHS, "hot_water": "Hot water"}
+
+    def part(lang: str = "en", **kw: Any) -> str:
+        text, _, _ = overview(lang, _facts(**kw), paths)
+        return next(
+            line for line in text.splitlines() if line.startswith("- Hot-water") or "Varmvatten" in line
+        )
+
+    assert part(options={}) == "- Hot-water pre-charge: not set up"
+    assert part(options=out, hw=Mode.OFF) == "- Hot-water pre-charge: off"
+    assert (
+        part(options=out, hw=Mode.SHADOW, mode=Mode.LIVE)
+        == "- Hot-water pre-charge: shadow (shows, does not write)"
+    )
+    assert part(options=out, hw=Mode.LIVE, mode=Mode.LIVE) == "- Hot-water pre-charge: live"
+    assert part(options=out, hw=Mode.LIVE, mode=Mode.SHADOW).endswith("shadow (shows, does not write)")
+    learn_only = {CONF_HW_ACTIVE_ENTITY: "binary_sensor.hw"}
+    text, summary, steps = overview("en", _facts(options=learn_only, hw=Mode.SHADOW), paths)
+    assert 'live needs a boost output: set "Boost control" in *Hot water*' in text
+    assert steps == [] and "nothing to look at" in summary  # shadow without an output is a valid setup
+    assert part(options=learn_only, hw=Mode.OFF) == "- Hot-water pre-charge: off"
+    sv = part("sv", options=learn_only, hw=Mode.SHADOW)
+    assert sv.startswith("- Varmvattenförladdning: skugga") and '"Styrning av höjning" i *Hot water*' in sv
 
 
 def test_missing_and_problem_inputs_link_to_their_steps() -> None:

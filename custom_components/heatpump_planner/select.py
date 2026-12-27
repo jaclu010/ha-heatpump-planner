@@ -1,4 +1,4 @@
-"""Mode select: off / shadow / live."""
+"""Mode selects: off / shadow / live (the planner, the floor heating, the heater and hot water)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import heater_configured, lower_configured
+from .const import heater_configured, hw_control_configured, lower_configured
 from .coordinator import PlannerCoordinator
 from .core.types import Mode
 from .entity import PlannerEntity
@@ -25,6 +25,8 @@ async def async_setup_entry(
         entities.append(LowerControlSelect(coordinator, "lower_control"))
     if heater_configured(coordinator.options):
         entities.append(HeaterControlSelect(coordinator, "heater_control"))
+    if hw_control_configured(coordinator.options):
+        entities.append(HotWaterControlSelect(coordinator, "hw_control"))
     async_add_entities(entities)
 
 
@@ -79,3 +81,22 @@ class HeaterControlSelect(PlannerEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.async_set_heater_mode(Mode(option))
+
+
+class HotWaterControlSelect(PlannerEntity, SelectEntity):
+    """v0.4.8 hot-water boost control: off / shadow / live (default shadow; replaces the hw_enabled option).
+    Live needs the boost output and boosts only while the planner is live too; leaving live ends a running
+    boost at once."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: PlannerCoordinator, key: str) -> None:
+        super().__init__(coordinator, key)
+        self._attr_options = [str(m) for m in Mode]
+
+    @property
+    def current_option(self) -> str:
+        return str(self.coordinator.hw_mode)
+
+    async def async_select_option(self, option: str) -> None:
+        await self.coordinator.async_set_hw_mode(Mode(option))

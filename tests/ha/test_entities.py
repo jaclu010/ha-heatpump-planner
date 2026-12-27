@@ -17,7 +17,6 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 
 from custom_components.heatpump_planner.const import (
     CONF_DAY_RATE,
-    CONF_HW_ENABLED,
     CONF_HW_OUTPUT_ENTITY,
     CONF_METER_ENTITY,
     CONF_NIGHT_RATE,
@@ -48,7 +47,7 @@ DIAGNOSTIC = {
 }
 EXTRA = {
     CONF_TARIFF_ENABLED: True, CONF_METER_ENTITY: "sensor.meter", CONF_DAY_RATE: 50.0, CONF_NIGHT_RATE: 20.0,
-    CONF_HW_ENABLED: True, CONF_HW_OUTPUT_ENTITY: "switch.hw_boost",
+    CONF_HW_OUTPUT_ENTITY: "switch.hw_boost",
 }  # fmt: skip
 
 
@@ -83,6 +82,7 @@ async def test_every_key_with_translation(hass: HomeAssistant, started: Any) -> 
     expected = {k: set(v) for k, v in BASE_KEYS.items()}
     expected["sensor"] |= {"month_peak_day", "month_peak_night", "next_hot_water_boost"}
     expected["switch"] |= {"hw_boost_enabled", "tariff_active"}
+    expected["select"] |= {"hw_control"}  # v0.4.8
     assert _keys(hass, started.entry_id) == expected
     for e in er.async_entries_for_config_entry(er.async_get(hass), started.entry_id):
         key = e.unique_id.removeprefix(f"{started.entry_id}_")

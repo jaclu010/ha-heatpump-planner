@@ -127,11 +127,13 @@ async def prepare(
 
 
 async def setup_entry(hass: HomeAssistant, options: dict[str, Any] | None = None, *,
-                      entry_id: str = "planner1") -> MockConfigEntry:  # fmt: skip
+                      entry_id: str = "planner1", minor_version: int = 2) -> MockConfigEntry:  # fmt: skip
+    """A loaded entry at the current config-entry version (1.2); an older `minor_version` runs the migration."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Planner",
         entry_id=entry_id,
+        minor_version=minor_version,
         unique_id=OUTPUT,
         data={CONF_OUTPUT_ENTITY: OUTPUT},
         options={**OPTIONS, **(options or {})},

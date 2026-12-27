@@ -24,6 +24,7 @@ from homeassistant.const import (
     RESTART_EXIT_CODE,
 )
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -60,7 +61,6 @@ from .const import (
     CONF_HW_AVOID_TARIFF_DAY,
     CONF_HW_BIG_DRAW_C,
     CONF_HW_DURATION_MIN,
-    CONF_HW_ENABLED,
     CONF_HW_KWH,
     CONF_HW_LUX_STOP_C,
     CONF_HW_MAX_PER_DAY,
@@ -92,6 +92,7 @@ from .const import (
     CONF_UP_PER_WRITE,
     CONF_USER_HOLD_MIN,
     DEFAULT_HEATER_MODE,
+    DEFAULT_HW_MODE,
     DEFAULT_LOWER_MODE,
     DOMAIN,
     OPTION_DEFAULTS,
@@ -348,6 +349,13 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self.hw_plan: HwPlan | None = None  # last pre-charge plan (also computed in shadow / disabled)
         self._hw_plan_slot0: int | None = None
         self.hw_report: dict[str, Any] = {}
+        # v0.4.8 hot-water control select (off / shadow / live); live needs the boost output, else shadow
+        self.hw_mode = Mode(hw_stored.get("mode") or DEFAULT_HW_MODE)
+        if self.hw_mode == Mode.LIVE and not self.options.get(CONF_HW_OUTPUT_ENTITY):
+            self.hw_mode = Mode.SHADOW
+        # shadow: the boosts the plan would make (logged as would-boosts); the planner's inputs see only the
+        # boosts of a live control (`hw_blocks`)
+        self.hw_would_blocks: tuple[HwBlock, ...] = ()
         self._fc_hour: int | None = None
         self._grid_hour: int | None = None
         self._short_since: int | None = None
@@ -520,8 +528,9 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             await self.rt.writer.async_set_mode(mode, now)
             await self._lower_set_effective()
             await self._heater_set_effective()
-            if old == Mode.LIVE:
+            if effective_mode(self.hw_mode, old) == Mode.LIVE and self.hw_effective() != Mode.LIVE:
                 await self.rt.hw.async_end_boost()
+            self._hw_planned = None  # the hot-water report follows the planner mode
             self.rt.sampler.note("mode_live", now, 1.0 if mode == Mode.LIVE else 0.0)
             _LOGGER.info("Mode %s -> %s", old, mode)
             await self.async_save_now()
@@ -552,6 +561,28 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self.async_update_listeners()
         self.request_replan("heater_mode")
 
+    def hw_effective(self) -> Mode:
+        """v0.4.8: the mode hot-water boosts run in: live only while the select and the planner are live."""
+        return effective_mode(self.hw_mode, self.mode)
+
+    async def async_set_hw_mode(self, mode: Mode) -> None:
+        """v0.4.8 hot-water control select. Live needs the boost output (refused otherwise); leaving live ends a
+        running boost at once (the normal option, or the switch off)."""
+        if mode == Mode.LIVE and not self.options.get(CONF_HW_OUTPUT_ENTITY):
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="hw_live_needs_output")
+        async with self._lock:
+            if mode == self.hw_mode:
+                return
+            was_live = self.hw_effective() == Mode.LIVE
+            _LOGGER.info("Hot-water control %s -> %s", self.hw_mode, mode)
+            self.hw_mode = mode
+            if was_live and self.hw_effective() != Mode.LIVE:
+                await self.rt.hw.async_end_boost()
+            self._hw_planned = None  # replan the boosts for the new mode
+            await self.async_save_now()
+        self.async_update_listeners()
+        self.request_replan("hw_mode")
+
     async def _heater_set_effective(self) -> None:
         hw = self.rt.heater_writer
         if hw is not None:
@@ -570,6 +601,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
     async def async_set_setting(self, key: str, value: Any) -> None:
         """Runtime entity change: persist and replan (no reload)."""
         self.settings[key] = value
+        if key == SETTING_HW_BOOST_ENABLED:
+            self._hw_planned = None  # the hot-water report says whether the switch lets boosts through
         self.async_schedule_save()
         self.async_update_listeners()
         self.request_replan(f"setting:{key}")
@@ -604,6 +637,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 **rt.hw.as_dict(),
                 "blocks": serialize.dump(list(self.hw_blocks)),
                 "pattern": self.hw_pattern.as_dict() if self.hw_pattern else None,
+                "mode": str(self.hw_mode),
             },
             "price_history": self.price_history.to_dict(),
             "nowcast": {"night_bias": self.nowcast.night_bias, "night_bias_ts": self.nowcast.night_bias_ts},
@@ -689,6 +723,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             price=None, health={k: str(v) for k, v in snap.health().items()}, explanation="",
         )  # fmt: skip
         self.records.append(record)
+        self._hw_planned = None  # planned again once the planner runs
+        self.hw_report = self._hw_report(now)  # v0.4.8: says that nothing is planned
         if lower_configured(self.options):  # the lower zone shows its temperature and that nothing is planned
             t_low, sigma = lower_room(self.options, snap.lower)
             self.lower_report = {**self.lower_report, "effective_mode": str(Mode.OFF), "mode": str(self.lower_mode),
@@ -773,7 +809,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                            result: PlanResult | None, prices: PriceSeries | None) -> None:  # fmt: skip
         """After the write: hot water, lease, peaks, savings and repair issues."""
         rt = self.rt
-        hw_event = await rt.hw.async_tick(now, self.hw_blocks, self.mode, snap)
+        hw_event = await rt.hw.async_tick(now, self.hw_exec_blocks(), self.hw_effective(), snap)
         if hw_event in ("started", "ended"):
             self.request_replan(f"hw_{hw_event}")
         await rt.writer.async_lease_beat(now, self._lease_extra())
@@ -1199,16 +1235,22 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                  ref: float, snap: InputSnapshot, ts_now: float | None) -> None:  # fmt: skip
         """Select hot-water boosts at most once per hour and whenever the known prices change.
 
-        With a learned draw pattern the pre-charge plan (core.hwmodel) is computed every time, also in shadow
-        or with hot water disabled, and reported; it drives the boosts when hot water is enabled. Without a
-        pattern (too little data) the v0.2 cheapest-window selection runs as before.
+        v0.4.8, by the hot-water control select: off plans nothing (the pattern is still learned); shadow
+        computes and reports the plan, its boosts are only logged as would-boosts (`hw_would_blocks`); live
+        runs them (`hw_blocks`, also what the heating plan sees). With a learned draw pattern the plan is the
+        pre-charge plan (core.hwmodel); without one (too little data) the v0.2 cheapest-window selection.
         """
         o = self.options
-        enabled = bool(o.get(CONF_HW_ENABLED) and o.get(CONF_HW_OUTPUT_ENTITY))
+        enabled = self.hw_mode == Mode.LIVE and bool(o.get(CONF_HW_OUTPUT_ENTITY))
         key = (now // HOUR_S, prices.known_until)
         if self._hw_planned == key:
             return
         self._hw_planned = key
+        if self.hw_mode == Mode.OFF:
+            self.hw_plan, self.hw_blocks, self.hw_would_blocks = None, (), ()
+            self.hw_report = self._hw_report(now)
+            return
+        current = self.hw_blocks if enabled else self.hw_would_blocks
         tz = self.hass.config.time_zone
         temp = snap.hw_temp.value if snap.hw_temp.health == Health.OK else None
         avoid = ("day",) if o.get(CONF_HW_AVOID_TARIFF_DAY) else ()
@@ -1228,7 +1270,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             try:
                 self.hw_plan = plan_precharge(
                     self.hw_pattern, self._hw_tank(), prices, comfort, tariff, tz, settings,
-                    self.rt.hw.last_boost_ts, self.hw_blocks if enabled else (), ref, now, temp, dm_now,
+                    self.rt.hw.last_boost_ts, current, ref, now, temp, dm_now,
                     model.dm, ts_now,
                 )  # fmt: skip
                 self._hw_plan_slot0 = align_down(now)
@@ -1237,12 +1279,12 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 self.hw_plan = None
         else:
             self.hw_plan = None
-        self.hw_report = self._hw_report(now, enabled)
-        if not enabled:
-            self.hw_blocks = ()
-            return
+        self.hw_report = self._hw_report(now)
         if self.hw_plan is not None:
-            self.hw_blocks = self.hw_plan.blocks
+            self._set_hw_blocks(enabled, self.hw_plan.blocks)
+            return
+        if not o.get(CONF_HW_OUTPUT_ENTITY):  # v0.2 selection: only with an output to boost on
+            self._set_hw_blocks(enabled, ())
             return
         settings_v2 = HwSettings(
             enabled=True,
@@ -1255,10 +1297,17 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             avoid_tariff_groups=avoid,
             start_below_c=start_below,
         )
-        self.hw_blocks = plan_boosts(prices, comfort, tariff, tz, settings_v2,
-                                     self.rt.hw.last_boost_ts, self.hw_blocks, ref, now)  # fmt: skip
+        self._set_hw_blocks(enabled, plan_boosts(prices, comfort, tariff, tz, settings_v2,
+                                                 self.rt.hw.last_boost_ts, current, ref, now))  # fmt: skip
 
-    def _hw_report(self, now: int, enabled: bool) -> dict[str, Any]:
+    def _set_hw_blocks(self, live: bool, blocks: tuple[HwBlock, ...]) -> None:
+        self.hw_blocks, self.hw_would_blocks = (tuple(blocks), ()) if live else ((), tuple(blocks))
+
+    def hw_exec_blocks(self) -> tuple[HwBlock, ...]:
+        """The boosts the executor runs (live) or logs as would-boosts (shadow)."""
+        return self.hw_blocks if self.hw_mode == Mode.LIVE else self.hw_would_blocks
+
+    def _hw_report(self, now: int) -> dict[str, Any]:
         """What the hot-water plan would do (shadow) and what it learned, for the hot-water plan sensor."""
         pat = self.hw_pattern
         if not self.options.get(CONF_HW_ACTIVE_ENTITY):
@@ -1270,7 +1319,14 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             if pat is not None
             else (None, None)
         )
-        return hw_plan_report(self.hass.config.language, pat, self.hw_plan, enabled, self.mode, p_big)
+        report = hw_plan_report(self.hass.config.language, pat, self.hw_plan, self.hw_mode, self.hw_effective(),
+                                p_big, bool(self.settings.get(SETTING_HW_BOOST_ENABLED)))  # fmt: skip
+        hw = self.rt.hw
+        last = hw.would_boosts[-1] if hw.would_boosts else None
+        # v0.4.8, as the heater's would_writes_24h: what shadow would have switched
+        report["would_boosts_24h"] = hw.would_boosts_24h(now)
+        report["last_would_boost"] = dt_util.utc_from_timestamp(last).isoformat() if last else None
+        return report
 
     # --- step 5: tier and plan --------------------------------------------------------------------------------
 
@@ -2066,7 +2122,8 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             lambda: issues.create_outdoor_sun_bias(hass, eid),
             issues.delete_outdoor_sun_bias,
         )
-        hw_stale = bool(self.options.get(CONF_HW_ENABLED)) and snap.hw_temp.health not in (
+        hw_live = self.hw_mode == Mode.LIVE and bool(self.options.get(CONF_HW_OUTPUT_ENTITY))
+        hw_stale = hw_live and snap.hw_temp.health not in (
             Health.OK,
             Health.NOT_CONFIGURED,
         )
@@ -2153,7 +2210,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                prices: PriceSeries | None, comfort: ComfortSchedule | None, inp: PlanInputs | None = None) -> PlannerState:  # fmt: skip
         rt = self.rt
         t_in, sigma = rt.estimator.zone()
-        hw_next = next((b for b in self.hw_blocks if b.end > now), None)
+        hw_next = next((b for b in self.hw_exec_blocks() if b.end > now), None)
         quiet_notes = sanitize(self._comfort_settings())[1]  # quiet-time fallbacks
         return PlannerState(
             now=now, mode=self.mode, tier=tier, plan=result, decision=decision, record=record,
@@ -2166,7 +2223,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             would_write=decision.value if decision is not None and self.mode == Mode.SHADOW else None,
             warnings=tuple(dict.fromkeys((*warnings, *(result.warnings if result else ()), *quiet_notes))),
             prices=prices, p_ref=inp.p_ref if inp is not None else None, comfort=comfort,
-            estimator=rt.estimator.state, inputs=snap, hw_blocks=self.hw_blocks, hw=rt.hw.as_dict(),
+            estimator=rt.estimator.state, inputs=snap, hw_blocks=self.hw_exec_blocks(), hw=rt.hw.as_dict(),
             writes_24h=rt.writer.writes_last_24h(now),
             tariff_rates={g.name: g.rate for g in rt.tariff.spec.groups} if rt.tariff.spec else {},
             settings=dict(self.settings), regime_breaks=tuple(rt.learner.regime_breaks),

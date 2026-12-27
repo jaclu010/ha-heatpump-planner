@@ -15,7 +15,6 @@ from custom_components.heatpump_planner.const import (
     CONF_DM_ENTITY,
     CONF_HW_AVOID_TARIFF_DAY,
     CONF_HW_BOOST_OPTION,
-    CONF_HW_ENABLED,
     CONF_HW_MIN_SPREAD_PCT,
     CONF_HW_NORMAL_OPTION,
     CONF_HW_OUTPUT_ENTITY,
@@ -52,7 +51,6 @@ STATE_CHANGING = (
     ("input_datetime", "set_datetime"),
 )
 OPTS = {
-    CONF_HW_ENABLED: True,
     CONF_HW_OUTPUT_ENTITY: HW_SELECT,
     CONF_HW_BOOST_OPTION: "Boost",
     CONF_HW_NORMAL_OPTION: "Normal",
@@ -71,6 +69,7 @@ async def test_zero_state_changing_calls_over_24h(
     calls = [c for domain, service in STATE_CHANGING for c in [async_mock_service(hass, domain, service)]]
     entry = await setup_entry(hass, OPTS)
     coordinator = entry.runtime_data.coordinator
+    await coordinator.async_set_hw_mode(Mode.LIVE)  # v0.4.8: shadow only through the planner mode
     await coordinator.async_set_setting(SETTING_HW_BOOST_ENABLED, True)
     assert coordinator.mode == Mode.SHADOW
 

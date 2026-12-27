@@ -108,7 +108,6 @@ from .const import (
     CONF_HW_BIG_DRAW_C,
     CONF_HW_BOOST_OPTION,
     CONF_HW_DURATION_MIN,
-    CONF_HW_ENABLED,
     CONF_HW_KWH,
     CONF_HW_LUX_STOP_C,
     CONF_HW_MAX_PER_DAY,
@@ -944,7 +943,6 @@ def validate_power_tariff(data: Mapping[str, Any]) -> dict[str, str]:
 
 def hot_water_schema() -> vol.Schema:
     return vol.Schema({
-        _opt(CONF_HW_ENABLED): BooleanSelector(),
         vol.Optional(CONF_HW_OUTPUT_ENTITY): _entity(["select", "input_select", "switch", "input_boolean"]),
         _opt(CONF_HW_DURATION_MIN): _number(10, 240, 5, "min"),
         _opt(CONF_HW_START_BELOW_C): _number(20, 70, 1, "°C"),
@@ -1039,8 +1037,6 @@ def validate_heater(hass: HomeAssistant, data: Mapping[str, Any]) -> dict[str, s
 
 
 def validate_hot_water(data: Mapping[str, Any]) -> dict[str, str]:
-    if data.get(CONF_HW_ENABLED) and not data.get(CONF_HW_OUTPUT_ENTITY):
-        return {CONF_HW_OUTPUT_ENTITY: "hw_output_required"}
     temps = [float(data.get(k, OPTION_DEFAULTS[k])) for k in (CONF_HW_BIG_DRAW_C, CONF_HW_NORMAL_START_C,
                                                                CONF_HW_NORMAL_STOP_C, CONF_HW_LUX_STOP_C)]  # fmt: skip
     big, start, stop, lux = temps

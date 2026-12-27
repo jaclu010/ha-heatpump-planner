@@ -46,7 +46,6 @@ from custom_components.heatpump_planner.const import (
     CONF_HP_POWER_FOR_BASE,
     CONF_HW_ACTIVE_ENTITY,
     CONF_HW_ACTIVE_STATES,
-    CONF_HW_ENABLED,
     CONF_HW_TEMP_ENTITY,
     CONF_INDOOR_ENTITIES,
     CONF_INTERVAL_MIN,
@@ -146,7 +145,6 @@ OPTIONS: dict[str, Any] = {  # every optional feature on, synthetic entity ids
     CONF_NIGHT_RATE_ENTITY: "sensor.power_rate_night", CONF_NIGHT_START: "22:00:00",
     CONF_NIGHT_END: "07:00:00", CONF_HP_POWER_FOR_BASE: "sensor.hp_power",
     CONF_LEASE_ENABLED: True, CONF_LEASE_KIND: "mqtt",
-    CONF_HW_ENABLED: False,
 }  # fmt: skip
 STATE_CHANGING = {
     ("number", "set_value"),

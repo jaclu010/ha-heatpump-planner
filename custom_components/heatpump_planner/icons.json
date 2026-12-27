@@ -75,6 +75,10 @@
           "live": "mdi:play-circle-outline"
         }
       },
+      "hw_control": {
+        "default": "mdi:water-boiler",
+        "state": { "off": "mdi:power-off", "shadow": "mdi:eye-outline", "live": "mdi:play-circle-outline" }
+      },
       "mode": {
         "default": "mdi:power-settings",
         "state": { "off": "mdi:power-off", "shadow": "mdi:eye-outline", "live": "mdi:play-circle-outline" }

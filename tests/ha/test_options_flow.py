@@ -168,9 +168,10 @@ async def test_validation_errors(hass: HomeAssistant, entry: MockConfigEntry) ->
     assert result["errors"] == {"meter_entity": "meter_required"}
     result = await configure(hass, result["flow_id"], {**tariff, "meter_entity": "sensor.meter"}, "options")
     assert result["errors"] == {"base": "rate_required"}
-    result = await open_step(hass, entry, "hot_water")
-    result = await configure(hass, result["flow_id"], {"hw_enabled": True, "tank": {}}, "options")
-    assert result["errors"] == {"hw_output_entity": "hw_output_required"}
+    result = await open_step(hass, entry, "hot_water")  # v0.4.8: no checkbox; the temperatures still checked
+    bad = {"tank": {"hw_normal_start_c": 50, "hw_normal_stop_c": 45}}
+    result = await configure(hass, result["flow_id"], bad, "options")
+    assert result["errors"] == {"base": "hw_temperature_order"}
 
 
 async def test_folded_fields_keep_their_option_keys(
@@ -212,14 +213,14 @@ async def test_power_tariff_sections(
 async def test_hot_water_select_options(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     hass.states.async_set("select.hw_mode", "Normal", {"options": ["Normal", "Engångshöjning", "3 timmar"]})
     result = await open_step(hass, entry, "hot_water")
-    result = await configure(hass, result["flow_id"], {"hw_enabled": True, "hw_output_entity": "select.hw_mode",
-                                                       "tank": {}}, "options")  # fmt: skip
+    result = await configure(hass, result["flow_id"], {"hw_output_entity": "select.hw_mode", "tank": {}},
+                             "options")  # fmt: skip
     assert result["step_id"] == "hw_boost_option"
     options = result["data_schema"].schema
     boost = next(v for k, v in options.items() if str(k) == "hw_boost_option")
     assert [o["value"] for o in boost.config["options"]] == ["Normal", "Engångshöjning", "3 timmar"]
     await save(hass, result, {"hw_boost_option": "Engångshöjning", "hw_normal_option": "Normal"})
-    assert entry.options["hw_boost_option"] == "Engångshöjning" and entry.options["hw_enabled"] is True
+    assert entry.options["hw_boost_option"] == "Engångshöjning" and "hw_enabled" not in entry.options
 
 
 async def test_price_and_weather_menus(

@@ -177,7 +177,7 @@ CONF_DAY_RATE_SUMMER: Final = "day_rate_summer"
 CONF_NIGHT_RATE_SUMMER: Final = "night_rate_summer"
 
 # --- Options: hot water -------------------------------------------------------------------------------------
-CONF_HW_ENABLED: Final = "hw_enabled"
+CONF_HW_ENABLED: Final = "hw_enabled"  # retired in v0.4.8 (the hw_control select); read by the migration only
 CONF_HW_OUTPUT_ENTITY: Final = "hw_output_entity"
 CONF_HW_BOOST_OPTION: Final = "hw_boost_option"
 CONF_HW_NORMAL_OPTION: Final = "hw_normal_option"
@@ -381,7 +381,6 @@ OPTION_DEFAULTS: Final[dict[str, Any]] = {
     CONF_BASE_QUANTILE: d.BASE_QUANTILE,
     CONF_METER_MAX_KW: d.METER_MAX_KW,
     CONF_TARIFF_SUMMER_MONTHS: [],
-    CONF_HW_ENABLED: False,
     CONF_HW_DURATION_MIN: d.HW_DURATION_MIN,
     CONF_HW_START_BELOW_C: d.HW_START_BELOW_C,
     CONF_HW_MAX_PER_DAY: d.HW_MAX_PER_DAY,
@@ -465,6 +464,7 @@ SETTING_DEFAULTS: Final[dict[str, Any]] = {
 DEFAULT_MODE: Final = Mode.SHADOW
 DEFAULT_LOWER_MODE: Final = Mode.SHADOW  # v0.4 floor-heating control (select), independent of the mode
 DEFAULT_HEATER_MODE: Final = Mode.SHADOW  # v0.4.2 heater control (select), independent of the mode
+DEFAULT_HW_MODE: Final = Mode.SHADOW  # v0.4.8 hot-water control (select), independent of the mode
 
 
 LOWER_ENTITY_KEYS: Final = frozenset(
@@ -480,6 +480,14 @@ HEATER_ENTITY_KEYS: Final = frozenset(
 def heater_configured(options: dict[str, Any] | Any) -> bool:
     """v0.4.2: the heater max-power output is configured."""
     return bool(options.get(CONF_HEATER_CAP_ENTITY))
+
+
+HW_ENTITY_KEYS: Final = frozenset({"hw_control"})
+
+
+def hw_control_configured(options: dict[str, Any] | Any) -> bool:
+    """v0.4.8: the hot-water control select exists (hot-water learning or a boost output is configured)."""
+    return bool(options.get(CONF_HW_ACTIVE_ENTITY) or options.get(CONF_HW_OUTPUT_ENTITY))
 
 
 def lower_configured(options: dict[str, Any] | Any) -> bool:

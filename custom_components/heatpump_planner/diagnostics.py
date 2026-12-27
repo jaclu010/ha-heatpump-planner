@@ -90,7 +90,14 @@ async def async_get_config_entry_diagnostics(
                 "keys": len(rt.tariff.profile),
                 "max_kw": max(rt.tariff.profile.values(), default=None),
             },
-            "hot_water": {**rt.hw.as_dict(), "blocks": serialize.dump(list(coord.hw_blocks))},
+            "hot_water": {
+                **rt.hw.as_dict(),
+                "mode": str(coord.hw_mode),  # v0.4.8 hot-water control select
+                "effective_mode": str(coord.hw_effective()),
+                "blocks": serialize.dump(list(coord.hw_blocks)),
+                "would_blocks": serialize.dump(list(coord.hw_would_blocks)),
+                "would_boosts_24h": rt.hw.would_boosts_24h(now),
+            },
             "savings": coord.savings,
             "forecast_err": coord.fc_err.to_dict(),
             "forecast_verify": {**coord.forecast_report(), "state": coord.fc_verify.to_dict()},  # v0.4.4

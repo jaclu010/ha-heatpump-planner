@@ -885,9 +885,8 @@
       },
       "hot_water": {
         "title": "Varmvatten",
-        "description": "Planera varmvattnet efter förväntad förbrukning: den lär sig när varmvatten används och förladdar tanken under billiga timmar när det sparar pengar. Av som standard; givaren \"Varmvattenplan\" visar vad den skulle göra.",
+        "description": "Planera varmvattnet efter förväntad förbrukning: den lär sig när varmvatten används och förladdar tanken under billiga timmar när det sparar pengar. Om den bara visar eller också gör höjningarna väljer du med \"Varmvattenstyrning\" (Av / Skugga / Live) på enhetssidan; skugga är standard och givaren \"Varmvattenplan\" visar då vad den skulle göra.",
         "data": {
-          "hw_enabled": "Varmvattenhöjning",
           "hw_output_entity": "Styrning av höjning",
           "hw_duration_min": "Höjningens längd",
           "hw_start_below_c": "Höj bara under",
@@ -898,7 +897,6 @@
           "hw_avoid_tariff_day": "Undvik dagfönstret för effektavgift"
         },
         "data_description": {
-          "hw_enabled": "Gör extra varmvatten när det är billigt.",
           "hw_output_entity": "En select (t.ex. engångshöjning) eller en brytare.",
           "hw_start_below_c": "Varmvattentemperatur.",
           "hw_min_spread_pct": "Minsta nettovinst, i procent av referenspriset per kWh av höjningen."
@@ -1132,7 +1130,6 @@
       "offset_range": "Lägsta förskjutning måste vara under den högsta, med reservvärdet emellan.",
       "meter_required": "Effektavgiften kräver en fastighetsmätare.",
       "rate_required": "Ange pris eller prisgivare för varje aktiv grupp.",
-      "hw_output_required": "Välj entiteten som startar en varmvattenhöjning.",
       "indoor_weights_zero": "Minst en givare måste ha en vikt större än 0.",
       "hw_temperature_order": "Temperaturerna måste stiga: stort uttag < normal start < normal stopp ≤ stopp vid höjning.",
       "lower_sensor_required": "En börvärdesutgång kräver minst en rumsgivare i undre zonen.",
@@ -1282,7 +1279,8 @@
           "boost": "Förladdning föreslås",
           "not_worth_it": "Ingen förladdning lönar sig",
           "no_slot": "Ingen möjlig tid",
-          "learning": "Lär sig tappmönstret"
+          "learning": "Lär sig tappmönstret",
+          "off": "Av"
         }
       },
       "lower_setpoint": {
@@ -1338,6 +1336,14 @@
       },
       "heater_control": {
         "name": "Elpatronstyrning",
+        "state": {
+          "off": "Av",
+          "shadow": "Skugga",
+          "live": "Live"
+        }
+      },
+      "hw_control": {
+        "name": "Varmvattenstyrning",
         "state": {
           "off": "Av",
           "shadow": "Skugga",
@@ -1429,6 +1435,9 @@
     },
     "peak_not_found": {
       "message": "Ingen månadstopp vid den tiden."
+    },
+    "hw_live_needs_output": {
+      "message": "Varmvattenstyrningen kan inte gå live utan en utgång för höjningen. Välj \"Styrning av höjning\" under Konfigurera → Varmvatten, eller använd Skugga."
     }
   },
   "issues": {
