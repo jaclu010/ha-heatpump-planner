@@ -15,8 +15,16 @@ floor heating, so the boosts can be watched before they are switched.
   it is off. *Shadow*: the plan is made and shown, nothing is switched; the
   logbook notes each boost it would have made, and the sensor counts them
   (`would_boosts_24h`, `last_would_boost`). *Live*: the boosts are switched as
-  before, while the planner is live too and the *Hot-water boosting* switch is
-  on. The select is there once hot-water learning or a boost output is set up.
+  before, while the planner is live too. The select is there once hot-water
+  learning or a boost output is set up.
+- **One control for hot water.** The *Hot-water boosting* switch
+  (*Varmvattenhöjning*) is gone; the select alone decides whether boosts are
+  switched. Its entity is removed on upgrade, so no unavailable switch is left
+  behind.
+- **Manual boost.** The *Boost hot water* action is refused while the
+  hot-water control is off or no boost output is set (and, as before, while
+  the planner is not live). In shadow and live it runs: it is your own
+  command.
 - **Live needs an output.** Choosing live without a boost output is refused
   with a message that points to *Styrning av höjning* / *Boost control* under
   Configure → Hot water. Shadow and off work without one.
@@ -27,7 +35,7 @@ floor heating, so the boosts can be watched before they are switched.
 - **Hot-water plan sensor.** New state *Off*, and the attributes `mode` and
   `effective_mode`. The explanation starts with what the control does now:
   off, shadow ("this is what it would do") or live, including when the planner
-  is in shadow or off, or the boosting switch is off (en, sv). `enabled` now
+  is in shadow or off (en, sv). `enabled` now
   means the hot-water control is live.
 - **Options.** The *Hot-water boosts* checkbox (*Varmvattenhöjning*) is gone
   from Configure → Hot water; the rest of the step is unchanged. The overview
@@ -40,10 +48,11 @@ floor heating, so the boosts can be watched before they are switched.
   package constraints: an unpinned habluetooth 10 (December 2026) had removed
   a function the plugin patches, so every test errored at setup.
 
-**Upgrading.** The checkbox's setting moves to the select once, so nothing
-changes: with *Hot-water boosts* ticked and a boost output set the select
-starts at *live*, otherwise at *shadow* (the old unticked state also only
-showed the plan; shadow adds the would-boost notes). Entity ids are
+**Upgrading.** The checkbox and the switch move to the select once, so
+nothing changes: with *Hot-water boosts* ticked, a boost output set and the
+*Hot-water boosting* switch on, the select starts at *live*; otherwise at
+*shadow* (boosts were not switched before either; shadow adds the
+would-boost notes). Entity ids are
 unchanged; the config entry moves to version 1.2.
 
 ## 0.4.7 – 2026-12-24

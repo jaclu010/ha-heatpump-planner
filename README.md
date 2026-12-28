@@ -657,7 +657,8 @@ minimum spread.
 shadow) decides what happens with the plan, like the heater and floor-heating selects: *off* plans no boosts (the
 draw pattern is still learned, and the sensor says it is off), *shadow* plans and reports but switches nothing (the
 logbook and `would_boosts_24h` show the boosts it would have made), *live* switches the boost output, but only
-while the planner is live too and the *Hot-water boosting* switch is on. Live needs a boost output (*Boost
+while the planner is live too; it is the one control for the boosts (v0.4.8 retired the *Hot-water boosting*
+switch). Live needs a boost output (*Boost
 control* under Configure → Hot water) and is refused without one. Leaving live (the select, the planner mode or
 unloading the integration) during a boost ends it at once: the normal option is selected again, or the switch is
 turned off. The select exists once hot-water learning or a boost output is configured.
@@ -737,7 +738,6 @@ configuration entities (v0.4.7; before, only those marked config).
 | Night settings (switch); Quiet night (switch); No boosting at night (switch, config) | see below |
 | Night setback, Night floor | −2–4 °C (negative: a warmer night), 10–24 °C |
 | Night starts / Night ends, workdays / Night ends, weekends (time) | start 18:00–23:59, end 00:00–12:00 |
-| Hot-water boosting (switch) | only when a hot-water output is set |
 | Hot-water control (select) | off / shadow / live, with hot-water learning or a boost output (default shadow; live needs the boost output and the planner live; v0.4.8, replaces the *Hot-water boosts* option) |
 | Floor-heating control (select) | off / shadow / live, only with a lower zone (default shadow; live needs the planner live) |
 | Comfort target downstairs | 15–25 °C, only with a lower zone |
@@ -789,7 +789,7 @@ All actions take an optional `config_entry_id`, which is needed only when you ha
 | `heatpump_planner.remove_regime_break` | Remove the regime break within 10 minutes of `at`. |
 | `heatpump_planner.set_override` | Hold `offset` for `duration` (10 min – 24 h); written in live mode. |
 | `heatpump_planner.clear_override` | End the override. |
-| `heatpump_planner.boost_hot_water` | Start a hot-water boost now (live mode only). |
+| `heatpump_planner.boost_hot_water` | Start a hot-water boost now. Needs the planner live, a boost output and the *Hot-water control* not off; in shadow and live it runs, since you ask for it yourself (v0.4.8). |
 | `heatpump_planner.clear_month_peak` | Remove a wrong power-tariff peak of this month: the one containing `start`, or without `start` the highest peak of each group. That interval is never counted again this month and the next peak takes its place. |
 | `heatpump_planner.get_plan` | Returns the plan, trajectory, explanation, input health, model and prices. |
 
