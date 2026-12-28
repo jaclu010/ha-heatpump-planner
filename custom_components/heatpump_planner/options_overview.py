@@ -17,7 +17,6 @@ from .const import (
     CONF_LOWER_SETPOINT_ENTITIES,
     CONF_TARIFF_ENABLED,
     DOMAIN,
-    SETTING_HW_BOOST_ENABLED,
     SETTING_MAX_AUTHORITY,
     heater_configured,
     hw_control_configured,
@@ -74,7 +73,6 @@ _TEXT: dict[str, dict[str, Any]] = {
             "on": "on",
             "off": "off",
             "no_output": "sensors only, no setpoint output",
-            "switch_off": "set up, its switch is off",
             "hw_no_output": 'shadow (shows, does not switch); live needs a boost output: set "Boost control" in '
             "*{path}*",
         },
@@ -139,7 +137,6 @@ _TEXT: dict[str, dict[str, Any]] = {
             "on": "på",
             "off": "av",
             "no_output": "bara givare, ingen börvärdesutgång",
-            "switch_off": "inställd, dess brytare är av",
             "hw_no_output": 'skugga (visar, kopplar inte); live kräver en utgång för höjningen: välj "Styrning av '
             'höjning" i *{path}*',
         },
@@ -204,7 +201,7 @@ def facts(entry: ConfigEntry, options: Mapping[str, Any]) -> dict[str, Any]:
     rt = getattr(entry, "runtime_data", None)
     c = getattr(rt, "coordinator", None)
     out: dict[str, Any] = {"options": options, "mode": None, "trust": None, "authority": None,
-                           "max_authority": None, "heater": None, "lower": None, "hw": None, "hw_switch": True,
+                           "max_authority": None, "heater": None, "lower": None, "hw": None,
                            "health": {}}  # fmt: skip
     if c is None:
         return out
@@ -218,7 +215,6 @@ def facts(entry: ConfigEntry, options: Mapping[str, Any]) -> dict[str, Any]:
     out["heater"] = effective_mode(c.heater_mode, c.mode)
     out["lower"] = effective_mode(c.lower_mode, c.mode)
     out["hw"] = c.hw_mode  # v0.4.8 hot-water control select
-    out["hw_switch"] = bool(settings.get(SETTING_HW_BOOST_ENABLED, True))
     health = getattr(c.data, "health", None) if c.data is not None else None  # as of the last tick
     out["health"] = {k: str(v) for k, v in (health or {}).items()}
     return out
@@ -240,7 +236,7 @@ def overview(
         return states[mode] if mode is not None else states["on"]
 
     def hw_state() -> str:
-        """v0.4.8: the hot-water control select; live also needs the planner live and the boost switch on."""
+        """v0.4.8: the hot-water control select; live also needs the planner live."""
         hw: Mode | None = f.get("hw")
         if not hw_control_configured(o):
             return states["unset"]
@@ -248,8 +244,6 @@ def overview(
             return states["hw_no_output"].format(path=paths.get("hot_water", "hot_water"))
         if hw is None or hw == Mode.OFF:
             return mode_state(hw)
-        if hw == Mode.LIVE and not f["hw_switch"]:
-            return states["switch_off"]
         return mode_state(effective_mode(hw, f["mode"]) if f["mode"] is not None else hw)
 
     parts = {

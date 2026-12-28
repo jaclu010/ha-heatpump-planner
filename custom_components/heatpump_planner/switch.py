@@ -1,4 +1,6 @@
-"""Runtime switches: night settings, quiet night, no boosting at night, hot-water boosting, power tariff.
+"""Runtime switches: night settings, quiet night, no boosting at night, power tariff.
+
+v0.4.8: the hot-water boosting switch is retired; the hot-water control select is the one control.
 
 v0.4.5: "quiet_night" (unique id kept) applies the night target only; "night_quiet" is the quiet night (no
 boosting in the same night times, together with "quiet_no_boost").
@@ -14,8 +16,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
-    CONF_HW_OUTPUT_ENTITY,
-    SETTING_HW_BOOST_ENABLED,
     SETTING_NIGHT_QUIET,
     SETTING_QUIET_NIGHT,
     SETTING_QUIET_NO_BOOST,
@@ -29,7 +29,6 @@ from .runtime import HeatpumpPlannerConfigEntry
 QUIET_NIGHT = SwitchEntityDescription(key=SETTING_QUIET_NIGHT, entity_category=EntityCategory.CONFIG)
 NIGHT_QUIET = SwitchEntityDescription(key=SETTING_NIGHT_QUIET, entity_category=EntityCategory.CONFIG)
 QUIET_NO_BOOST = SwitchEntityDescription(key=SETTING_QUIET_NO_BOOST, entity_category=EntityCategory.CONFIG)
-HW_BOOST = SwitchEntityDescription(key=SETTING_HW_BOOST_ENABLED, entity_category=EntityCategory.CONFIG)
 TARIFF_ACTIVE = SwitchEntityDescription(key=SETTING_TARIFF_ACTIVE, entity_category=EntityCategory.CONFIG)
 
 
@@ -40,8 +39,6 @@ async def async_setup_entry(
 ) -> None:
     rt = entry.runtime_data
     descriptions = [QUIET_NIGHT, NIGHT_QUIET, QUIET_NO_BOOST]
-    if rt.options.get(CONF_HW_OUTPUT_ENTITY):
-        descriptions.append(HW_BOOST)
     if rt.tariff.spec is not None:
         descriptions.append(TARIFF_ACTIVE)
     async_add_entities(SettingSwitch(rt.coordinator, desc) for desc in descriptions)

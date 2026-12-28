@@ -5,8 +5,7 @@ entity still shows the boost option. switch / input_boolean: turn on and persist
 at that time (at once after a restart that passed it). Shadow mode only writes a logbook entry and keeps the
 would-boost log (`would_boosts`, the times it would have boosted).
 
-The coordinator sets `enabled` from the `hw_boost_enabled` setting, calls `async_tick` every tick with the
-effective mode of the hot-water control (v0.4.8: the `hw_control` select and the planner mode), calls
+The coordinator calls `async_tick` every tick with the effective mode of the hot-water control (v0.4.8: the `hw_control` select and the planner mode), calls
 `async_start()` after `restore()` and `async_end_boost()` when the effective mode leaves live.
 """
 
@@ -67,7 +66,6 @@ class HotWaterExecutor:
         self._opt = {**OPTION_DEFAULTS, **options}
         self.entity_id: str | None = self._opt.get(CONF_HW_OUTPUT_ENTITY)
         self._save = save
-        self.enabled = False  # runtime switch hw_boost_enabled
         self.last_boost_ts: int | None = None
         self.pending_off_ts: int | None = None  # switch kinds
         self.revert_ts: int | None = None  # select kinds
@@ -134,7 +132,7 @@ class HotWaterExecutor:
             self.would_boosts.append(block.start)
             _LOGGER.info("Hot-water control in shadow: would boost at %s", when)
             return "would_boost"
-        if mode != Mode.LIVE or not self.enabled:
+        if mode != Mode.LIVE:
             return event
         return await self._async_boost(now)
 
@@ -304,7 +302,6 @@ _TEXT = {
         "shadow": "Hot-water control in shadow: this is what it would do; nothing is switched.",
         "planner_shadow": "Hot-water control is live, but the planner is in shadow: this is what it would do; nothing "
         "is switched.",
-        "switch_off": 'Hot-water control is live, but the "Hot-water boosting" switch is off: nothing is switched.',
         "live": "Hot-water control is live: planned boosts are switched.",
     },
     "sv": {
@@ -320,7 +317,6 @@ _TEXT = {
         "shadow": "Varmvattenstyrningen är i skugga: så här skulle den göra; inget kopplas om.",
         "planner_shadow": "Varmvattenstyrningen är live, men planeraren är i skugga: så här skulle den göra; inget "
         "kopplas om.",
-        "switch_off": 'Varmvattenstyrningen är live, men brytaren "Varmvattenhöjning" är av: inget kopplas om.',
         "live": "Varmvattenstyrningen är live: planerade höjningar kopplas in.",
     },
 }
@@ -348,7 +344,7 @@ _RULE_TEXT = {
 HW_PLAN_STATES = ("boost", "not_worth_it", "no_slot", "learning", "off")
 
 
-def _mode_line(text: Mapping[str, str], hw_mode: Mode, effective: Mode, switch_on: bool) -> str:
+def _mode_line(text: Mapping[str, str], hw_mode: Mode, effective: Mode) -> str:
     """v0.4.8: the explanation's first sentence, from the hot-water control and the planner mode."""
     if hw_mode == Mode.OFF:
         return text["off"]
@@ -358,11 +354,11 @@ def _mode_line(text: Mapping[str, str], hw_mode: Mode, effective: Mode, switch_o
         return text["shadow"]
     if effective == Mode.SHADOW:
         return text["planner_shadow"]
-    return text["live"] if switch_on else text["switch_off"]
+    return text["live"]
 
 
 def hw_plan_report(language: str | None, pattern: Any, plan: Any, hw_mode: Mode, effective: Mode,
-                   p_big: tuple[float | None, float | None], switch_on: bool = True) -> dict[str, Any]:  # fmt: skip
+                   p_big: tuple[float | None, float | None]) -> dict[str, Any]:  # fmt: skip
     """JSON-safe report of the hot-water pattern and pre-charge plan; text in Swedish or English.
 
     v0.4.8: `hw_mode` is the hot-water control select, `effective` the mode boosts run in (the select and the
@@ -371,7 +367,7 @@ def hw_plan_report(language: str | None, pattern: Any, plan: Any, hw_mode: Mode,
     lang = "sv" if (language or "").lower().startswith("sv") else "en"
     text, rule_text = _TEXT[lang], _RULE_TEXT[lang]
     head = {"mode": str(hw_mode), "effective_mode": str(effective), "enabled": hw_mode == Mode.LIVE}
-    mode_line = _mode_line(text, hw_mode, effective, switch_on)
+    mode_line = _mode_line(text, hw_mode, effective)
 
     def at(ts: int) -> str:
         return dt_util.as_local(dt_util.utc_from_timestamp(ts)).strftime("%d/%m %H:%M")

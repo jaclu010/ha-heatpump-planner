@@ -29,7 +29,7 @@ PATHS = {"sensors": "Pump › Temperatures", "heat_pump": "Pump › Signals", "l
 
 def _facts(**kw: Any) -> dict[str, Any]:
     base = {"options": {}, "mode": Mode.SHADOW, "trust": "medium", "authority": 2, "max_authority": 5,
-            "heater": None, "lower": None, "hw": None, "hw_switch": True, "health": {}}  # fmt: skip
+            "heater": None, "lower": None, "hw": None, "health": {}}  # fmt: skip
     return {**base, **kw}
 
 
@@ -94,8 +94,6 @@ def test_parts_in_plain_words() -> None:
     assert "- Floor heating / lower zone: sensors only, no setpoint output" in text
     assert "- Hot-water pre-charge: live" in text and "- Power tariff: on" in text
     assert "- Heartbeat lease: off" in text
-    off, _, _ = overview("en", _facts(options=opts, mode=Mode.LIVE, hw=Mode.LIVE, hw_switch=False), PATHS)
-    assert "- Hot-water pre-charge: set up, its switch is off" in off
 
 
 def test_hot_water_control_states() -> None:

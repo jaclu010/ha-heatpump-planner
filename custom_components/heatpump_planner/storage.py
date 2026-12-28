@@ -23,6 +23,7 @@ from .const import (
     SETTING_COMFORT_MIN,
     SETTING_COMFORT_TARGET,
     SETTING_DEFAULTS,
+    SETTING_HW_BOOST_ENABLED,
     SETTING_LOWER_TARGET,
     SETTING_NIGHT_QUIET,
     SETTING_QUIET_END_WEEKDAY,
@@ -124,4 +125,7 @@ async def async_load_planner(store: PlannerStore, options: Mapping[str, Any]) ->
     # new quiet-night switch starts at its state, so the installation behaves exactly as before
     if stored.get("settings") and SETTING_NIGHT_QUIET not in stored["settings"]:
         data["settings"][SETTING_NIGHT_QUIET] = bool(data["settings"].get(SETTING_QUIET_NIGHT))
+    data["settings"].pop(
+        SETTING_HW_BOOST_ENABLED, None
+    )  # v0.4.8: the switch is retired (the hw_control select)
     return data

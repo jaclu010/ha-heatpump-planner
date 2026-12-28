@@ -447,7 +447,9 @@ SETTING_QUIET_FLOOR: Final = "quiet_floor"
 SETTING_QUIET_START: Final = "quiet_start"
 SETTING_QUIET_END_WEEKDAY: Final = "quiet_end_weekday"
 SETTING_QUIET_END_WEEKEND: Final = "quiet_end_weekend"
-SETTING_HW_BOOST_ENABLED: Final = "hw_boost_enabled"
+SETTING_HW_BOOST_ENABLED: Final = (
+    "hw_boost_enabled"  # retired in v0.4.8 (the hw_control select); migration only
+)
 SETTING_TARIFF_ACTIVE: Final = "tariff_active"
 SETTING_LOWER_TARGET: Final = "lower_comfort_target"  # v0.4; seeded from the (upper) comfort target
 SETTING_HEATER_THRESHOLD: Final = "heater_peak_threshold"  # v0.4.2 "Effekttak" (kW); None = this month's peak
@@ -458,7 +460,6 @@ SETTING_DEFAULTS: Final[dict[str, Any]] = {
     SETTING_MAX_AUTHORITY: d.MAX_AUTHORITY,
     SETTING_QUIET_NO_BOOST: True,
     SETTING_NIGHT_QUIET: False,  # v0.4.5; an upgrade starts it at the night settings' state (storage)
-    SETTING_HW_BOOST_ENABLED: False,
     SETTING_TARIFF_ACTIVE: True,
 }
 DEFAULT_MODE: Final = Mode.SHADOW
@@ -483,6 +484,7 @@ def heater_configured(options: dict[str, Any] | Any) -> bool:
 
 
 HW_ENTITY_KEYS: Final = frozenset({"hw_control"})
+RETIRED_ENTITY_KEYS: Final = frozenset({"hw_boost_enabled"})  # v0.4.8: the hot-water boosting switch
 
 
 def hw_control_configured(options: dict[str, Any] | Any) -> bool:

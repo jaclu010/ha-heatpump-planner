@@ -40,9 +40,8 @@ def _start(freezer: Any) -> Iterator[None]:
         STOPS.pop()()
 
 
-def _executor(hass: HomeAssistant, enabled: bool = True, **options: Any) -> HotWaterExecutor:
+def _executor(hass: HomeAssistant, **options: Any) -> HotWaterExecutor:
     ex = HotWaterExecutor(hass, ENTRY, options)
-    ex.enabled = enabled
     STOPS.append(ex.async_start())
     return ex
 
@@ -87,7 +86,6 @@ async def test_switch_pending_off_across_restart(hass: HomeAssistant, freezer: A
         saved.append(ex.as_dict())
 
     ex = HotWaterExecutor(hass, ENTRY, {"hw_output_entity": SWITCH, "hw_duration_min": 45}, save)
-    ex.enabled = True
     stop = ex.async_start()
     assert await ex.async_tick(T0, (BLOCK,), Mode.LIVE, snap()) == "started"
     assert len(on) == 1 and saved[-1]["pending_off_ts"] == T0 + 45 * 60
@@ -153,15 +151,9 @@ async def test_shadow_logbook_only(hass: HomeAssistant) -> None:
     assert events[0].data["name"] == "Planner"
 
 
-async def test_live_disabled_or_off_does_nothing(hass: HomeAssistant) -> None:
+async def test_off_does_nothing(hass: HomeAssistant) -> None:
     hass.states.async_set(SWITCH, "off")
     on = async_mock_service(hass, "switch", "turn_on")
-    assert (
-        await _executor(hass, enabled=False, hw_output_entity=SWITCH).async_tick(
-            T0, (BLOCK,), Mode.LIVE, snap()
-        )
-        is None
-    )
     assert await _executor(hass, hw_output_entity=SWITCH).async_tick(T0, (BLOCK,), Mode.OFF, snap()) is None
     assert not on
 

@@ -81,7 +81,7 @@ async def test_every_key_with_translation(hass: HomeAssistant, started: Any) -> 
     en = json.loads((TRANSLATIONS / "en.json").read_text())["entity"]
     expected = {k: set(v) for k, v in BASE_KEYS.items()}
     expected["sensor"] |= {"month_peak_day", "month_peak_night", "next_hot_water_boost"}
-    expected["switch"] |= {"hw_boost_enabled", "tariff_active"}
+    expected["switch"] |= {"tariff_active"}  # v0.4.8: no hot-water boosting switch
     expected["select"] |= {"hw_control"}  # v0.4.8
     assert _keys(hass, started.entry_id) == expected
     for e in er.async_entries_for_config_entry(er.async_get(hass), started.entry_id):

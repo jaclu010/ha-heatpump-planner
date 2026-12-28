@@ -21,7 +21,6 @@ from custom_components.heatpump_planner.const import (
     CONF_LEASE_ENABLED,
     CONF_LEASE_KIND,
     CONF_UP_PER_WRITE,
-    SETTING_HW_BOOST_ENABLED,
 )
 from custom_components.heatpump_planner.core.types import ControlTier, Mode, Reason
 
@@ -70,7 +69,6 @@ async def test_zero_state_changing_calls_over_24h(
     entry = await setup_entry(hass, OPTS)
     coordinator = entry.runtime_data.coordinator
     await coordinator.async_set_hw_mode(Mode.LIVE)  # v0.4.8: shadow only through the planner mode
-    await coordinator.async_set_setting(SETTING_HW_BOOST_ENABLED, True)
     assert coordinator.mode == Mode.SHADOW
 
     would_write, tiers, hw_events = [], set(), []

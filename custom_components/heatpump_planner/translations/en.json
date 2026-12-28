@@ -1387,9 +1387,6 @@
       "quiet_no_boost": {
         "name": "No boosting at night"
       },
-      "hw_boost_enabled": {
-        "name": "Hot-water boosting"
-      },
       "tariff_active": {
         "name": "Power tariff"
       }
@@ -1438,6 +1435,12 @@
     },
     "hw_live_needs_output": {
       "message": "Hot-water control can't go live without a boost output. Set \"Boost control\" under Configure → Hot water, or use Shadow."
+    },
+    "hw_control_off": {
+      "message": "Hot-water control is Off. Choose Shadow or Live to boost hot water."
+    },
+    "hw_no_output": {
+      "message": "No boost output is set. Set \"Boost control\" under Configure → Hot water."
     }
   },
   "issues": {
@@ -1495,7 +1498,7 @@
     },
     "hot_water_temp_stale": {
       "title": "Hot-water temperature missing",
-      "description": "Hot-water boosts are on but the hot-water temperature sensor is not reporting. Boosts are skipped."
+      "description": "Hot-water control is live but the hot-water temperature sensor is not reporting. Boosts are skipped."
     },
     "planner_stalled": {
       "title": "Planner stalled",
@@ -1699,7 +1702,7 @@
     },
     "boost_hot_water": {
       "name": "Boost hot water",
-      "description": "Starts a hot-water boost now (live mode only).",
+      "description": "Starts a hot-water boost now. Needs the planner in live mode, a boost output (\"Boost control\") and the Hot-water control not Off; in Shadow and Live it runs, since you ask for it yourself.",
       "fields": {
         "config_entry_id": {
           "name": "Planner",

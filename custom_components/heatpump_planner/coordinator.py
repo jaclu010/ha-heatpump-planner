@@ -100,7 +100,6 @@ from .const import (
     SETTING_COMFORT_TARGET,
     SETTING_FLEXIBILITY,
     SETTING_HEATER_THRESHOLD,
-    SETTING_HW_BOOST_ENABLED,
     SETTING_LOWER_TARGET,
     SETTING_MAX_AUTHORITY,
     SETTING_NIGHT_QUIET,
@@ -601,8 +600,6 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
     async def async_set_setting(self, key: str, value: Any) -> None:
         """Runtime entity change: persist and replan (no reload)."""
         self.settings[key] = value
-        if key == SETTING_HW_BOOST_ENABLED:
-            self._hw_planned = None  # the hot-water report says whether the switch lets boosts through
         self.async_schedule_save()
         self.async_update_listeners()
         self.request_replan(f"setting:{key}")
@@ -687,7 +684,6 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 rt.heater_writer.tick(now)
             if self._lower_orphans:
                 await self._release_orphans()
-            rt.hw.enabled = bool(self.settings.get(SETTING_HW_BOOST_ENABLED))
             rt.tariff.set_rates(snap.rate_entities, now)
             rt.tariff.set_large_load(now, snap.large_load)
             warnings: list[str] = []
@@ -1320,7 +1316,7 @@ class PlannerCoordinator(DataUpdateCoordinator[PlannerState]):
             else (None, None)
         )
         report = hw_plan_report(self.hass.config.language, pat, self.hw_plan, self.hw_mode, self.hw_effective(),
-                                p_big, bool(self.settings.get(SETTING_HW_BOOST_ENABLED)))  # fmt: skip
+                                p_big)  # fmt: skip
         hw = self.rt.hw
         last = hw.would_boosts[-1] if hw.would_boosts else None
         # v0.4.8, as the heater's would_writes_24h: what shadow would have switched

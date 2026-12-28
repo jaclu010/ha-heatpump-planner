@@ -14,7 +14,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.selector import ConfigEntrySelector
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import CONF_HW_OUTPUT_ENTITY, DOMAIN
 from .core import serialize
 from .core.types import Mode
 from .writer import now_ts
@@ -158,6 +158,10 @@ def async_setup_services(hass: HomeAssistant) -> None:
         rt = _runtime(hass, call)
         if rt.coordinator.mode != Mode.LIVE:
             raise _error("not_live")
+        if not rt.options.get(CONF_HW_OUTPUT_ENTITY):  # v0.4.8: an explicit command, but within the select
+            raise _error("hw_no_output")
+        if rt.coordinator.hw_mode == Mode.OFF:
+            raise _error("hw_control_off")
         if await rt.hw.async_boost_now():
             rt.coordinator.request_replan("hw_started")
 

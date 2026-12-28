@@ -1387,9 +1387,6 @@
       "quiet_no_boost": {
         "name": "Ingen förvärmning på natten"
       },
-      "hw_boost_enabled": {
-        "name": "Varmvattenhöjning"
-      },
       "tariff_active": {
         "name": "Effektavgift"
       }
@@ -1438,6 +1435,12 @@
     },
     "hw_live_needs_output": {
       "message": "Varmvattenstyrningen kan inte gå live utan en utgång för höjningen. Välj \"Styrning av höjning\" under Konfigurera → Varmvatten, eller använd Skugga."
+    },
+    "hw_control_off": {
+      "message": "Varmvattenstyrningen är Av. Välj Skugga eller Live för att kunna höja varmvattnet."
+    },
+    "hw_no_output": {
+      "message": "Ingen utgång för höjningen är vald. Välj \"Styrning av höjning\" under Konfigurera → Varmvatten."
     }
   },
   "issues": {
@@ -1495,7 +1498,7 @@
     },
     "hot_water_temp_stale": {
       "title": "Varmvattentemperatur saknas",
-      "description": "Varmvattenhöjning är på men varmvattengivaren rapporterar inte. Höjningar hoppas över."
+      "description": "Varmvattenstyrningen är live men varmvattengivaren rapporterar inte. Höjningar hoppas över."
     },
     "planner_stalled": {
       "title": "Planeraren har stannat",
@@ -1699,7 +1702,7 @@
     },
     "boost_hot_water": {
       "name": "Höj varmvattnet",
-      "description": "Startar en varmvattenhöjning nu (bara i live-läge).",
+      "description": "Startar en varmvattenhöjning nu. Kräver att planeraren är i live-läge, att \"Styrning av höjning\" är vald och att Varmvattenstyrningen inte är Av; i Skugga och Live körs den, eftersom du själv ber om den.",
       "fields": {
         "config_entry_id": {
           "name": "Planerare",

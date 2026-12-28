@@ -21,6 +21,8 @@ from .const import (
     HW_ENTITY_KEYS,
     LOWER_ENTITY_KEYS,
     PLATFORMS,
+    RETIRED_ENTITY_KEYS,
+    SETTING_HW_BOOST_ENABLED,
     heater_configured,
     hw_control_configured,
     lower_configured,
@@ -45,16 +47,18 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Config-entry migrations (the options only; data and unique ids unchanged).
 
-    1.2 (v0.4.8): the options checkbox `hw_enabled` is retired for the hot-water control select. Its state
-    seeds the select once, so an upgrade behaves as before: checked with a boost output -> live, else shadow.
+    1.2 (v0.4.8): the options checkbox `hw_enabled` and the runtime switch `hw_boost_enabled` are retired for
+    the hot-water control select. Their states seed the select once, so an upgrade behaves as before: live
+    only if the box was ticked, a boost output is set and the switch was on; otherwise shadow.
     """
     if entry.version > 1:
         return False  # a downgrade from a future major version
     if entry.minor_version < 2:
         options = dict(entry.options)
-        live = bool(options.pop(CONF_HW_ENABLED, False) and options.get(CONF_HW_OUTPUT_ENTITY))
+        ticked = bool(options.pop(CONF_HW_ENABLED, False) and options.get(CONF_HW_OUTPUT_ENTITY))
         store = PlannerStore(hass, entry.entry_id)
         data = await store.async_load() or {}
+        live = ticked and bool((data.get("settings") or {}).get(SETTING_HW_BOOST_ENABLED))
         hw = dict(data.get("hw") or {})
         if "mode" not in hw and (data or live):  # a store not yet written starts at the default (shadow)
             hw["mode"] = str(Mode.LIVE if live else Mode.SHADOW)
@@ -73,7 +77,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HeatpumpPlannerConfigEnt
     except (KeyError, ValueError) as err:
         raise ConfigEntryError(f"Invalid planner configuration: {err}") from err
     entry.runtime_data = rt
-    gone = set() if lower_configured(rt.options) else set(LOWER_ENTITY_KEYS)  # v0.4: lower zone removed
+    gone = set(RETIRED_ENTITY_KEYS)  # v0.4.8: no orphaned hot-water boosting switch
+    if not lower_configured(rt.options):
+        gone |= LOWER_ENTITY_KEYS  # v0.4: lower zone removed
     if not heater_configured(rt.options):  # v0.4.2: the heater output removed
         gone |= HEATER_ENTITY_KEYS
     if not hw_control_configured(rt.options):  # v0.4.8: hot water removed

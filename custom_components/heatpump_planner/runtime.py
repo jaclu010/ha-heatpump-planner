@@ -16,7 +16,6 @@ from .const import (
     CONF_INDOOR_ENTITIES,
     CONF_LOWER_SETPOINT_ENTITIES,
     CONF_OUTPUT_ENTITY,
-    SETTING_HW_BOOST_ENABLED,
     heater_configured,
     lower_configured,
 )
@@ -263,7 +262,6 @@ async def async_build_runtime(hass: HomeAssistant, entry: ConfigEntry) -> Planne
         rt.lower_writer.mode = effective_mode(rt.coordinator.lower_mode, rt.coordinator.mode)
     if rt.heater_writer is not None:
         rt.heater_writer.mode = effective_mode(rt.coordinator.heater_mode, rt.coordinator.mode)
-    rt.hw.enabled = bool(rt.coordinator.settings.get(SETTING_HW_BOOST_ENABLED))
 
     now = now_ts()
     snap = inputs.read(now)
